@@ -3533,30 +3533,42 @@ END SUBROUTINE COMPUTE_TEXTURES
 ! ---------------------------- INIT_SPHERE2 ----------------------------------------
 
 SUBROUTINE INIT_SPHERE2(N_VERTS, N_FACES, NLAT,NLONG,SPHERE_VERTS,SPHERE_FACES)
+
+! NLAT latitude circles, poles included, and NLONG meridians from the -x axis. The triangles map onto themselves in the
+! mirror x=0 when NLONG is a multiple of 4, in y=0 when NLONG is even, and in z=0 when NLAT is odd.
+
 INTEGER, INTENT(IN) :: NLAT, NLONG
 REAL(EB), INTENT(OUT), TARGET, DIMENSION(3*(NLONG*(NLAT-2) + 2)) :: SPHERE_VERTS
-INTEGER, INTENT(OUT), TARGET, DIMENSION(3*(NLAT-1)*NLONG*2*2) :: SPHERE_FACES
+INTEGER, INTENT(OUT), TARGET, DIMENSION(6*NLONG*(NLAT-2)) :: SPHERE_FACES
 INTEGER, INTENT(OUT) :: N_VERTS, N_FACES
-REAL(EB) :: LAT, LONG
 INTEGER :: ILONG, ILAT
 REAL(EB) :: COSLAT(NLAT), SINLAT(NLAT)
-REAL(EB) :: COSLONG(NLONG), SINLONG(NLONG)
+REAL(EB) :: COSLONG(NLONG), SINLONG(NLONG), S(0:MAX(NLAT-1,NLONG))
 
-INTEGER :: I , J, IJ, I11, I12, I21, I22
+INTEGER :: I , J, IJ, I11, I12, I21, I22, L, M
 
 N_VERTS = NLONG*(NLAT-2) + 2
 N_FACES = (NLAT-2)*NLONG*2
 
-IJ = 0
-DO I = 1, NLAT
-   LAT = PI/2.0_EB - PI*REAL(I-1,EB)/REAL(NLAT-1,EB)
-   COSLAT(I) = COS(LAT)
-   SINLAT(I) = SIN(LAT)
+! Latitude L*PI/(2*(NLAT-1)) and longitude L*PI/(2*NLONG). Each cosine and sine is read from one table of sines of the
+! angle from its nearest zero, so that mirror images are bitwise equal and the axes and the equator have exact zeros.
+
+DO I = 0, NLAT-1
+   S(I) = SIN(0.5_EB*PI*REAL(I,EB)/REAL(NLAT-1,EB))
 ENDDO
-DO I = 1, NLONG
-   LONG = -PI + 2.0_EB*PI*REAL(I-1,EB)/REAL(NLONG,EB)
-   COSLONG(I) = COS(LONG)
-   SINLONG(I) = SIN(LONG)
+DO I = 1, NLAT
+   L = NLAT + 1 - 2*I
+   SINLAT(I) = SIGN(S(ABS(L)),REAL(L,EB))
+   COSLAT(I) = S(NLAT-1-ABS(L))
+ENDDO
+DO J = 0, NLONG
+   S(J) = SIN(0.5_EB*PI*REAL(J,EB)/REAL(NLONG,EB))
+ENDDO
+DO J = 1, NLONG
+   L = 4*(J-1) - 2*NLONG
+   M = ABS(NLONG-ABS(L))
+   COSLONG(J) = SIGN(S(M),REAL(NLONG-ABS(L),EB))
+   SINLONG(J) = SIGN(S(NLONG-M),REAL(L,EB))
 ENDDO
 
 ! define vertices
@@ -3604,8 +3616,14 @@ DO ILAT = 2, NLAT - 2
          I22 = 1+1+NLONG*(ILAT-2)
       ENDIF
 
-      SPHERE_FACES(IJ:IJ+2)   = (/I12,I11,I22/)
-      SPHERE_FACES(IJ+3:IJ+5) = (/I22,I11,I21/)
+      ! The diagonal alternates with longitude and swaps at the equator
+      IF ((MOD(ILONG,2)==0) .NEQV. (2*ILAT>NLAT)) THEN
+         SPHERE_FACES(IJ:IJ+2)   = (/I12,I11,I21/)
+         SPHERE_FACES(IJ+3:IJ+5) = (/I12,I21,I22/)
+      ELSE
+         SPHERE_FACES(IJ:IJ+2)   = (/I12,I11,I22/)
+         SPHERE_FACES(IJ+3:IJ+5) = (/I22,I11,I21/)
+      ENDIF
       IJ = IJ + 6
    ENDDO
 ENDDO
