@@ -1500,6 +1500,9 @@ The triangulation is then its own mirror image about the three coordinate planes
 For example, \ct{N_LAT=13} and \ct{N_LONG=24} give faces 15\unit{\degree} wide in latitude and longitude, with mirror symmetry in $x$, $y$ and $z$.
 With an even \ct{N_LAT}, there is no mirror symmetry about the horizontal plane.
 With an \ct{N_LONG} that is even but not a multiple of 4, there is none about the $y$--$z$ plane, and with an odd \ct{N_LONG}, none about the $x$--$z$ plane either.
+\ct{N_LAT} must be at least 3 and \ct{N_LONG} at least 6, and they cannot be combined with \ct{N_LEVELS}; FDS stops with an error otherwise.
+\ct{N_LEVELS} ranges from 0 to 7.
+When neither \ct{N_LEVELS} nor \ct{N_LAT} and \ct{N_LONG} are given, FDS uses the icosahedron with the \ct{N_LEVELS} (at most 7) that makes the edges of the triangles about as long as the smallest grid cell of the first mesh.
 
 
 \subsubsection{Cylinders}
@@ -1517,6 +1520,9 @@ A \ct{GEOM} namelist defining a cylinder geometry with centroid at \ct{CYLINDER_
               CYLINDER_NSEG_THETA=48 /
 \end{lstlisting}
 where the cylinder is discretized using 6 segments along its axis (\ct{CYLINDER_NSEG_AXIS}) and 48 segments across its circumference (\ct{CYLINDER_NSEG_THETA}). The keyword \ct{SURF_ID} can be replaced by \ct{SURF_IDS='S1','S2','S3'}, where the strings \ct{'S1','S2','S3'} correspond to the surface IDs of top, sides and bottom surfaces respectively.
+The default values are \ct{CYLINDER_NSEG_THETA=8} and \ct{CYLINDER_NSEG_AXIS=1}; \ct{CYLINDER_NSEG_THETA} must be at least 3 and \ct{CYLINDER_NSEG_AXIS} at least 1.
+The ends are fans of triangles around their centers, and each quadrilateral of the side is split into two triangles along a diagonal that alternates from one segment to the next around the axis and reverses at mid-length.
+For a cylinder whose axis is along $x$, $y$ or $z$, the triangulation is then its own mirror image about the two coordinate planes that contain the axis when \ct{CYLINDER_NSEG_THETA} is a multiple of 4, and about the plane through \ct{CYLINDER_ORIGIN} normal to the axis when \ct{CYLINDER_NSEG_AXIS} is even.
 
 
 \subsubsection{2D Terrain Elevations}
@@ -8197,7 +8203,7 @@ A similar \ct{QUANTITY} is \ct{'TRANSMISSIVITY'} which is given by the following
 \be
  \tau = \exp \left( -K_{\rm m} \frac{L_0}{L} \sum_{i=1}^N {\rho_{{\rm s},i}\; \Delta x_i} \right)  \times 100  \; \; \unit{\percent/m}
 \ee
-Note that \cd{'TRANSMISSIVITY'} is given in units of \%/m rather than \% like \ct{'PATH OBSCURATION'}. $L$ is the total path length of the beam, and $L_0$ is the reference dimension of 1~m.
+Note that \ct{'TRANSMISSIVITY'} is given in units of \%/m rather than \% like \ct{'PATH OBSCURATION'}. $L$ is the total path length of the beam, and $L_0$ is the reference dimension of 1~m.
 
 
 
@@ -12307,8 +12313,8 @@ Keyword                     & Type                      & Description           
 \ct{CYLINDER_RADIUS}        & Real                      & Section~\ref{info:GEOM_cyls}      &   m       &                       \\ \hline
 \ct{CYLINDER_ORIGIN}        & Real Triplet              & Section~\ref{info:GEOM_cyls}      &   m       &                       \\ \hline
 \ct{CYLINDER_AXIS}          & Real Triplet              & Section~\ref{info:GEOM_cyls}      &           &                       \\ \hline
-\ct{CYLINDER_NSEG_AXIS}     & Integer                   & Section~\ref{info:GEOM_cyls}      &           &                       \\ \hline
-\ct{CYLINDER_NSEG_THETA}    & Integer                   & Section~\ref{info:GEOM_cyls}      &           &                       \\ \hline
+\ct{CYLINDER_NSEG_AXIS}     & Integer                   & Section~\ref{info:GEOM_cyls}      &           &   1                   \\ \hline
+\ct{CYLINDER_NSEG_THETA}    & Integer                   & Section~\ref{info:GEOM_cyls}      &           &   8                   \\ \hline
 \ct{EXTEND_TERRAIN}         & Logical                   & Section~\ref{info:terrain_geom}   &           &  \ct{F}               \\ \hline
 \ct{EXTRUDE}                & Real                      & Section~\ref{info:extrpolys}      &   m       &                       \\ \hline
 \ct{FACES}                  & Array of Integer Triplets & Section~\ref{info:GEOM}           &           &                       \\ \hline
@@ -12316,9 +12322,9 @@ Keyword                     & Type                      & Description           
 \ct{IJK}                    & Integer Triplet           & Section~\ref{info:geomobst}       &           &  2,2,2                \\ \hline
 \ct{IS_TERRAIN}             & Logical                   & Section~\ref{info:terrain_geom}   &           &  \ct{F}               \\ \hline
 \ct{MOVE_ID}                & Character                 & Section~\ref{info:transform_geom} &           &                       \\ \hline
-\ct{N_LAT}                  & Integer                   & Section~\ref{info:geomsphere}     &           &   0                   \\ \hline
-\ct{N_LEVELS}               & Integer                   & Section~\ref{info:geomsphere}     &           &   0                   \\ \hline
-\ct{N_LONG}                 & Integer                   & Section~\ref{info:geomsphere}     &           &   0                   \\ \hline
+\ct{N_LAT}                  & Integer                   & Section~\ref{info:geomsphere}     &           &                       \\ \hline
+\ct{N_LEVELS}               & Integer                   & Section~\ref{info:geomsphere}     &           &                       \\ \hline
+\ct{N_LONG}                 & Integer                   & Section~\ref{info:geomsphere}     &           &                       \\ \hline
 \ct{POLY}                   & Integer Array             & Section~\ref{info:extrpolys}      &           &                       \\ \hline
 \ct{RGB(3)}                 & Integer Triplet           & Section~\ref{info:colors}         &           &                       \\ \hline
 \ct{SPHERE_ORIGIN}          & Real Triplet              & Section~\ref{info:geomsphere}     &   m       &                       \\ \hline
@@ -14363,6 +14369,13 @@ Keyword             & Type     & Description                      & Units       
 732 \> \ct{GEOM ID=, Opposite normals on triangles sharing edge with ...} \> Section~\ref{triangulated_surfaces_quality} \\
 733 \> \ct{GEOM ID=, Open geometry at edge with nodes ...} \> Section~\ref{triangulated_surfaces_quality} \\
 734 \> \ct{Mismatched mesh boundary location between meshes ...} \> Section~\ref{info:GEOM_Basics} \\
+735 \> \ct{GEOM ...: set both N_LAT and N_LONG.} \> Section~\ref{info:geomsphere} \\
+736 \> \ct{GEOM ...: N_LAT must be at least 3 and N_LONG at least 6.} \> Section~\ref{info:geomsphere} \\
+737 \> \ct{GEOM ...: set either N_LEVELS or N_LAT and N_LONG, not both.} \> Section~\ref{info:geomsphere} \\
+738 \> \ct{GEOM ...: N_LEVELS must be between 0 and 7.} \> Section~\ref{info:geomsphere} \\
+739 \> \ct{GEOM ...: SPHERE_RADIUS must be positive.} \> Section~\ref{info:geomsphere} \\
+740 \> \ct{GEOM ...: CYLINDER_NSEG_THETA must be at least 3 and} \> Section~\ref{info:GEOM_cyls} \\
+\> \ct{CYLINDER_NSEG_AXIS at least 1.} \\
 \>                                                                                \>                          \\
 801 \> \ct{VENT ... cannot use MULT_ID because it involves HVAC.} \> Section~\ref{info:HVAC} \\
 802 \> \ct{VENT ... needs an explicit ID because it involves HVAC.} \> Section~\ref{info:HVAC} \\
