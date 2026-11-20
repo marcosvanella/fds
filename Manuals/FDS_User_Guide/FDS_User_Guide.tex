@@ -1492,7 +1492,14 @@ A \ct{GEOM}\ namelist defining a sphere centered at $(0,0,0)$ with radius $1$ is
 /
 \end{lstlisting}
 Spheres are discretized by default so that each face is consistent in size with the grid resolution.
-One may specify \ct{N_LEVELS}\ which defines the number of times the triangles in an icosahedron (20 faces for \ct{N_LEVELS=0}) are split. Alternatively, you may specify \ct{N_LAT} and \ct{N_LONG} to define the number of lattitude and longitude divisions used to define the faces.
+One may specify \ct{N_LEVELS}\ which defines the number of times the triangles in an icosahedron (20 faces for \ct{N_LEVELS=0}) are split. Alternatively, you may specify both \ct{N_LAT} and \ct{N_LONG} to build the sphere from circles of latitude and meridians.
+\ct{N_LAT} is the number of circles of latitude, evenly spaced from pole to pole with the two poles included, and \ct{N_LONG} is the number of meridians, evenly spaced in longitude starting from the negative $x$ direction.
+The poles lie on the vertical line through \ct{SPHERE_ORIGIN}.
+Each quadrilateral between two circles and two meridians is split into two triangles along a diagonal that alternates from one meridian to the next and reverses at the equator.
+The triangulation is then its own mirror image about the three coordinate planes through the center of the sphere when \ct{N_LONG} is a multiple of 4 and \ct{N_LAT} is odd, so that there is a circle on the equator.
+For example, \ct{N_LAT=13} and \ct{N_LONG=24} give faces 15\unit{\degree} wide in latitude and longitude, with mirror symmetry in $x$, $y$ and $z$.
+With an even \ct{N_LAT}, there is no mirror symmetry about the horizontal plane.
+With an \ct{N_LONG} that is even but not a multiple of 4, there is none about the $y$--$z$ plane, and with an odd \ct{N_LONG}, none about the $x$--$z$ plane either.
 
 
 \subsubsection{Cylinders}
