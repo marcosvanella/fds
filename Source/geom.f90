@@ -3001,8 +3001,8 @@ INTEGER, INTENT(OUT) :: CYL_FIND(LOW_IND:HIGH_IND,1:3)
 ! Local Variables:
 REAL(EB), PARAMETER :: EX(IAXIS:KAXIS) = (/ 1._EB, 0._EB, 0._EB /)
 REAL(EB) :: E1(IAXIS:KAXIS), E2(IAXIS:KAXIS), E3(IAXIS:KAXIS), TGL(3,3), V(IAXIS:KAXIS,1), R(IAXIS:KAXIS,1)
-INTEGER :: NP_L,NP_T,IVERT,IFACE,ILE,ITH,IFC
-REAL(EB):: DELTA_L,DELTA_T,THETA,POS_1,POS_2,POS_3, LEN
+INTEGER :: NP_L,NP_T,IVERT,IFACE,ILE,ITH,IFC,LANG,MANG
+REAL(EB):: POS_1,POS_2,POS_3, LEN, SINE(0:CYLINDER_NSEG_THETA)
 
 
 
@@ -3043,9 +3043,14 @@ TGL(IAXIS:KAXIS,KAXIS) = E3(IAXIS:KAXIS)
 ! Define vertices:
 NP_L = CYLINDER_NSEG_AXIS + 1
 NP_T = CYLINDER_NSEG_THETA
-DELTA_L = CYLINDER_LENGTH / REAL(CYLINDER_NSEG_AXIS,EB)
-DELTA_T = 2._EB*PI / REAL(CYLINDER_NSEG_THETA,EB)
 IVERT= 0
+
+! Edge ITH is at the angle LANG*PI/(2*NP_T) from E2. Each cosine and sine is read from one table of sines of the angle
+! from its nearest zero, so that mirror images are bitwise equal and the planes through the axis have exact zeros.
+
+DO ITH=0,NP_T
+   SINE(ITH) = SIN(0.5_EB*PI*REAL(ITH,EB)/REAL(NP_T,EB))
+ENDDO
 
 ! Low plane center vertex:
 POS_1 = -CYLINDER_LENGTH/2._EB
@@ -3054,12 +3059,13 @@ IVERT = IVERT + 1
 VERTS(3*IVERT-2:3*IVERT) = (/ POS_1, POS_2, POS_3 /)
 
 VERTEX_LOOP : DO ILE=1,NP_L
-   POS_1 = -CYLINDER_LENGTH/2._EB + REAL(ILE-1,EB)*DELTA_L
+   POS_1 = 0.5_EB*CYLINDER_LENGTH*REAL(2*ILE-1-NP_L,EB)/REAL(NP_L-1,EB)
    DO ITH=1,NP_T
 
-      THETA = REAL(ITH-1,EB)*DELTA_T
-      POS_2 = CYLINDER_RADIUS*COS(THETA)
-      POS_3 = CYLINDER_RADIUS*SIN(THETA)
+      LANG = MODULO(4*(ITH-1)+2*NP_T,4*NP_T) - 2*NP_T
+      MANG = ABS(NP_T-ABS(LANG))
+      POS_2 = CYLINDER_RADIUS*SIGN(SINE(MANG),REAL(NP_T-ABS(LANG),EB))
+      POS_3 = CYLINDER_RADIUS*SIGN(SINE(NP_T-MANG),REAL(LANG,EB))
 
       IVERT = IVERT + 1
       VERTS(3*IVERT-2:3*IVERT) = (/ POS_1, POS_2, POS_3 /)
@@ -3095,7 +3101,8 @@ DO IFC=1,NP_T
 ENDDO
 CYL_FIND(HIGH_IND,3) = IFACE
 
-! Cylinder side faces:
+! Cylinder side faces: mirror-symmetric about the planes through the axis when CYLINDER_NSEG_THETA is a multiple of 4,
+! and about the mid-length plane when CYLINDER_NSEG_AXIS is even.
 CYL_FIND(LOW_IND,2) = IFACE + 1
 FACE_LOOP : DO ILE=2,NP_L
    DO IFC=1,NP_T
@@ -3113,10 +3120,15 @@ FACE_LOOP : DO ILE=2,NP_L
          I4 = (ILE-2)*NP_T + 1 + 1
       ENDIF
 
-      IFACE=IFACE+1
-      FACES(3*IFACE-2:3*IFACE) = (/I1, I3, I2/)
-      IFACE=IFACE+1
-      FACES(3*IFACE-2:3*IFACE) = (/I3, I4, I2/)
+      ! The diagonal alternates around the axis and swaps at mid-length
+      IF ((MOD(IFC,2)==0) .NEQV. (2*ILE>NP_L+1)) THEN
+         FACES(3*IFACE+1:3*IFACE+3) = (/I1, I3, I4/)
+         FACES(3*IFACE+4:3*IFACE+6) = (/I1, I4, I2/)
+      ELSE
+         FACES(3*IFACE+1:3*IFACE+3) = (/I1, I3, I2/)
+         FACES(3*IFACE+4:3*IFACE+6) = (/I3, I4, I2/)
+      ENDIF
+      IFACE=IFACE+2
 
    ENDDO
 ENDDO FACE_LOOP
