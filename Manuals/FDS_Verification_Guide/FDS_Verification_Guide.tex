@@ -8172,6 +8172,37 @@ The case \ct{geom_poiseuille_periodic_wall_2mesh} doubles the channel length to 
 It must give the same steady velocities.
 The mean and center velocities at 60~s, 3.39998~m/s and 4.99997~m/s, are compared with those of the reference case with a relative tolerance of $10^{-5}$, and the observed differences are zero.
 
+\subsection{Flow Through a Periodic Array of Spheres Centered on a Periodic Boundary}
+\label{sec:geom_sphere_periodic_seam}
+
+The last pair of cases puts a curved body on the seam.
+A sphere of radius 0.27~m has its center on the periodic $x$ boundary, in a cubic domain of 1~m on a side that is periodic in all three directions.
+The domain therefore holds a periodic array of spheres, one per cell of the array.
+A force of 1~N/m$^3$ drives the flow in the $x$ direction through the gaps between the spheres ($\mu=0.1$~kg/(m\,s), cells of 6.25~cm, 16 in $x$ and 17 in $y$ and $z$), at a Reynolds number $Re=\rho U D/\mu=4.4$ at the end of the run ($t=2$~s), based on the sphere diameter $D=0.54$~m and the domain-mean velocity $U=0.69$~m/s, so that the flow is laminar and smooth.
+The flow is not run to a steady state, and the comparisons hold at every output time.
+Unlike the slab above, the sphere meets the grid in cut cells of every orientation: its surface normal takes all directions, and the cut cells are of every shape, from thin slivers to nearly whole cells.
+Half of the sphere lies on each side of the seam, so the cut cells next to $x=0$ and next to $x=1$~m must be completed across the periodic boundary, and in the two-mesh case across the boundary between the meshes as well.
+
+A \ct{GEOM} that crosses a periodic boundary is represented only where it physically is.
+The part of the sphere with $x<0$ is outside the domain and is not wrapped in at $x=1$~m.
+The geometry file of each case therefore holds two spheres, the one at $x=0$ and an identical image at $x=1$~m, so that the cells on both sides of the seam see the body.
+The force and the wall area are integrated over the whole domain, so that they are those of one sphere.
+
+The sphere is the longitude--latitude sphere of FDS, given by \ct{SPHERE_ORIGIN}, \ct{SPHERE_RADIUS}, \ct{N_LAT=13} and \ct{N_LONG=24}: latitudes every $15^\circ$ with a ring on the equator, 24 longitudes starting on the negative $x$ axis, and the poles on the $z$ axis.
+For \ct{N_LONG} a multiple of 4 and \ct{N_LAT} odd, the triangulation maps onto itself when $x$, $y$ or $z$ is reversed about the center, so the sphere is symmetric about the three coordinate planes through its center.
+The grid is uniform and also symmetric about the planes $y=0$ and $z=0$, which pass through the centers of the cells in the middle of the domain (17 cells of 6.25~cm in $y$ and $z$), while $x=0$ is a cell face, being the periodic boundary.
+The flow is then mirror-symmetric about the planes $y=0$ and $z=0$.
+
+The case \ct{geom_sphere_periodic_seam_1mesh} uses one mesh.
+The case \ct{geom_sphere_periodic_seam_2mesh} splits it at $x=0.5$~m into two meshes that meet each other at $x=0.5$~m and across the periodic $x$ boundary, where the sphere sits, and is run on two processes.
+The two cases must give the same wall area, drag, mean velocity and velocity profiles.
+The drag is the sum of the pressure and viscous forces in the $x$ direction on the wall of the sphere, obtained with \ct{FORCE_DIRECTION}.
+The $y$ and $z$ forces vanish by symmetry and are written to the output file for inspection.
+The velocity is sampled along a line in $y$ and a line in $z$ through the first row of cells next to the seam, and the sampling is repeated with the points in reverse order.
+The profile must equal its mirror image, $u(y)=u(-y)$ and $u(z)=u(-z)$, in each case.
+The wall area, the drag, the mean velocity and the profiles of the two-mesh case are compared with those of the one-mesh case, and the profiles are compared with their mirror images in both cases, with a relative tolerance of $10^{-6}$.
+The observed differences are zero at the precision of the output files.
+
 \newpage
 
 \section{Geometry Tests Involving Heat and Mass Transfer}

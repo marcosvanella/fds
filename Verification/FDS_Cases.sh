@@ -147,6 +147,8 @@ $QFDS -d Complex_Geometry geom_poiseuille_periodic_wall.fds
 $QFDS -p 2 -d Complex_Geometry geom_poiseuille_periodic_wall_2mesh.fds
 $QFDS -d Complex_Geometry geom_channel_periodic_1mesh.fds
 $QFDS -p 2 -d Complex_Geometry geom_channel_periodic_2mesh.fds
+$QFDS -d Complex_Geometry geom_sphere_periodic_seam_1mesh.fds
+$QFDS -p 2 -d Complex_Geometry geom_sphere_periodic_seam_2mesh.fds
 
 $QFDS -d Complex_Geometry geom_bad_inconsistent_normals.fds
 $QFDS -d Complex_Geometry geom_bad_non_manifold_edge.fds
