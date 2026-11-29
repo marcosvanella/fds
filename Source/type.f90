@@ -1898,12 +1898,15 @@ TYPE ZONE_SOLVE_TYPE
    INTEGER :: MTYPE=0                                 !< Matrix type (symmetric indefinite, or symm positive definite).
    INTEGER :: LOWER_ROW=0, UPPER_ROW=0       !< Local row index bounds of matrix assembled by this process for a pres zone.
    INTEGER :: CONNECTED_ZONE_PARENT=0                 !< Index of first zone in a connected zone list.
+   INTEGER :: X_H_STAGE=0                             !< HYPRE: stage of the last solve (1 predictor, 2 corrector, 0 none).
    INTEGER, ALLOCATABLE, DIMENSION(:)   :: NUNKH_LOC  !< Number of local H unknowns per mesh for a given pressure zone.
    INTEGER, ALLOCATABLE, DIMENSION(:)   :: UNKH_IND   !< H unknown numbering start index per mesh for a given pressure zone.
    INTEGER, ALLOCATABLE, DIMENSION(:,:) :: MESH_IJK   !< I,J,K positions of cell with unknown row IROW (1:3,1:NUNKH).
    REAL(EB),ALLOCATABLE, DIMENSION(:)   :: A_H        !< Matrix coefficients for pressure zone, up triang part, CSR format.
    INTEGER ,ALLOCATABLE, DIMENSION(:)   :: IA_H,JA_H  !< Matrix indexes for pressure zone, up triang part, CSR format.
    REAL(EB),ALLOCATABLE, DIMENSION(:)   :: F_H,X_H    !< RHS and Solution containers for pressure zone.
+   REAL(EB),ALLOCATABLE, DIMENSION(:)   :: X_H_LAST   !< HYPRE: last solution, before the gauge shift.
+   REAL(EB),ALLOCATABLE, DIMENSION(:,:) :: X_H_STEP   !< HYPRE: change at the last switch to the predictor (1), corrector (2).
    REAL(FB),ALLOCATABLE, DIMENSION(:)   :: A_H_FB,F_H_FB,X_H_FB!< Arrays in case of single precision solve.
    TYPE(H_ROW_TYPE), ALLOCATABLE, DIMENSION(:) :: ROW_H !< Variable-nnz per-row storage for assembly.
 END TYPE ZONE_SOLVE_TYPE
