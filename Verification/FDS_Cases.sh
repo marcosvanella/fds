@@ -234,6 +234,9 @@ $QFDS -d Complex_Geometry cone_1mesh.fds
 $QFDS -d Complex_Geometry geom_mass_file_test.fds
 $QFDS -p 5 -d Complex_Geometry geom_stretched_grid.fds
 $QFDS -p 3 -d Complex_Geometry thin_object_mass.fds
+$QFDS -p 2 -d Complex_Geometry geom_frozen_gas_unfreeze.fds
+$QFDS -d Complex_Geometry gable_building_wind_45deg_N32_1mesh.fds
+$QFDS -p 8 -d Complex_Geometry gable_building_wind_45deg_N32_8mesh.fds
 
 $QFDS -d Controls activate_vents.fds
 $QFDS -d Controls bi_dir.fds
@@ -243,6 +246,8 @@ $QFDS -d Controls create_remove.fds
 $QFDS -d Controls cycle_test.fds
 $QFDS -d Controls device_test.fds
 $QFDS -d Controls hrr_freeze.fds
+$QFDS -p 2 -d Controls poiseuille_pid_force_N16_mpi2.fds
+$QFDS -p 4 -d Controls poiseuille_pid_force_N16_mpi4.fds
 $QFDS -d Controls rms_cov_corr.fds
 $QFDS -d Controls rms_example.fds
 $QFDS -d Controls special_time_ramps.fds
@@ -266,6 +271,7 @@ $QFDS -d Energy_Budget energy_budget_combustion.fds
 $QFDS -d Energy_Budget energy_budget_dns_100.fds
 $QFDS -d Energy_Budget energy_budget_particles.fds
 $QFDS -d Energy_Budget energy_budget_solid.fds
+$QFDS -d Energy_Budget energy_budget_snapped_block.fds
 $QFDS -d Energy_Budget energy_budget_tmix.fds
 $QFDS -d Energy_Budget test_hrr_2d_cyl.fds
 $QFDS -d Energy_Budget test_hrr_3d.fds
@@ -318,6 +324,7 @@ $QFDS -d Flowfields jet_fan.fds
 $QFDS -d Flowfields symmetry_test.fds
 $QFDS -d Flowfields symmetry_test_2.fds
 $QFDS -d Flowfields tangential_velocity.fds
+$QFDS -d Flowfields stokes_accelerated_plate.fds
 $QFDS -d Flowfields velocity_bc_test.fds
 $QFDS -d Flowfields blasius_16.fds
 $QFDS -d Flowfields blasius_32.fds
@@ -335,6 +342,17 @@ $QFDS -d Flowfields species_conservation_3.fds
 $QFDS -d Flowfields species_conservation_4.fds
 $QFDS -d Flowfields hot_layer_360.fds
 $QFDS -d Flowfields realizable_mass_fractions.fds
+$QFDS -d Flowfields periodic_channel_inlet.fds
+$QFDS -d Flowfields rising_bubble_helium_1mesh.fds
+$QFDS -d Flowfields rising_bubble_les_1mesh.fds
+$QFDS -p 2 -d Flowfields tracer_diffusion_coarse_fine.fds
+$QFDS -p 2 -d Flowfields tracer_diffusion_coarse_fine_les.fds
+$QFDS -p 2 -d Flowfields poiseuille_coarse_fine_N10.fds
+$QFDS -p 2 -d Flowfields poiseuille_fine_coarse_N10.fds
+$QFDS -p 3 -d Flowfields rising_bubble_helium_3mesh.fds
+$QFDS -p 3 -d Flowfields rising_bubble_les_3mesh.fds
+$QFDS -p 3 -d Flowfields stratified_rest_coarse_fine.fds
+$QFDS -p 3 -d Flowfields stratified_rest_coarse_fine_uglmat.fds
 $QFDS -p 4 -d Flowfields parabolic_profile.fds
 $QFDS -p 5 -d Flowfields simple_duct.fds
 $QFDS -p 8 -d Flowfields symmetry_test_mpi.fds
@@ -479,6 +497,7 @@ $QFDS -d Pressure_Effects isentropic.fds
 $QFDS -d Pressure_Effects isentropic2.fds
 $QFDS -d Pressure_Effects pressure_boundary.fds
 $QFDS -d Pressure_Effects pressure_rise.fds
+$QFDS -d Pressure_Effects wall_pressure_heated_box.fds
 $QFDS -p 8 -d Pressure_Effects thick_orifice_5cm.fds
 $QFDS -d Pressure_Effects zone_break_fast.fds
 $QFDS -d Pressure_Effects zone_break_slow.fds
@@ -565,6 +584,7 @@ $QFDS -d Pyrolysis shrink_swell.fds
 $QFDS -d Pyrolysis spyro_cone_demo.fds
 $QFDS -d Pyrolysis spyro_cone_demo_2.fds
 $QFDS -d Pyrolysis spyro_cone_demo_3.fds
+$QFDS -p 4 -d Pyrolysis spyro_hoc.fds
 $QFDS -d Pyrolysis surf_mass_vent_liquid_fuel.fds
 $QFDS -d Pyrolysis surf_mass_vent_liquid_fuel_nonconforming.fds
 $QFDS -d Pyrolysis surf_mass_part_char_cart_fuel.fds
@@ -693,6 +713,7 @@ $QFDS -d Restart clocks_restart_a.fds
 $QFDS -d Restart clocks_restart_base_case.fds
 $QFDS -p 4 -d Restart restart_ulmat_a.fds
 $QFDS -p 8 -d Restart csvf_restart_a.fds
+$QFDS -p 4 -d Restart poiseuille_pid_force_restart_a.fds
 
 $QFDS -d Species burke_schumann.fds
 $QFDS -d Species FED_FIC.fds
@@ -943,6 +964,7 @@ $QFDS -d WUI LS_ellipse_0ms_00deg.fds
 $QFDS -d WUI LS_ellipse_5ms_00deg.fds
 $QFDS -d WUI LS_ellipse_0ms_30deg.fds
 $QFDS -d WUI LS_ellipse_5ms_30deg.fds
+$QFDS -d WUI LS_terrain_open_boundary.fds
 $QFDS -d WUI LS_wind_ramp_lin.fds
 $QFDS -d WUI LS_wind_ramp_quad.fds
 $QFDS -d WUI LS4_ember_ignition.fds
@@ -957,6 +979,8 @@ $QFDS -d WUI Needle_TGA_E.fds
 $QFDS -d WUI Needle_TGA_F.fds
 $QFDS -d WUI Needle_TGA_G.fds
 $QFDS -d WUI Needle_TGA_H.fds
+$QFDS -d WUI part_drag_cc_false.fds
+$QFDS -d WUI part_drag_cc_true.fds
 $QFDS -d WUI part_drag_prof_ux.fds
 $QFDS -d WUI part_drag_prof_uy.fds
 $QFDS -d WUI part_drag_prof_uz.fds
