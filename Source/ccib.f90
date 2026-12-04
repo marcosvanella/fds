@@ -5063,8 +5063,8 @@ TYPE(EXTERNAL_WALL_TYPE), POINTER :: EWC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 INTEGER :: NM,IF_,IW,NS,NR,N,IJK(3)
 LOGICAL, ALLOCATABLE :: BAND(:)
-INTEGER, ALLOCATABLE :: EK(:,:),DEST(:)
-REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:),EW(:,:)
+INTEGER, ALLOCATABLE :: DEST(:)
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
 ALLOCATE(C(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
 N = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
@@ -5102,31 +5102,30 @@ DO N=1,NR
 ENDDO
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_CFV(NM)
-   CALL O3E_BUILD_EDGES(NM,C(NM)%NP,BAND,EK,EW)
-   CALL O3E_BUILD_ARMS(NM,BAND,EK,EW)
-   CALL O3E_BUILD_ROT(NM,EK,EW)
+   CALL O3E_BUILD_EDGES(NM,C(NM)%NP,BAND)
+   CALL O3E_BUILD_ARMS(NM,BAND)
+   CALL O3E_BUILD_ROT(NM)
    CALL O3E_BUILD_VISC(NM,C(NM)%NP,BAND)
 ENDDO
 END SUBROUTINE CC_O3E_SETUP
 
 
-SUBROUTINE O3E_BUILD_EDGES(NM,NP,BAND,EK,EW)
+SUBROUTINE O3E_BUILD_EDGES(NM,NP,BAND)
 ! Called by CC_O3E_SETUP: picks the faces of the cut-cell region of mesh NM (BAND): gas faces that are cut, next to a
 ! marked cell, or at a cell edge where a surrounding face is one of these or is missing. Then lists each cell edge of
-! these faces once, row by row with its four surrounding faces, edges whose four faces reach the edge first.
+! these faces once in FV%EDGE, row by row with its four surrounding faces, edges whose four faces reach the edge first.
 INTEGER, INTENT(IN) :: NM
 LOGICAL, INTENT(IN) :: NP(0:,0:,0:)
 LOGICAL, ALLOCATABLE, INTENT(OUT) :: BAND(:)
-INTEGER, ALLOCATABLE, INTENT(OUT) :: EK(:,:)
-REAL(EB), ALLOCATABLE, INTENT(OUT) :: EW(:,:)
 TYPE(CC_FACE_TYPE), POINTER :: F
 TYPE(CC_O3E_TYPE), POINTER :: O
+TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
 INTEGER :: IF_,Q,R,NE,K4(4)
-INTEGER, ALLOCATABLE :: P4(:,:),EP(:,:),ORD(:),L(:)
-REAL(EB), ALLOCATABLE :: W4(:,:)
+INTEGER, ALLOCATABLE :: P4(:,:),EK(:,:),EP(:,:),ORD(:),L(:)
+REAL(EB), ALLOCATABLE :: W4(:,:),EW(:,:)
 LOGICAL, ALLOCATABLE :: GAS(:)
 
-F => MESHES(NM)%FV%FACE; O => MESHES(NM)%FV%O3
+F => MESHES(NM)%FV%FACE; O => MESHES(NM)%FV%O3; ED => MESHES(NM)%FV%EDGE
 ALLOCATE(BAND(F%N)); BAND = .FALSE.; NE = 0
 DO IF_=1,F%N_INT
    IF (ALL(F%KIND(IF_)/=(/CC_FACE_KIND_GAS,CC_FACE_KIND_COUPLING,CC_FACE_KIND_REMOTE/))) CYCLE
@@ -5157,13 +5156,14 @@ DO IF_=1,F%N_INT
    ENDDO
 ENDDO
 GAS = ALL(EP(:,1:NE)/=0,DIM=1) .AND. ALL(EW(5:8,1:NE)<=0._EB,DIM=1)   ! a face short of the edge makes a wall edge
-O%NE = NE; O%NG = COUNT(GAS)
+ED%N = NE; ED%N_GAS = COUNT(GAS)
 ALLOCATE(ORD(NE))
-ORD(1:O%NG) = PACK((/(Q,Q=1,NE)/),GAS)
-ORD(O%NG+1:NE) = PACK((/(Q,Q=1,NE)/),.NOT.GAS)
-EK = EK(:,ORD); EW = EW(:,ORD)
-O%EP = TRANSPOSE(EP(:,ORD))
-DEALLOCATE(EP)
+ORD(1:ED%N_GAS) = PACK((/(Q,Q=1,NE)/),GAS)
+ORD(ED%N_GAS+1:NE) = PACK((/(Q,Q=1,NE)/),.NOT.GAS)
+ED%AXIS = EK(1,ORD); ED%IJK = EK(2:4,ORD); ED%REG = EK(5,ORD)==1
+ED%EP = TRANSPOSE(EP(:,ORD)); ED%FW = TRANSPOSE(EW(1:4,ORD)); ED%GAP = TRANSPOSE(EW(5:8,ORD))
+ED%SEG = TRANSPOSE(EW(10:11,ORD)); ED%CMF = TRANSPOSE(EW(12:15,ORD))
+DEALLOCATE(EK,EP,EW)
 
 CONTAINS
 
@@ -5193,26 +5193,25 @@ END FUNCTION REGULAR
 END SUBROUTINE O3E_BUILD_EDGES
 
 
-SUBROUTINE O3E_BUILD_ARMS(NM,BAND,EK,EW)
+SUBROUTINE O3E_BUILD_ARMS(NM,BAND)
 ! Called by CC_O3E_SETUP: for each cell edge, the weights that take the velocities of its four surrounding faces to the
 ! edge, with a wall velocity where a face is missing, and the cut cells whose CFACEs blow or suck. Then numbers the
 ! velocity values that the momentum terms read, the faces of the cut-cell region first.
 INTEGER, INTENT(IN) :: NM
 LOGICAL, INTENT(IN) :: BAND(:)
-INTEGER, INTENT(IN) :: EK(:,:)
-REAL(EB), INTENT(IN) :: EW(:,:)
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FACE_TYPE), POINTER :: F
 TYPE(CC_O3E_TYPE), POINTER :: O
-INTEGER :: E,Q,T,AQ,RQ,P,NR,I,J,K,L,ICF,IF_,NJ,NW,N(3),NQ(3),KEY(4),HJ(4)
+TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
+INTEGER :: E,Q,T,AQ,RQ,P,NR,I,J,K,L,ICF,IF_,NJ,NW,N(3),NQ(3),KEY(4),HJ(4),KE(4)
 REAL(EB) :: S(2),XE(3),TE,D,XF(3),X2(3),X(4),XP(4),AT,AS,PH(2),SA(4),SF(4),HW(4),SG
 LOGICAL :: HP(4)
 REAL(EB), ALLOCATABLE :: R(:,:),UW(:),CAT(:),CAS(:)
 INTEGER, ALLOCATABLE :: ORD(:),RN(:),SL(:),WC(:),SQ(:),RE(:),RS(:)
 
-M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3
-ALLOCATE(R(4,O%NB+8*O%NE),UW(O%NB+8*O%NE),SQ(O%NB+8*O%NE),O%ENB(O%NE,4),O%WA(O%NE,4),O%RD(O%NE,2),O%RDP(O%NE,2))
-O%ENB = 0; O%WA = 0._EB; NR = 0
+M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3; ED => M%FV%EDGE
+ALLOCATE(R(4,O%NB+8*ED%N),UW(O%NB+8*ED%N),SQ(O%NB+8*ED%N),ED%ENB(ED%N,4),ED%WA(ED%N,4),ED%RD(ED%N,2),ED%RDP(ED%N,2))
+ED%ENB = 0; ED%WA = 0._EB; NR = 0
 ! The CFACE area of each cut cell and its free-slip part; the cut cells with CFACEs that blow or suck, with those CFACEs.
 ALLOCATE(SL(SIZE(M%BOUNDARY_PROP1)),CAT(0:M%N_CUTCELL_MESH),CAS(0:M%N_CUTCELL_MESH),WC(0:M%N_CUTCELL_MESH), &
          O%WCC(M%N_CUTCELL_MESH),O%WCP(M%N_CUTCELL_MESH+1),O%WCJ(SIZE(O%CFV)),O%WCA(SIZE(O%CFV)),O%WCN(SIZE(O%CFV),3))
@@ -5245,15 +5244,15 @@ DO P=1,F%N_INT
    IF (BAND(P)) CALL ADD_ROW(P,F%X1AXIS(P),F%IJK_FACE(:,P),I)
 ENDDO
 ! Edges with gas faces all around: a cut face's value is interpolated along the edge to the edge's mid-point.
-DO E=1,O%NG
-   T = EK(1,E)
-   XE = (/M%X(EK(1+IAXIS,E)),M%Y(EK(1+JAXIS,E)),M%Z(EK(1+KAXIS,E))/); S = EW(10:11,E); TE = EW(9,E)
+DO E=1,ED%N_GAS
+   T = ED%AXIS(E); KE = (/T,ED%IJK(:,E)/)
+   XE = (/M%X(ED%IJK(IAXIS,E)),M%Y(ED%IJK(JAXIS,E)),M%Z(ED%IJK(KAXIS,E))/); S = ED%SEG(E,:); TE = 0.5_EB*(S(1)+S(2))
    DO Q=1,4
-      CALL O3E_ARM(EK(:,E),Q,AQ,NQ); RQ = 6-T-AQ
-      P = O%EP(E,Q)
+      CALL O3E_ARM(KE,Q,AQ,NQ); RQ = 6-T-AQ
+      P = ED%EP(E,Q)
       XF = CENTROID(P,NQ)
       X(Q) = XF(RQ); XP(Q) = X(Q)
-      CALL ADD_ROW(P,AQ,NQ,O%EP(E,Q))
+      CALL ADD_ROW(P,AQ,NQ,ED%EP(E,Q))
       IF (P<1) CYCLE
       IF (F%FTYPE(P)/=CC_FTYPE_CFGAS) CYCLE
       D = TE-XF(T)
@@ -5262,53 +5261,53 @@ DO E=1,O%NG
       IF (JOINED(NQ,N,AQ,T)) P = O3E_ROW(M,AQ,N)              ! if gas joins the two faces
       IF (P/=0) THEN
          X2 = CENTROID(P,N)
-         CALL ADD_ROW(P,AQ,N,O%ENB(E,Q))
+         CALL ADD_ROW(P,AQ,N,ED%ENB(E,Q))
       ELSE
          X2 = XE; X2(T) = MERGE(S(2),S(1),D>0._EB)        ! none: the wall point at the end of the gas segment
-         CALL WALL_ROW(E,Q); CALL WALL_VALUE(E,Q,AQ,X2,O%ENB(E,Q))
+         CALL WALL_ROW(E,Q); CALL WALL_VALUE(E,Q,AQ,X2,ED%ENB(E,Q))
       ENDIF
-      O%WA(E,Q) = MIN(1._EB,D/(X2(T)-XF(T)))                   ! at most 1: no extrapolation
-      X(Q) = XF(RQ)+O%WA(E,Q)*(X2(RQ)-XF(RQ))
+      ED%WA(E,Q) = MIN(1._EB,D/(X2(T)-XF(T)))                  ! at most 1: no extrapolation
+      X(Q) = XF(RQ)+ED%WA(E,Q)*(X2(RQ)-XF(RQ))
    ENDDO
-   O%RD(E,:) = (/1._EB/(X(4)-X(3)),1._EB/(X(2)-X(1))/)
-   O%RDP(E,:) = (/1._EB/(XP(4)-XP(3)),1._EB/(XP(2)-XP(1))/)
+   ED%RD(E,:) = (/1._EB/(X(4)-X(3)),1._EB/(X(2)-X(1))/)
+   ED%RDP(E,:) = (/1._EB/(XP(4)-XP(3)),1._EB/(XP(2)-XP(1))/)
 ENDDO
 ! Edges at a wall: a missing face takes the wall velocity at the edge; no strain is computed there.
-DO E=O%NG+1,O%NE
-   T = EK(1,E)
-   XE = (/M%X(EK(1+IAXIS,E)),M%Y(EK(1+JAXIS,E)),M%Z(EK(1+KAXIS,E))/); XE(T) = EW(9,E)
-   SA = 0._EB; SF = 0._EB; HP = O%EP(E,:)/=0
+DO E=ED%N_GAS+1,ED%N
+   T = ED%AXIS(E); KE = (/T,ED%IJK(:,E)/)
+   XE = (/M%X(ED%IJK(IAXIS,E)),M%Y(ED%IJK(JAXIS,E)),M%Z(ED%IJK(KAXIS,E))/); XE(T) = 0.5_EB*(ED%SEG(E,1)+ED%SEG(E,2))
+   SA = 0._EB; SF = 0._EB; HP = ED%EP(E,:)/=0
    DO Q=1,4
-      CALL O3E_ARM(EK(:,E),Q,AQ,NQ); RQ = 6-T-AQ
-      P = O%EP(E,Q)
+      CALL O3E_ARM(KE,Q,AQ,NQ); RQ = 6-T-AQ
+      P = ED%EP(E,Q)
       IF (P/=0) THEN
          XF = CENTROID(P,NQ); XP(Q) = XF(RQ)
-         CALL ADD_ROW(P,AQ,NQ,O%EP(E,Q))
+         CALL ADD_ROW(P,AQ,NQ,ED%EP(E,Q))
          CYCLE
       ENDIF
-      XP(Q) = XE(RQ)+REAL(2*MODULO(Q,2)-1,EB)*EW(3+Q+2*MODULO(Q,2),E)   ! where the face across begins
+      XP(Q) = XE(RQ)+REAL(2*MODULO(Q,2)-1,EB)*ED%GAP(E,Q-1+2*MODULO(Q,2))   ! where the face across begins
       CALL WALL_ROW(E,Q); SA(Q) = AT; SF(Q) = AS
-      CALL WALL_VALUE(E,Q,AQ,XE,O%EP(E,Q))
+      CALL WALL_VALUE(E,Q,AQ,XE,ED%EP(E,Q))
    ENDDO
    ! A face on each side of the edge: each is taken where its gas begins, its distance from there and its value faded by
    ! its weight towards the wall velocity of the face with the smaller weight (where the weights are equal it drops out).
    DO Q=1,3,2
       IF (.NOT.(HP(Q) .AND. HP(Q+1))) CYCLE
-      CALL O3E_ARM(EK(:,E),Q,AQ,NQ); RQ = 6-T-AQ
+      CALL O3E_ARM(KE,Q,AQ,NQ); RQ = 6-T-AQ
       DO L=Q,Q+1
          SG = REAL(1-2*MODULO(L,2),EB)                          ! -1 on the low side, 1 on the high side
-         D = SG*(XP(L)-XE(RQ))-EW(4+L,E)
-         XP(L) = XP(L)-SG*(EW(4+L,E)+(1._EB-EW(L,E))*D)
-         O%WA(E,L) = 1._EB-EW(L,E)
+         D = SG*(XP(L)-XE(RQ))-ED%GAP(E,L)
+         XP(L) = XP(L)-SG*(ED%GAP(E,L)+(1._EB-ED%FW(E,L))*D)
+         ED%WA(E,L) = 1._EB-ED%FW(E,L)
       ENDDO
-      L = MERGE(Q,Q+1,EW(Q,E)<=EW(Q+1,E))
-      CALL WALL_ROW(E,L); CALL WALL_VALUE(E,L,AQ,XE,O%ENB(E,Q)); O%ENB(E,Q+1) = O%ENB(E,Q)
+      L = MERGE(Q,Q+1,ED%FW(E,Q)<=ED%FW(E,Q+1))
+      CALL WALL_ROW(E,L); CALL WALL_VALUE(E,L,AQ,XE,ED%ENB(E,Q)); ED%ENB(E,Q+1) = ED%ENB(E,Q)
    ENDDO
-   O%RD(E,:) = 0._EB
+   ED%RD(E,:) = 0._EB
    PH = 0._EB                                                   ! free-slip walls: less gradient across a missing face
    IF (SUM(SA(3:4))>0._EB) PH(1) = SUM(SF(3:4))/SUM(SA(3:4))
    IF (SUM(SA(1:2))>0._EB) PH(2) = SUM(SF(1:2))/SUM(SA(1:2))
-   O%RDP(E,:) = (/(1._EB-PH(1))/(XP(4)-XP(3)),(1._EB-PH(2))/(XP(2)-XP(1))/)
+   ED%RDP(E,:) = (/(1._EB-PH(1))/(XP(4)-XP(3)),(1._EB-PH(2))/(XP(2)-XP(1))/)
 ENDDO
 
 ! Number the velocity values: sort the entries by kind and index, one value per distinct entry.
@@ -5326,7 +5325,7 @@ ENDDO
 DO I=1,13
    O%KP(I) = MAX(O%KP(I),O%KP(I-1))
 ENDDO
-ALLOCATE(O%IX(O%NV),O%IXF(O%NB),O%UP(0:O%NV),O%OM(O%NE),O%ST(O%NG))
+ALLOCATE(O%IX(O%NV),O%IXF(O%NB),O%UP(0:O%NV),O%OM(ED%N),O%ST(ED%N_GAS))
 O%IX = 0; O%UP = 0._EB
 DO I=1,NR
    IF (NINT(R(1,I))==12) O%UP(RN(I)) = UW(I)
@@ -5338,9 +5337,9 @@ DO I=1,NR
 ENDDO
 O%IXF(1:O%KP(1)) = O%IX(1:O%KP(1))
 DO Q=1,4
-   DO E=1,O%NE
-      IF (O%EP(E,Q)>0) O%EP(E,Q) = RN(O%EP(E,Q))
-      IF (O%ENB(E,Q)>0) O%ENB(E,Q) = RN(O%ENB(E,Q))
+   DO E=1,ED%N
+      IF (ED%EP(E,Q)>0) ED%EP(E,Q) = RN(ED%EP(E,Q))
+      IF (ED%ENB(E,Q)>0) ED%ENB(E,Q) = RN(ED%ENB(E,Q))
    ENDDO
 ENDDO
 ! Each wall velocity at an edge is an area mean over the CFACEs of a few cut cells: list the moving ones, with weights.
@@ -5419,20 +5418,21 @@ SUBROUTINE WALL_ROW(E,Q)
 ! filled up to the area of the Cartesian face with the mean over the four cells around the edge. Returns the larger of
 ! the two areas, its free-slip part, and the cut cells and weights of the mean of the wall velocity.
 INTEGER, INTENT(IN) :: E,Q
-INTEGER :: A,RA,LL,NC(3),NL(3),EC(4)
+INTEGER :: A,RA,LL,NC(3),NL(3),EC(4),KR(4)
 REAL(EB) :: AO,AA,G,DXC(3)
-CALL O3E_ARM(EK(:,E),Q,A,NC); RA = 6-EK(1,E)-A
+KR = (/ED%AXIS(E),ED%IJK(:,E)/)
+CALL O3E_ARM(KR,Q,A,NC); RA = 6-ED%AXIS(E)-A
 DO LL=1,4
    NL = NC
    IF (MOD(LL,2)==0) NL(A) = NC(A)+1                     ! the face's high cell
-   IF (LL>2) NL(RA) = 2*EK(1+RA,E)+1-NC(RA)              ! the other side of the edge
+   IF (LL>2) NL(RA) = 2*ED%IJK(RA,E)+1-NC(RA)            ! the other side of the edge
    EC(LL) = 0
    IF (M%CCVAR(NL(IAXIS),NL(JAXIS),NL(KAXIS),CC_CGSC)==CC_CUTCFE) EC(LL) = M%CCVAR(NL(IAXIS),NL(JAXIS),NL(KAXIS),CC_IDCC)
    IF (EC(LL)>M%N_CUTCELL_MESH) EC(LL) = 0             ! a guard-layer cut cell: its CFACEs belong to the other mesh
 ENDDO
 DXC = (/M%DX(NC(IAXIS)),M%DY(NC(JAXIS)),M%DZ(NC(KAXIS))/)
 AO = CAT(EC(1))+CAT(EC(2)); AA = SUM(CAT(EC))
-AT = MAX(DXC(EK(1,E))*DXC(RA),AO); G = (AT-AO)/AT
+AT = MAX(DXC(ED%AXIS(E))*DXC(RA),AO); G = (AT-AO)/AT
 KEY = (/13,E,A,Q/)
 IF (AO<=0._EB) KEY(4) = 0                                 ! the mean over the four cells, the same for both faces of axis A
 AS = CAS(EC(1))+CAS(EC(2))
@@ -5448,59 +5448,60 @@ END SUBROUTINE WALL_ROW
 END SUBROUTINE O3E_BUILD_ARMS
 
 
-SUBROUTINE O3E_BUILD_ROT(NM,EK,EW)
+SUBROUTINE O3E_BUILD_ROT(NM)
 ! Called by CC_O3E_SETUP: the weights of the rotational term (vorticity times velocity) at each cell edge, made from
 ! the volumes the four faces share in the four cells around the edge so that the term does no work, and the weights
 ! that interpolate the viscosity to the edge. On a regular edge both reduce to FDS's averages.
-INTEGER, INTENT(IN) :: NM,EK(:,:)
-REAL(EB), INTENT(IN) :: EW(:,:)
+INTEGER, INTENT(IN) :: NM
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_O3E_TYPE), POINTER :: O
-INTEGER :: E,Q,AX,B,C,P,N(3),NL(3),NH(3)
+TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
+INTEGER :: E,Q,AX,B,C,P,N(3),NL(3),NH(3),KE(4)
 INTEGER, ALLOCATABLE :: NX(:)
 REAL(EB) :: A,AW,XF,DL,DH,D(2),XL(4),XH(4),SH(2,4),V(2,4),MF(4),S(4),AL(4),XC(3,4),X0(4),WL,WU,WZ
 REAL(EB), ALLOCATABLE :: DW(:,:)
 
-M => MESHES(NM); O => M%FV%O3
-ALLOCATE(O%TW(O%NE,4),DW(O%NE,4),O%PPTR(O%NB+1),O%Q(2*O%NE),O%F(O%NB),O%ECL(O%NE,4),O%EMW(O%NE,4))
+M => MESHES(NM); O => M%FV%O3; ED => M%FV%EDGE
+ALLOCATE(ED%TW(ED%N,4),DW(ED%N,4),O%PPTR(O%NB+1),O%Q(2*ED%N),O%F(O%NB),ED%ECL(ED%N,4),ED%EMW(ED%N,4))
 O%PPTR = 0; O%Q = 0._EB
-DO E=1,O%NE
+DO E=1,ED%N
+   KE = (/ED%AXIS(E),ED%IJK(:,E)/)
    DO Q=1,4
-      CALL O3E_ARM(EK(:,E),Q,AX,N)
+      CALL O3E_ARM(KE,Q,AX,N)
       SELECT CASE(AX)
          CASE(IAXIS); XF = M%X(N(IAXIS)); AW = M%DY(N(JAXIS))*M%DZ(N(KAXIS)); D = M%DX(N(IAXIS):N(IAXIS)+1)
          CASE(JAXIS); XF = M%Y(N(JAXIS)); AW = M%DX(N(IAXIS))*M%DZ(N(KAXIS)); D = M%DY(N(JAXIS):N(JAXIS)+1)
          CASE(KAXIS); XF = M%Z(N(KAXIS)); AW = M%DX(N(IAXIS))*M%DY(N(JAXIS)); D = M%DZ(N(KAXIS):N(KAXIS)+1)
       END SELECT
       A = AW
-      IF (M%FCVAR(N(IAXIS),N(JAXIS),N(KAXIS),CC_FGSC,AX)==CC_CUTCFE .AND. EW(Q,E)>0._EB) &
-         A = M%FV%FACE%AREA(O%IX(O%EP(E,Q)))
+      IF (M%FCVAR(N(IAXIS),N(JAXIS),N(KAXIS),CC_FGSC,AX)==CC_CUTCFE .AND. ED%FW(E,Q)>0._EB) &
+         A = M%FV%FACE%AREA(O%IX(ED%EP(E,Q)))
       NL = N; NL(AX) = N(AX)-1; NH = N; NH(AX) = N(AX)+1
       XL = CELL(N); XH = CELL(NH); DL = XF-XL(AX); DH = XH(AX)-XF
       ! The face's shares of its two cells' volumes, scaled down where a cell's shares would exceed its volume.
       SH(:,Q) = 0._EB
-      IF (EW(Q,E)>0._EB) SH(:,Q) = EW(Q,E)*A*(/DL*MIN(1._EB,XL(4)/(GAS_AREA(NL)*(D(1)-DL)+GAS_AREA(N)*DL)), &
+      IF (ED%FW(E,Q)>0._EB) SH(:,Q) = ED%FW(E,Q)*A*(/DL*MIN(1._EB,XL(4)/(GAS_AREA(NL)*(D(1)-DL)+GAS_AREA(N)*DL)), &
                                                DH*MIN(1._EB,XH(4)/(GAS_AREA(N)*DH+GAS_AREA(NH)*(D(2)-DH)))/)
       V(:,Q) = (/XL(4),XH(4)/); MF(Q) = A*(DL+DH); X0(Q) = XF
       IF (Q>2) CYCLE                                 ! the first two faces give the four cells around the edge
-      XC(:,2*Q-1) = XL(1:3); XC(:,2*Q) = XH(1:3); O%ECL(E,2*Q-1:2*Q) = (/O3E_FLAT(M,N,0),O3E_FLAT(M,NH,0)/)
+      XC(:,2*Q-1) = XL(1:3); XC(:,2*Q) = XH(1:3); ED%ECL(E,2*Q-1:2*Q) = (/O3E_FLAT(M,N,0),O3E_FLAT(M,NH,0)/)
    ENDDO
    ! Viscosity at the edge: interpolate the four cells across one direction, then across the other.
-   B = MODULO(EK(1,E),3)+1; C = 6-EK(1,E)-B
+   B = MODULO(ED%AXIS(E),3)+1; C = 6-ED%AXIS(E)-B
    WL = (XC(B,2)-X0(1))/(XC(B,2)-XC(B,1)); WU = (XC(B,4)-X0(1))/(XC(B,4)-XC(B,3))
    WZ = (WU*XC(C,3)+(1._EB-WU)*XC(C,4)-X0(3))/(WU*XC(C,3)+(1._EB-WU)*XC(C,4)-WL*XC(C,1)-(1._EB-WL)*XC(C,2))
-   O%EMW(E,:) = MERGE(0.25_EB,(/WL*WZ,(1._EB-WL)*WZ,WU*(1._EB-WZ),(1._EB-WU)*(1._EB-WZ)/),EK(5,E)==1)
+   ED%EMW(E,:) = MERGE(0.25_EB,(/WL*WZ,(1._EB-WL)*WZ,WU*(1._EB-WZ),(1._EB-WU)*(1._EB-WZ)/),ED%REG(E))
    ! The corner masses of the four cells (a pair in several rows of the edge has its share) give the transport and
    ! distribution weights.
-   S = (/SH(1,1)*SH(1,3)/V(1,1),SH(2,1)*SH(1,4)/V(2,1),SH(1,2)*SH(2,3)/V(1,2),SH(2,2)*SH(2,4)/V(2,2)/)*EW(12:15,E)
+   S = (/SH(1,1)*SH(1,3)/V(1,1),SH(2,1)*SH(1,4)/V(2,1),SH(1,2)*SH(2,3)/V(1,2),SH(2,2)*SH(2,4)/V(2,2)/)*ED%CMF(E,:)
    AL = (/S(1)+S(2),S(3)+S(4),S(1)+S(3),S(2)+S(4)/)
-   O%TW(E,:) = MERGE(0.5_EB,AL/SUM(S),EK(5,E)==1)
-   DW(E,:) = MERGE(0.5_EB,AL/MF,EK(5,E)==1)
+   ED%TW(E,:) = MERGE(0.5_EB,AL/SUM(S),ED%REG(E))
+   DW(E,:) = MERGE(0.5_EB,AL/MF,ED%REG(E))
 ENDDO
 ! Per face of the cut-cell region, the rotational terms of its edges with their weights, in the order of its positions.
 DO Q=1,4
-   DO E=1,O%NE
-      P = O%EP(E,Q)
+   DO E=1,ED%N
+      P = ED%EP(E,Q)
       IF (P>=1 .AND. P<=O%NB) O%PPTR(P+1) = O%PPTR(P+1)+1
    ENDDO
 ENDDO
@@ -5510,10 +5511,10 @@ DO P=1,O%NB
 ENDDO
 ALLOCATE(O%PS(O%PPTR(O%NB+1)-1),O%PW(O%PPTR(O%NB+1)-1),NX(O%NB)); NX = O%PPTR(1:O%NB)
 DO Q=1,4
-   DO E=1,O%NE
-      P = O%EP(E,Q)
+   DO E=1,ED%N
+      P = ED%EP(E,Q)
       IF (P<1 .OR. P>O%NB) CYCLE
-      O%PS(NX(P)) = E+O%NE*((Q-1)/2); O%PW(NX(P)) = DW(E,Q); NX(P) = NX(P)+1
+      O%PS(NX(P)) = E+ED%N*((Q-1)/2); O%PW(NX(P)) = DW(E,Q); NX(P) = NX(P)+1
    ENDDO
 ENDDO
 
@@ -5557,6 +5558,7 @@ LOGICAL, INTENT(IN) :: NP(0:,0:,0:),BAND(:)
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FACE_TYPE), POINTER :: F
 TYPE(CC_O3E_TYPE), POINTER :: O
+TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
 INTEGER :: I,J,K,L,R,P,Q,E,S,A,IF_,IW,NC,NV,NQ,NWR,OFF(4),N(3),NL(3)
 REAL(EB) :: AP,FP,FQ,MP,MQ
 INTEGER, ALLOCATABLE :: RW(:),SE(:,:),LCV(:),LCP(:,:,:),CS(:,:),PC(:,:),BX(:),PP(:),PR(:),PX(:),PD(:),PO(:),MK(:), &
@@ -5564,16 +5566,16 @@ INTEGER, ALLOCATABLE :: RW(:),SE(:,:),LCV(:),LCP(:,:,:),CS(:,:),PC(:,:),BX(:),PP
 REAL(EB), ALLOCATABLE :: BA(:),VR(:),AS(:,:,:),PAR(:),UW(:,:),VV(:),UP(:),SM(:,:),LW(:)
 LOGICAL, ALLOCATABLE :: TWO(:,:),WAX(:,:)
 
-M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3
+M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3; ED => M%FV%EDGE
 ! Look-up tables: the place of each face in the velocity list, and the gas edges that each listed velocity borders.
 OFF = (/0,F%N,F%N+SIZE(M%U),F%N+SIZE(M%U)+SIZE(M%V)/)
-ALLOCATE(RW(OFF(4)+SIZE(M%W)),SE(0:O%NV,4),MK(O%NE),MC(O%NE),TE(O%NE)); RW = 0; SE = 0; MK = 0; MC = 0
+ALLOCATE(RW(OFF(4)+SIZE(M%W)),SE(0:O%NV,4),MK(ED%N),MC(ED%N),TE(ED%N)); RW = 0; SE = 0; MK = 0; MC = 0
 DO I=0,7
    RW(OFF(MOD(I,4)+1)+O%IX(O%KP(I)+1:O%KP(I+1))) = (/(J,J=O%KP(I)+1,O%KP(I+1))/)
 ENDDO
 DO Q=1,4
-   DO E=O%NG,1,-1                                       ! a face in several rows of a position takes the first
-      SE(O%EP(E,Q),Q) = E
+   DO E=ED%N_GAS,1,-1                                   ! a face in several rows of a position takes the first
+      SE(ED%EP(E,Q),Q) = E
    ENDDO
 ENDDO
 
@@ -16253,9 +16255,9 @@ DO I=1,M%FV%O3%KP(13)-K
    UP(K+I) = S
 ENDDO
 ! At each edge the vorticity and its products with the velocities; at the edges with gas all around, the shear stress.
-EP => M%FV%O3%EP; ENB => M%FV%O3%ENB; WA => M%FV%O3%WA; RD => M%FV%O3%RD; OM => M%FV%O3%OM; ST => M%FV%O3%ST
-RDP => M%FV%O3%RDP; TW => M%FV%O3%TW; Q => M%FV%O3%Q; NE = M%FV%O3%NE; ECL => M%FV%O3%ECL; EMW => M%FV%O3%EMW
-NG = M%FV%O3%NG
+EP => M%FV%EDGE%EP; ENB => M%FV%EDGE%ENB; WA => M%FV%EDGE%WA; RD => M%FV%EDGE%RD; OM => M%FV%O3%OM; ST => M%FV%O3%ST
+RDP => M%FV%EDGE%RDP; TW => M%FV%EDGE%TW; Q => M%FV%O3%Q; NE = M%FV%EDGE%N; ECL => M%FV%EDGE%ECL; EMW => M%FV%EDGE%EMW
+NG = M%FV%EDGE%N_GAS
 DO I=1,NG
    DCB = (UP(EP(I,4))+WA(I,4)*(UP(ENB(I,4))-UP(EP(I,4)))-UP(EP(I,3))-WA(I,3)*(UP(ENB(I,3))-UP(EP(I,3))))*RD(I,1)
    DBC = (UP(EP(I,2))+WA(I,2)*(UP(ENB(I,2))-UP(EP(I,2)))-UP(EP(I,1))-WA(I,1)*(UP(ENB(I,1))-UP(EP(I,1))))*RD(I,2)

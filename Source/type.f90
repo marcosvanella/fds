@@ -1533,6 +1533,29 @@ TYPE CC_FACE_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:,:,:) :: JDH       !< (2,2,1:N) cached pressure-matrix column slots.
 END TYPE CC_FACE_TYPE
 
+!> \brief Mesh-owned cell edges of the cut-cell momentum (CC_O3E) in SoA form, one row per stretch of an edge that its
+!> faces cover, built once by CC_O3E_SETUP. Per-row lists are (1:N,1:4), the four faces around the edge in its order.
+
+TYPE CC_FV_EDGE_TYPE
+   INTEGER :: N = 0                                 !< Number of edge rows.
+   INTEGER :: N_GAS = 0                             !< Rows 1:N_GAS have their four faces at the edge; the rest are at a wall.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: AXIS    !< (1:N) direction of the edge.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: IJK     !< (IAXIS:KAXIS,1:N) cell of the edge; it lies on the cell's high sides.
+   LOGICAL,  ALLOCATABLE, DIMENSION(:)   :: REG     !< (1:N) regular edge: four whole faces between plain cells.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: EP      !< (1:N,1:4) the four faces, as places in the velocity list of FV%O3.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: ENB     !< (1:N,1:4) the face or wall velocity each is interpolated with (0: none).
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WA      !< (1:N,1:4) interpolation weights towards that value.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RD      !< (1:N,1:2) inverse spacings across the edge for the strain (1/m).
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RDP     !< (1:N,1:2) inverse spacings across the edge for the vorticity (1/m).
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: TW      !< (1:N,1:4) weights of the face velocities in the rotational term.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: ECL     !< (1:N,1:4) the four cells around the edge, as indices in MU.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: EMW     !< (1:N,1:4) weights of the four cells' viscosity at the edge.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: FW      !< (1:N,1:4) face weight: 1 if it reaches the edge, less for a near face.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: GAP     !< (1:N,1:4) gap between a near face and the edge (m).
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SEG     !< (1:N,1:2) ends of the row's stretch along the edge (m).
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CMF     !< (1:N,1:4) factors on the row's four corner masses.
+END TYPE CC_FV_EDGE_TYPE
+
 !> \brief Non-orthogonal correction of the two-point scalar fluxes on cut and RC faces (CC_SET_SKEW_ROWS, per stage
 !> CC_SKEW_GRADIENTS). Listed rows: t = d RDN - n is not zero. Gradient slots: 0 zero, 1:NG computed here, NG+1:NG+NGR
 !> received over the guard pairing. Value points 1:NVC are FV%CV rows (GCELL VIG), NVC+1:NV Cartesian cells (VIJK).
@@ -1559,28 +1582,18 @@ END TYPE CC_SKEW_TYPE
 TYPE CC_O3E_TYPE
    INTEGER :: NB=0                                  !< Number of faces of the cut-cell region
    INTEGER :: NV=0                                  !< Number of velocity values the momentum terms read
-   INTEGER :: NE=0                                  !< Number of cell edges with momentum terms
-   INTEGER :: NG=0                                  !< Number of those edges with gas faces all around; the rest are at a wall
    INTEGER :: KP(0:13)=0                            !< Last place of each kind of velocity value in the list
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: IX      !< Where each velocity value is read: cut-face row, or index in U, V, W
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: EP      !< The four faces around each edge, as places in the velocity list
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: ENB     !< The face or wall velocity each of them is interpolated with (0: none)
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WA      !< Interpolation weights towards that value
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RD      !< Inverse spacings across the edge for the strain (1/m)
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RDP     !< Inverse spacings across the edge for the vorticity (1/m)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: UP      !< Velocity values of the stage (m/s)
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: OM      !< Vorticity at the edges (1/s)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: OM      !< Vorticity at the edges of FV%EDGE (1/s)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: ST      !< Shear stress at the gas edges
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: TW      !< Weights of the face velocities carried in an edge's rotational term
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: PW      !< Weights of the edge rotational terms in the faces' lists
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PS      !< The edge rotational terms in the faces' lists
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: Q       !< Rotational terms at the edges
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: F       !< Momentum force on each face of the cut-cell region (m/s2)
    INTEGER :: NC=0                                  !< Number of control volumes on the two sides of the faces
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: ECL     !< The four cells around each edge
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: LH      !< The two cells of each face
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: NIX     !< The two control volumes of each face
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: EMW     !< Weights of the four cells' viscosity at the edge
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: NW      !< Weights of the two control volumes' normal stress on a face
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: VPTR    !< Start of each face's list of edge shear stresses
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: VED     !< The edges in those lists
@@ -1642,6 +1655,7 @@ TYPE CC_FV_TYPE
    TYPE(CC_GCELL_TYPE) :: GCELL
    TYPE(CC_CV_TYPE)    :: CV
    TYPE(CC_FACE_TYPE)  :: FACE
+   TYPE(CC_FV_EDGE_TYPE) :: EDGE
    TYPE(CC_SKEW_TYPE)  :: SK
    TYPE(CC_O3E_TYPE)   :: O3
 END TYPE CC_FV_TYPE
