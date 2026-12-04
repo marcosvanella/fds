@@ -287,6 +287,7 @@ TYPE O3E_SHARED_TYPE
    INTEGER, ALLOCATABLE, DIMENSION(:) :: RP           !< Its wall faces counted on other meshes (CSR)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: R         !< Their records (O3E_SHARED_SETUP)
    INTEGER, ALLOCATABLE, DIMENSION(:,:) :: RE         !< (2,:) edges of other meshes read here: mesh, edge
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: RW           !< Row of each moving wall face of R in the wall velocity lists
 END TYPE O3E_SHARED_TYPE
 TYPE(O3E_SHARED_TYPE), SAVE, ALLOCATABLE, DIMENSION(:), TARGET :: O3E_XS
 !< Per mesh, the members of its link groups that it holds, in one global order (axis, x, y, z): M(1)=1-3 (Cartesian
@@ -5339,7 +5340,6 @@ TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 INTEGER :: NM,IF_,IW,NS,NR,N,IJK(3)
 INTEGER, ALLOCATABLE :: DEST(:)
 REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
-LOGICAL :: OK
 ALLOCATE(C(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
 N = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
@@ -5381,8 +5381,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_ARMS(NM,C(NM)%BAND)
    CALL O3E_BUILD_ROT(NM)
 ENDDO
-CALL O3E_SHARED_SETUP(OK)
-IF (.NOT.OK) RETURN
+CALL O3E_SHARED_SETUP
 CALL O3E_SEAM_WALLS
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_VISC(NM,C(NM)%NP,C(NM)%BAND)
@@ -5392,28 +5391,27 @@ DEALLOCATE(O3E_SW,O3E_XS)
 END SUBROUTINE CC_O3E_SETUP
 
 
-SUBROUTINE O3E_SHARED_SETUP(OK)
+SUBROUTINE O3E_SHARED_SETUP
 ! Called by CC_O3E_SETUP after the edges are built: the control volumes with cells on several meshes. Each mesh with
 ! cells of one lists its part: its cells, and the faces it counts (those whose cell of the control volume is in the
 ! mesh), gas faces with the edges at their four sides, and wall faces. The parts go to the owner mesh of the control
 ! volume and from there to every mesh with cells of it, so that each has the whole control volume for O3E_BUILD_VISC
 ! and O3E_BUILD_WALL. An edge of another mesh's face is this mesh's edge at the same place if it has one, else its
-! shear stress is read per stage from the mesh of the face. OK is false, on every process, if the run must stop.
+! shear stress is read per stage from the mesh of the face. A moving CFACE of another mesh gets a row in the wall
+! velocity lists here.
 USE MPI_F08
-LOGICAL, INTENT(OUT) :: OK
 INTEGER, PARAMETER :: NWG=34   ! record: target mesh, kind, control volume (2), source mesh, then 29 for a gas face
-INTEGER :: NM,IG,IF_,K,L,J,Q,E,S,N,NS,NR,NW,NVM,NBAD,IERR,KN,KC,NOM,OFF(4),NB(3),KQ(2)
-INTEGER, ALLOCATABLE :: DEST(:),RW(:),SE(:,:),ORD(:),PK(:),PV(:),BE(:),HL(:)
+INTEGER :: NM,IG,IF_,K,L,J,Q,E,S,N,NS,NR,NW,NVM,IERR,KN,KC,NOM,OFF(4),NB(3),KQ(2),NJ
+INTEGER, ALLOCATABLE :: DEST(:),RW(:),SE(:,:),ORD(:),PK(:),PV(:),BE(:),HL(:),SL(:)
 REAL(EB) :: KY(5),XREF(3),SH(3)
-REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:),KEYS(:,:),VV(:,:),BK(:,:),RK(:,:),OWN(:,:)
-LOGICAL, ALLOCATABLE :: SL(:)
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:),KEYS(:,:),VV(:,:),BK(:,:),RK(:,:),OWN(:,:),NJX(:,:),TJX(:,:)
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FACE_TYPE), POINTER :: F
 TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
 TYPE(O3E_SHARED_TYPE), POINTER :: X
 
 ALLOCATE(O3E_XS(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
-NVM = 0; NBAD = 0
+NVM = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); F => M%FV%FACE; X => O3E_XS(NM)
    ! The control volumes: owned elsewhere with cells here, or owned here with members elsewhere.
@@ -5470,11 +5468,12 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ENDDO
 ENDDO
 IF (N_MPI_PROCESSES>1) CALL MPI_ALLREDUCE(MPI_IN_PLACE,NVM,1,MPI_INTEGER,MPI_MAX,MPI_COMM_WORLD,IERR)
-NW = MAX(NWG,19+3*NVM)
+NW = MAX(NWG,24+3*NVM)
 
 ! The records of each mesh's parts. Kind 1: the mesh has cells of the control volume (and its volume if it owns it);
 ! kind 2: a gas face (axis, area, side, control volume across, the edges at its four sides as rows here and places);
-! kind 3: a wall face (area, normal, centroid, CFACE or not, CFACE normal, free slip, moving, polygon).
+! kind 3: a wall face (area, normal, centroid, CFACE or not, CFACE normal, free slip, moving, polygon; last, of a moving
+! one, its jet direction per unit of normal velocity, its place in CFV and its mesh).
 N = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    N = N+O3E_XS(NM)%N+SIZE(O3E_XS(NM)%FR)
@@ -5484,7 +5483,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); F => M%FV%FACE; ED => M%FV%EDGE; X => O3E_XS(NM)
    IF (X%N==0) CYCLE
    CALL O3E_PLACES(M,OFF,RW,SE)
-   ALLOCATE(SL(SIZE(M%BOUNDARY_PROP1))); SL = .FALSE.; SL(M%FV%O3%CFV) = .TRUE.
+   ALLOCATE(SL(SIZE(M%BOUNDARY_PROP1))); SL = 0; SL(M%FV%O3%CFV) = (/(J,J=1,SIZE(M%FV%O3%CFV))/)
    DO K=1,X%N
       KN = X%KEY(1,K); KC = X%KEY(2,K)
       N = N+1; OWN(:,N) = 0._EB; OWN(1:6,N) = (/REAL(KN,EB),1._EB,REAL(KN,EB),REAL(KC,EB),REAL(NM,EB),X%VOL(K)/)
@@ -5497,9 +5496,10 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             IF (F%FTYPE(IF_)/=CC_FTYPE_CFINB .OR. F%AREA(IF_)<=TWO_EPSILON_EB) CYCLE
             L = M%CUT_FACE(F%SRC_ICF(IF_))%CFACE_INDEX(F%SRC_JCF(IF_)); VV = O3E_POLYGON(M,F%SRC_ICF(IF_),F%SRC_JCF(IF_))
             OWN(13:19,N) = (/1._EB,M%BOUNDARY_COORD(M%CFACE(L)%BC_INDEX)%NVEC,MERGE(1._EB,0._EB,O3E_SLIP(M,L)), &
-                             MERGE(1._EB,0._EB,SL(M%CFACE(L)%B1_INDEX)),REAL(SIZE(VV,2),EB)/)
+                             MERGE(1._EB,0._EB,SL(M%CFACE(L)%B1_INDEX)>0),REAL(SIZE(VV,2),EB)/)
             OWN(20:19+3*SIZE(VV,2),N) = RESHAPE(VV,(/3*SIZE(VV,2)/))
-            IF (SL(M%CFACE(L)%B1_INDEX)) NBAD = NBAD+1
+            NJ = SL(M%CFACE(L)%B1_INDEX)
+            IF (NJ>0) OWN(NW-4:NW,N) = (/M%FV%O3%TJ(NJ,:),REAL(NJ,EB),REAL(NM,EB)/)
             CYCLE
          ENDIF
          IF (ALL(F%KIND(IF_)/=(/CC_FACE_KIND_GAS,CC_FACE_KIND_COUPLING,CC_FACE_KIND_REMOTE/))) THEN
@@ -5521,14 +5521,6 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ENDDO
    DEALLOCATE(RW,SE,SL)
 ENDDO
-IF (N_MPI_PROCESSES>1) CALL MPI_ALLREDUCE(MPI_IN_PLACE,NBAD,1,MPI_INTEGER,MPI_SUM,MPI_COMM_WORLD,IERR)
-OK = NBAD==0
-IF (NBAD>0) THEN
-   IF (MY_RANK==0) WRITE(LU_ERR,'(A)') 'ERROR: CC_O3E: a control volume with cells on several meshes has a CFACE whose '// &
-      'SURF blows or sucks. Move the mesh boundary away from the cut cells of that surface.'
-   STOP_STATUS = SETUP_STOP
-   RETURN
-ENDIF
 ! First the other meshes' parts go to the owner; then the owner sends each mesh with cells of the control volume the
 ! parts of all the others.
 ALLOCATE(SB(NW,MAX(1,N)),DEST(MAX(1,N))); NS = 0
@@ -5649,6 +5641,24 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    X%G = X%G(:,1:S); X%GE = X%GE(:,1:S); X%RE = X%RE(:,1:E); X%R = X%R(:,1:NS)
    CALL CSR_PTR(S,PK,X%GP); CALL CSR_PTR(NS,HL,X%RP)
    DEALLOCATE(PK,PV,HL,BE,BK,RK)
+   ! The moving CFACEs of the other meshes: rows after this mesh's in the wall velocity lists, with their normal and jet.
+   ASSOCIATE (O=>M%FV%O3)
+   NJ = SIZE(O%CFV); ALLOCATE(X%RW(NS)); X%RW = 0
+   DO J=1,NS
+      IF (X%R(13,J)<0.5_EB) CYCLE
+      NJ = NJ+1; X%RW(J) = NJ
+   ENDDO
+   O%NRW = NJ-SIZE(O%CFV)
+   ALLOCATE(NJX(NJ,3),TJX(NJ,3),O%XWS(2,O%NRW))
+   NJX(1:SIZE(O%CFV),:) = O%NJ; TJX(1:SIZE(O%CFV),:) = O%TJ
+   DO J=1,NS
+      IF (X%RW(J)==0) CYCLE
+      NJX(X%RW(J),:) = X%R(9:11,J); TJX(X%RW(J),:) = X%R(NW-9:NW-7,J)
+      O%XWS(:,X%RW(J)-SIZE(O%CFV)) = (/NINT(X%R(NW-5,J)),NINT(X%R(NW-6,J))/)
+   ENDDO
+   CALL MOVE_ALLOC(NJX,O%NJ); CALL MOVE_ALLOC(TJX,O%TJ)
+   DEALLOCATE(O%UWC); ALLOCATE(O%UWC(0:NJ,3)); O%UWC = 0._EB
+   END ASSOCIATE
 ENDDO
 
 CONTAINS
@@ -6504,7 +6514,7 @@ DO R=1,NC
          IF (PX(J)/=A .OR. PR(J)==0 .OR. CS(1,R)<0) CYCLE
          K = K+1; O%GIX(K) = PR(J); O%GW(K) = REAL(2*PD(J)-1,EB)*PAR(J)/VR(R)
       ENDDO
-      IF (ANY(WAX(QJ(QP(R):QP(R+1)-1),A))) THEN
+      IF (CS(1,R)>=0 .AND. ANY(WAX(QJ(QP(R):QP(R+1)-1),A))) THEN   ! across meshes: in the parts of the sums
          NWR = NWR+1; K = K+1; O%GIX(K) = O%NV+NWR; O%GW(K) = 1._EB; LA(NWR) = 3+A; LP(NWR+1) = LP(NWR)
          DO J=QP(R),QP(R+1)-1
             IF (.NOT.WAX(QJ(J),A)) CYCLE
@@ -6556,6 +6566,24 @@ DO L=1,X%N
    ENDDO
 ENDDO
 O%XGP(6*X%N+1) = K+1
+! Their moving walls here, whose part of the velocity derivatives O3E_GUARD_FILL adds per stage.
+ALLOCATE(O%XWP(X%N+1)); K = 0
+DO L=1,X%N
+   R = NCL+L; O%XWP(L) = K+1
+   DO J=QP(R),QP(R+1)-1
+      K = K+O%WCP(QJ(J)+1)-O%WCP(QJ(J))
+   ENDDO
+ENDDO
+O%XWP(X%N+1) = K+1
+ALLOCATE(O%XWJ(K),O%XWN(3,K)); K = 0
+DO L=1,X%N
+   R = NCL+L
+   DO J=QP(R),QP(R+1)-1
+      DO P=O%WCP(QJ(J)),O%WCP(QJ(J)+1)-1
+         K = K+1; O%XWJ(K) = O%WCJ(P); O%XWN(:,K) = O%WCN(P,:)/VR(R)
+      ENDDO
+   ENDDO
+ENDDO
 
 ! Per face: the shear stresses it takes from the control volumes on its two sides, and their normal stresses.
 ALLOCATE(O%VPTR(O%NB+1),O%NIX(O%NB,2),O%NW(O%NB,2),VE(8*O%NB),VV(8*O%NB),SM(O%NB,2))
@@ -6734,7 +6762,7 @@ TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FACE_TYPE), POINTER :: F
 TYPE(CC_O3E_TYPE), POINTER :: O
 TYPE(O3E_SHARED_TYPE), POINTER :: XS
-INTEGER :: I,J,K,L,Q,R,S,A,IF_,NJ,NW,NP,NS,L0,NX,N(3),NH(3)
+INTEGER :: I,J,K,L,Q,R,S,A,IF_,NJ,NW,NP,NS,L0,NX,KM,N(3),NH(3)
 INTEGER, ALLOCATABLE :: CP(:),CR(:),SL(:),JR(:),JS(:),JF(:),PB(:),PA(:),PP(:),EC(:),ES(:),SB(:),SC(:,:),SHK(:)
 REAL(EB) :: RDW,W,X(3),UW(3)
 REAL(EB), ALLOCATABLE :: NV(:,:),EK(:),EQ(:),SR(:),XQ(:,:),WQ(:),DQ(:,:),VV(:,:),RJ(:),AJ(:),CJ(:,:)
@@ -6773,7 +6801,7 @@ CP(O%NC+1) = NJ+1
 
 ! Per face: the wall-law sums over the CFACEs on its two sides, the entries of moving walls, and the stiffness check.
 NJ = 2*MAXVAL((/0,CP(2:O%NC+1)-CP(1:O%NC)/)); NW = 0
-IF (SIZE(O%CFV)>0 .AND. .NOT.TST) THEN
+IF (SIZE(O%UWC,1)>1 .AND. .NOT.TST) THEN
    DO I=1,O%NB
       DO S=1,2
          IF (PC(I,S)>0) NW = NW+CP(PC(I,S)+1)-CP(PC(I,S))
@@ -6838,9 +6866,14 @@ DO I=1,O%NB
          UW = O3E_TEST_WALL_VELOCITY(CJ(IAXIS,J),CJ(JAXIS,J),CJ(KAXIS,J))
          W = W*MAX(DOT_PRODUCT(NV(:,J),UW),0._EB)
          O%KIN(I) = O%KIN(I)+W; O%BIN(I) = O%BIN(I)+W*UW(A)
-      ELSEIF (JF(J)>0) THEN                              ! a CFACE of another mesh is at rest (O3E_SHARED_SETUP)
-         IF (SL(M%CFACE(JF(J))%B1_INDEX)>0) THEN
-            NW = NW+1; EC(NW) = SL(M%CFACE(JF(J))%B1_INDEX); ES(NW) = S; EK(NW) = 2._EB*W*RDW; EQ(NW) = W
+      ELSE
+         IF (JF(J)>0) THEN
+            KM = SL(M%CFACE(JF(J))%B1_INDEX)
+         ELSE
+            KM = XS%RW(-JR(J))                            ! a moving CFACE of another mesh: its row after CFV's
+         ENDIF
+         IF (KM>0) THEN
+            NW = NW+1; EC(NW) = KM; ES(NW) = S; EK(NW) = 2._EB*W*RDW; EQ(NW) = W
          ENDIF
       ENDIF
    ENDDO
@@ -6883,7 +6916,7 @@ DO J=1,NX
 ENDDO
 O%WQE = EQ(1:NW); O%NST = NS; O%STF = SB(PB(1:NS)); O%SH = SC(PB(1:NS),:); O%RDS = SR(PB(1:NS))
 ALLOCATE(O%DEN(0:NS)); O%DEN = 1._EB
-ALLOCATE(O%WIN(SIZE(O%CFV)))
+ALLOCATE(O%WIN(SIZE(O%UWC,1)-1))
 
 CONTAINS
 
@@ -6947,7 +6980,7 @@ TYPE(SHARED_INDEX_TYPE), ALLOCATABLE :: SIX(:)
 ! position in LC.
 N = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
-   N = N+MESHES(NM)%FV%O3%KP(8)+4*MESHES(NM)%FV%EDGE%N+5*SUM(MESHES(NM)%FV%O3%XNH)
+   N = N+MESHES(NM)%FV%O3%KP(8)+4*MESHES(NM)%FV%EDGE%N+5*SUM(MESHES(NM)%FV%O3%XNH)+MESHES(NM)%FV%O3%NRW
 ENDDO
 ALLOCATE(IT(4,N),SB(NWQ,MAX(1,N)),DEST(MAX(1,N)),LC(4,N))
 N = 0; NS = 0; NL = 0
@@ -6991,6 +7024,13 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          L = L+5
       ENDDO
    ENDDO
+   ! The normal velocity of each moving CFACE of another mesh in those control volumes.
+   ALLOCATE(O%XWG(O%NRW))
+   DO K=1,O%NRW
+      XK = REAL((/O%XWS(2,K),0,0/),EB)
+      CALL SEND_REQUEST(O%XWS(1,K),-6,XK,XQ,0)
+      L = L+1; O%XWG(K) = L
+   ENDDO
 ENDDO
 CALL CC_GRID_SEAM_EXCHANGE(NWQ,NS,SB,DEST,NR,RB)
 ! Owner side: the source of each request, in the order received (send slots 1:NR), then those of this process.
@@ -7029,9 +7069,10 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
                     PACK(SLOT,IT(1,1:N)==NM .AND. IT(2,1:N)==0)]
    ALLOCATE(ED%GUARD_VAL(ED%N_GUARD)); ED%GUARD_VAL = 0._EB
    MESHES(NM)%FV%O3%XGB = MESHES(NM)%FV%O3%XGB+ED%N_GUARD_MU
+   MESHES(NM)%FV%O3%XWG = MESHES(NM)%FV%O3%XWG+ED%N_GUARD_MU
    ! What this mesh sends, by kind.
    ALLOCATE(ED%SOURCE_IX(COUNT(SR(1,:)==NM)),ED%SOURCE_SLOT(COUNT(SR(1,:)==NM))); L = 0
-   DO SK=1,6
+   DO SK=1,7
       DO K=1,NR+NL
          IF (SR(1,K)/=NM .OR. SR(2,K)/=SK) CYCLE
          L = L+1; ED%SOURCE_IX(L) = SR(3,K); ED%SOURCE_SLOT(L) = SR(4,K)
@@ -7259,13 +7300,18 @@ END SUBROUTINE REQUEST
 SUBROUTINE SOURCE(MS,KIND,P,PC,KS,IX)
 ! On mesh MS of this process, the value of a request at point P, a ghost cell if outside the mesh: KS 1 viscosity,
 ! 2 velocity of a cut piece (the one of centroid nearest PC), 3 to 5 U, V, W; IX its index in MU, FV%FACE, U, V or W.
-! KS 6: part -KIND of the sums of the control volume P(1:2) (KIND<0); IX its index in FV%O3%XPS.
+! KS 6: part -KIND of the sums of the control volume P(1:2) (KIND -1 to -5); IX its index in FV%O3%XPS. KS 7: the normal
+! velocity of the moving CFACE P(1) of FV%O3%CFV (KIND -6).
 INTEGER, INTENT(IN) :: MS,KIND
 REAL(EB), INTENT(IN) :: P(3),PC(3)
 INTEGER, INTENT(OUT) :: KS,IX
 INTEGER :: NC(3),ICF
 TYPE(MESH_TYPE), POINTER :: MO
 MO => MESHES(MS)
+IF (KIND==-6) THEN
+   KS = 7; IX = NINT(P(1))
+   RETURN
+ENDIF
 IF (KIND<0) THEN
    KS = 6; IX = 5*O3E_XFIND(O3E_XS(MS),NINT(P(1)),NINT(P(2)))-5-KIND
    RETURN
@@ -7333,10 +7379,10 @@ SUBROUTINE O3E_GUARD_FILL(CODE)
 ! this one, as they stand for the stage that follows: the velocities of faces and cut pieces (U, V, W, VEL at CODE 1;
 ! US, VS, WS, VELS at CODE 4) and the viscosities. CC_O3E_FORCE_A puts them in place. Also this mesh's part of the sums
 ! of each control volume with cells on several meshes: viscosity and divergence over its cells here, and the velocity
-! derivatives over its faces here.
+! derivatives over its faces here, moving walls included. The normal velocity of its moving CFACEs that other meshes read.
 INTEGER, INTENT(IN) :: CODE
-INTEGER :: NM,K,L,NR,J
-REAL(EB) :: MC,DC,G
+INTEGER :: NM,K,L,NR,J,C
+REAL(EB) :: MC,DC,G,W
 REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
 REAL(EB), POINTER, CONTIGUOUS :: X1(:),MU1(:),DP1(:),VC(:),U1(:),V1(:),W1(:)
 TYPE(MESH_TYPE), POINTER :: M
@@ -7382,6 +7428,10 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          G = G+O%XGW(J)*W1(O%XGI(J))
       ENDDO
       O%XPS(5,K) = G
+      DO J=O%XWP(K),O%XWP(K+1)-1
+         C = O%XWJ(J); W = -MERGE(M%BOUNDARY_PROP1(O%CFV(C))%U_NORMAL,M%BOUNDARY_PROP1(O%CFV(C))%U_NORMAL_S,CODE==1)
+         O%XPS(3:5,K) = O%XPS(3:5,K)+O%XWN(:,J)*(W*O%NJ(C,:)+MAX(W,0._EB)*O%TJ(C,:))
+      ENDDO
    ENDDO
    DO K=1,6
       IF (ED%SOURCE_PTR(K)==ED%SOURCE_PTR(K-1)) CYCLE
@@ -7396,6 +7446,10 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       DO L=ED%SOURCE_PTR(K-1)+1,ED%SOURCE_PTR(K)
          SB(1,ED%SOURCE_SLOT(L)) = X1(ED%SOURCE_IX(L))
       ENDDO
+   ENDDO
+   DO L=ED%SOURCE_PTR(6)+1,ED%SOURCE_PTR(7)
+      C = O%CFV(ED%SOURCE_IX(L))
+      SB(1,ED%SOURCE_SLOT(L)) = -MERGE(M%BOUNDARY_PROP1(C)%U_NORMAL,M%BOUNDARY_PROP1(C)%U_NORMAL_S,CODE==1)
    ENDDO
 ENDDO
 CALL CC_GRID_SEAM_EXCHANGE(1,O3G_NREM,SB,O3G_SDEST,NR,RB,PATTERN=O3G_PAT)
@@ -17951,7 +18005,12 @@ VED => M%FV%O3%VED; VW => M%FV%O3%VW; LH => M%FV%O3%LH; PPTR => M%FV%O3%PPTR
 WK => M%FV%O3%WK; WKU => M%FV%O3%WKU; KIN => M%FV%O3%KIN; BIN => M%FV%O3%BIN; KW => M%FV%O3%KW
 WPB => M%FV%O3%WPB; WPA => M%FV%O3%WPA; WPTR => M%FV%O3%WPTR; WCF => M%FV%O3%WCF; WS => M%FV%O3%WS
 WKE => M%FV%O3%WKE; WQE => M%FV%O3%WQE; NJ => M%FV%O3%NJ; WIN => M%FV%O3%WIN
-! Moving walls: the inflow speed, and the wall terms that depend on the wall velocity.
+! Moving walls: the inflow speed, and the wall terms that depend on the wall velocity. A moving CFACE of another mesh
+! takes its wall velocity from the normal velocity sent.
+DO J=1,M%FV%O3%NRW
+   L = SIZE(M%FV%O3%CFV)+J; S = GV(M%FV%O3%XWG(J))
+   UWC(L,:) = S*NJ(L,:)+MAX(S,0._EB)*M%FV%O3%TJ(L,:)
+ENDDO
 DO J=1,SIZE(WIN)
    WIN(J) = MAX(NJ(J,IAXIS)*UWC(J,IAXIS)+NJ(J,JAXIS)*UWC(J,JAXIS)+NJ(J,KAXIS)*UWC(J,KAXIS),0._EB)
 ENDDO

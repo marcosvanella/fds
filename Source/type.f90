@@ -1561,7 +1561,8 @@ TYPE CC_FV_EDGE_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GUARD_TO   !< (1:N_GUARD) place in the velocity list of FV%O3, or index in MU.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GUARD_SLOT !< (1:N_GUARD) slot of the stage exchange: received, or local (<0).
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: GUARD_VAL  !< (1:N_GUARD) the owner's value at the last exchange.
-   INTEGER :: SOURCE_PTR(0:6) = 0                   !< Last value sent of each kind: MU, cut face, U, V, W, part of a CV.
+   INTEGER :: SOURCE_PTR(0:7) = 0                   !< Last value sent of each kind: MU, cut face, U, V, W, part of a CV,
+                                                    !< normal velocity of a moving CFACE.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SOURCE_IX   !< Index of each value sent in its array.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SOURCE_SLOT !< Slot of each value sent in the stage exchange.
 END TYPE CC_FV_EDGE_TYPE
@@ -1637,6 +1638,12 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WKE     !< Their wall-law weights
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WQE     !< Their inflow weights
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WIN     !< Inflow speed of each moving CFACE, per stage (m/s)
+   INTEGER :: NRW=0                                 !< Moving CFACEs of other meshes in the CVs here: rows after CFV's
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: XWS     !< (2,1:NRW) their mesh and place in its CFV
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XWG     !< (1:NRW) the guard value of their normal velocity
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XWP     !< (1:NXC+1) start of each shared CV's list of its moving CFACEs here
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XWJ     !< Those CFACEs, as places in CFV
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: XWN     !< (3,:) their area times normal over the volume of the CV
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: STF     !< Faces that take the implicit step
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: SH      !< Their two cells, for the pressure correction
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RDS     !< Inverse distance between those two cells' centroids (1/m)
