@@ -1555,12 +1555,13 @@ TYPE CC_FV_EDGE_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: GAP     !< (1:N,1:4) gap between a near face and the edge (m).
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SEG     !< (1:N,1:2) ends of the row's stretch along the edge (m).
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CMF     !< (1:N,1:4) factors on the row's four corner masses.
-   INTEGER :: N_GUARD = 0                           !< Number of values the edges read on other meshes, per stage.
-   INTEGER :: N_GUARD_ROW = 0                       !< Guard values 1:N_GUARD_ROW are velocities, the rest viscosities.
+   INTEGER :: N_GUARD = 0                           !< Number of values read on other meshes at the start of a stage.
+   INTEGER :: N_GUARD_ROW = 0                       !< Guard values 1:N_GUARD_ROW are velocities of the edges' faces.
+   INTEGER :: N_GUARD_MU = 0                        !< Then viscosities to N_GUARD_MU, then the parts of control volumes.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GUARD_TO   !< (1:N_GUARD) place in the velocity list of FV%O3, or index in MU.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GUARD_SLOT !< (1:N_GUARD) slot of the stage exchange: received, or local (<0).
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: GUARD_VAL  !< (1:N_GUARD) the owner's value at the last exchange.
-   INTEGER :: SOURCE_PTR(0:5) = 0                   !< Last value sent to other meshes of each kind: MU, cut face, U, V, W.
+   INTEGER :: SOURCE_PTR(0:6) = 0                   !< Last value sent of each kind: MU, cut face, U, V, W, part of a CV.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SOURCE_IX   !< Index of each value sent in its array.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SOURCE_SLOT !< Slot of each value sent in the stage exchange.
 END TYPE CC_FV_EDGE_TYPE
@@ -1668,6 +1669,30 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: UHRL    !< Those read: slot of the stage exchange, or local (<0)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: UHR     !< Their values, per stage (m/s)
    REAL(EB) :: FT=1._EB                             !< Wall speed factor of PERIODIC_TEST=37 at the last stage
+   INTEGER :: NXC=0                                 !< Control volumes with cells here and on other meshes: the last of 1:NC
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XMP     !< Start of each one's list of its cells on this mesh
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XMI     !< Those cells, as indices in MU
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: XMW     !< Their volumes over the volume of the whole control volume
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XGP     !< Start of each one's lists of its faces here, by axis: cut, then whole
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XGI     !< Those faces, as rows in FV%FACE (cut) or indices in U, V, W
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: XGW     !< Their weights in the velocity derivative along their axis
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: XPS     !< This mesh's part per stage: viscosity, divergence, derivatives
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XGB     !< Guard value of each one's first part; one part per mesh, by mesh
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XNH     !< Number of meshes with cells of each one
+   INTEGER :: NXF=0                                 !< Faces that read shear stresses at edges of other meshes
+   INTEGER :: NXH=0                                 !< Of them, those on a mesh interface (the last ones)
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XRF     !< Their places in the face list; of the last NXH, the interface index
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XRS     !< Their place in the list of faces with the implicit step, else 0
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XRP     !< Start of each one's list of those stresses
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XRE     !< The stresses, as places in STR
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: XRW     !< Their weights
+   INTEGER :: NRE=0                                 !< Number of shear stresses read from other meshes per stage
+   INTEGER :: NSX=0                                 !< Faces with the implicit step on a mesh interface (the last ones)
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SXA     !< Their side whose cell is across (1 low, 2 high)
+   INTEGER :: NSS=0                                 !< Number of values sent to other meshes per stage after the force
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: STS     !< Those sent: kind (1 shear stress, 2 H), edge or cell, slot
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: STRL    !< Those read: slot of the stage exchange, or local (<0)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: STR     !< Their values per stage: shear stresses, then H across
 END TYPE CC_O3E_TYPE
 
 !> \brief Mesh-owned finite-volume container for the unstructured active region.
