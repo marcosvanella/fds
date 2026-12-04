@@ -1110,7 +1110,7 @@ DO L=1,NR
    CFL_RMAP(:,L) = (/O,OWNED_ENTRY(O,NINT(RB(1,L)))/)
 ENDDO
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
-   ALLOCATE(MESHES(NM)%CFL_XQ(4,SIZE(MESHES(NM)%CFL_XSLOT))); MESHES(NM)%CFL_XQ = 0._EB
+   ALLOCATE(MESHES(NM)%CFL_XQ(7,SIZE(MESHES(NM)%CFL_XSLOT))); MESHES(NM)%CFL_XQ = 0._EB
    DEALLOCATE(MESHES(NM)%CFL_SROW)
 ENDDO
 
@@ -1719,7 +1719,8 @@ END SUBROUTINE CUTFACE_VELOCITIES
 
 SUBROUTINE FINALIZE_FV_L2_CFLVN_ROWS(DT,DT_NEW,T)
 ! Cross-mesh rows of the linked-cell CFL check: each held row's partial sums go to its owner mesh (neighbour ranks, in
-! the order fixed by CC_SET_CFL_ROWS), and the owner applies the linked-cell DT limit policy to the sums. FDS takes the
+! the order fixed by CC_SET_CFL_ROWS), and the owner applies the linked-cell DT limit policy to the sums, with the VN
+! rule of CHECK_CFLVN_LINKED_CELLS for a large control volume (the larger of the members' cell values). FDS takes the
 ! smallest DT_NEW over the meshes. Called by CHECK_STABILITY for the last mesh of this process.
 REAL(EB), INTENT(IN) :: DT,T
 REAL(EB), INTENT(INOUT) :: DT_NEW(:)
@@ -1731,7 +1732,7 @@ REAL(EB), PARAMETER :: DT_EPS=1.E-10_EB
 TYPE(MESH_TYPE), POINTER :: M
 
 TNOW = CURRENT_TIME()
-ALLOCATE(SB(4,MAX(1,CFL_NREMOTE)),DEST(MAX(1,CFL_NREMOTE)))
+ALLOCATE(SB(7,MAX(1,CFL_NREMOTE)),DEST(MAX(1,CFL_NREMOTE)))
 NS=0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M=>MESHES(NM)
@@ -1739,16 +1740,16 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       O=M%CFL_XOWN(L)
       IF (O==NM) CYCLE
       IF (PROCESS(O)==MY_RANK) THEN
-         MESHES(O)%CFL_XQ(:,M%CFL_XMAP(L))=MESHES(O)%CFL_XQ(:,M%CFL_XMAP(L))+M%CFL_XQ(:,L)
+         CALL ADD_PART(MESHES(O)%CFL_XQ(:,M%CFL_XMAP(L)),M%CFL_XQ(:,L))
       ELSE
          NS=NS+1; SB(:,NS)=M%CFL_XQ(:,L); DEST(NS)=PROCESS(O)
       ENDIF
    ENDDO
 ENDDO
-CALL CC_GRID_SEAM_EXCHANGE(4,NS,SB,DEST,NR,RB,PATTERN=CFL_PAT)
+CALL CC_GRID_SEAM_EXCHANGE(7,NS,SB,DEST,NR,RB,PATTERN=CFL_PAT)
 DO L=1,NR
    O=CFL_RMAP(1,L)
-   MESHES(O)%CFL_XQ(:,CFL_RMAP(2,L))=MESHES(O)%CFL_XQ(:,CFL_RMAP(2,L))+RB(:,L)
+   CALL ADD_PART(MESHES(O)%CFL_XQ(:,CFL_RMAP(2,L)),RB(:,L))
 ENDDO
 
 UVW_RATE=0._EB; VN_RATE=0._EB
@@ -1757,7 +1758,11 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    DO L=1,SIZE(M%CFL_XOWN)
       IF (M%CFL_XOWN(L)/=NM .OR. M%CFL_XQ(3,L)<=TWO_EPSILON_EB) CYCLE
       UVW_RATE=MAX(UVW_RATE,(M%CFL_XQ(1,L)+M%CFL_XQ(4,L))/M%CFL_XQ(3,L))
-      VN_RATE=MAX(VN_RATE,M%CFL_XQ(2,L)/M%CFL_XQ(3,L))
+      IF (M%CFL_XQ(3,L)>=M%CFL_XQ(6,L)) THEN
+         VN_RATE=MAX(VN_RATE,M%CFL_XQ(5,L)/M%CFL_XQ(3,L)*M%CFL_XQ(7,L))
+      ELSE
+         VN_RATE=MAX(VN_RATE,M%CFL_XQ(2,L)/M%CFL_XQ(3,L))
+      ENDIF
    ENDDO
    M%CFL_XQ=0._EB ! A mesh that skips the check next time adds nothing.
 ENDDO
@@ -1780,6 +1785,16 @@ IF (.NOT.LOCK_TIME_STEP) THEN
    ENDIF
 ENDIF
 T_USED(14) = T_USED(14) + CURRENT_TIME() - TNOW
+
+CONTAINS
+
+SUBROUTINE ADD_PART(Q,P)
+! Adds part P of a cross-mesh row to the owner's Q: sums of UVWA, MURA, VOL, DIVG, MUV; the larger cell values.
+REAL(EB), INTENT(INOUT) :: Q(7)
+REAL(EB), INTENT(IN) :: P(7)
+Q(1:5) = Q(1:5)+P(1:5); Q(6:7) = MAX(Q(6:7),P(6:7))
+END SUBROUTINE ADD_PART
+
 END SUBROUTINE FINALIZE_FV_L2_CFLVN_ROWS
 
 ! --------------------------- CHECK_CFLVN_LINKED_CELLS --------------------------------
@@ -1969,11 +1984,17 @@ IF (CHECK_HT) THEN
    ENDDO
 ENDIF
 
-! Cross-mesh rows (CFL_XSLOT, set once) keep their partial sums for FINALIZE_FV_L2_CFLVN_ROWS; the linked-cell limit
-! below takes the rows with every member on this mesh.
+! Cross-mesh rows (CFL_XSLOT, set once) keep their partial sums for FINALIZE_FV_L2_CFLVN_ROWS, with the volume above
+! which the VN rule for a large control volume holds and its factor, of a member cell here; the linked-cell limit below
+! takes the rows with every member on this mesh.
 DO L=1,SIZE(MESHES(NM)%CFL_XSLOT)
    IROW=MESHES(NM)%CFL_XSLOT(L)
-   MESHES(NM)%CFL_XQ(:,L)=(/UVWA(IROW),MURA(IROW),VOL(IROW),DIVG(IROW)/)
+   MESHES(NM)%CFL_XQ(1:5,L)=(/UVWA(IROW),MURA(IROW),VOL(IROW),DIVG(IROW),MUV(IROW)/); MESHES(NM)%CFL_XQ(6:7,L)=0._EB
+   IF (VOL(IROW)>TWO_EPSILON_EB) THEN
+      I = IJKT(IAXIS,IROW); J = IJKT(JAXIS,IROW); K = IJKT(KAXIS,IROW)
+      MESHES(NM)%CFL_XQ(6:7,L)=(/MERGE(DEFAULT_VOLFRAC_LINK*DX(I)*DY(J)*DZ(K),HUGE(1._EB),VN_DXN_METHOD==2), &
+                                 2._EB*(1._EB/DX(I)**2+TWOD_FCT/DY(J)**2+1._EB/DZ(K)**2)/)
+   ENDIF
    UVWA(IROW)=0._EB; MURA(IROW)=0._EB; MUV(IROW)=0._EB; DIVG(IROW)=0._EB; VOL(IROW)=0._EB
 ENDDO
 

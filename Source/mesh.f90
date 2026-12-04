@@ -286,7 +286,7 @@ TYPE MESH_TYPE
    INTEGER, ALLOCATABLE, DIMENSION(:) :: CFL_SROW !< Global row of each slot (setup only).
    INTEGER, ALLOCATABLE, DIMENSION(:,:) :: CFL_REG,CFL_CUT !< (I,J,K,slot) and (ICC,JCC,slot) of the CV members.
    INTEGER, ALLOCATABLE, DIMENSION(:) :: CFL_XSLOT,CFL_XOWN,CFL_XMAP !< Cross-mesh rows: slot, owner, owner's entry.
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CFL_XQ !< (4,:) Their partial sums of UVWA, MURA, VOL, DIVG.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CFL_XQ !< (7,:) Their sums of UVWA, MURA, VOL, DIVG, MUV; VN rule's cell values.
    INTEGER, ALLOCATABLE, DIMENSION(:,:) :: TH_REG,TH_CUT,TH_OCV !< Thermodynamic rows: (I,J,K,slot), (JCC,slot),
                                                                 !< (ICV,slot) of the members and owned CVs.
    INTEGER, ALLOCATABLE, DIMENSION(:) :: TH_CPTR !< TH_CUT(:,TH_CPTR(ICC):TH_CPTR(ICC+1)-1) are cut cell ICC's.
