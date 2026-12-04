@@ -184,7 +184,7 @@ $QFDS -d Complex_Geometry geom_rigid_rotation_3d_N42.fds
 $QFDS -d Complex_Geometry geom_couette_3d_N21_ref.fds
 $QFDS -d Complex_Geometry geom_couette_3d_N21.fds
 $QFDS -p 8 -d Complex_Geometry geom_couette_3d_N42_ref.fds
-#$QFDS -p 8 -d Complex_Geometry geom_couette_3d_N42.fds   # multi-mesh run of the per-piece scheme: enable when supported
+$QFDS -p 8 -d Complex_Geometry geom_couette_3d_N42.fds
 $QFDS -d Complex_Geometry geom_couette_2d_N24_ref.fds
 $QFDS -d Complex_Geometry geom_couette_2d_N24.fds
 $QFDS -d Complex_Geometry geom_couette_2d_N48_ref.fds

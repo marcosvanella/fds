@@ -8143,7 +8143,6 @@ over all faces and pieces, $A_f$ being the area.
 It plots $\epsilon_1$ against the grid spacing $\Delta x$ for the two schemes with the lines $O(\Delta x)$ and $O(\Delta x^2)$ for reference.
 The spherical Couette flow with $N=42$ is run on $2\times2\times2$ meshes and 8 processes, all other decks on one mesh and one
 process.
-The per-piece scheme does not yet support several meshes in this case, so the $N=42$ point of case 32 is missing for that scheme and its deck is not yet in \ct{FDS_Cases.sh}.
 The sphere walls of the cases 31 and 32 are read from the file \ct{Complex_Geometry/geom_sphere_cavity.bin} (\ct{BINARY_FILE}), a binary \ct{GEOM} file written by FDS from the inverted icosphere.
 
 \begin{figure}[ht]
