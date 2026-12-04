@@ -1459,6 +1459,7 @@ TYPE CC_CV_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CENTER_SOURCE !< (1:N) selected XCV source policy.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: UNKH        !< (1:N) global pressure unknown carried by this CV.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: UNKZ        !< (1:N) global scalar unknown carried by this CV.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GHOST_UNKZ  !< (1:N_EXTERNAL_WALL_CELLS) scalar unknown of the ghost cell's CV.
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: VOLUME      !< (1:N) CV volume.
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: XCV         !< (IAXIS:KAXIS,1:N) solver reference center.
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: XBAR_CV     !< (IAXIS:KAXIS,1:N) true volume centroid.
