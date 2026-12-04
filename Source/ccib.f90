@@ -15381,34 +15381,39 @@ ENDDO CUTFACE_LOOP
 ! Dump cut-face velocities in UU, VV, WW arrays in case of unstructured projection:
 CALL CUTFACE_VELOCITIES(NM,UU,VV,WW,CUTFACES=.TRUE.)
 
-! Compute initial DUIDXJ, MUDUIDXJ in RCEDGES:
-IS_RCEDGE = .TRUE.
-RCEDGE_LOOP_1 : DO IEDGE=1,MESHES(NM)%CC_NRCEDGE
-   CC_EDGE => CC_RCEDGE(IEDGE)
-   CALL CC_RCEDGE_DUIDXJ
-ENDDO RCEDGE_LOOP_1
+! The edge stresses of the cut-cell momentum without CC_O3E (CC_O3E_FORCE_A has its own, from the seam exchange).
+EDGE_STRESS_IF: IF (.NOT.CC_O3E) THEN
 
-! Compute DUIDXJ in gas cut-edges:
-CUTEDGE_LOOP_1 : DO IEDGE=1,MESHES(NM)%N_CUTEDGE_MESH
-   CE => CUT_EDGE(IEDGE)
-   CALL CC_CUTEDGE_DUIDXJ_TAU_OMG
-ENDDO CUTEDGE_LOOP_1
+   ! Compute initial DUIDXJ, MUDUIDXJ in RCEDGES:
+   IS_RCEDGE = .TRUE.
+   RCEDGE_LOOP_1 : DO IEDGE=1,MESHES(NM)%CC_NRCEDGE
+      CC_EDGE => CC_RCEDGE(IEDGE)
+      CALL CC_RCEDGE_DUIDXJ
+   ENDDO RCEDGE_LOOP_1
 
-! Wall Model to compute DUIDXJ, MUDUIDXJ in boundary B, extrapolate from External point and B to IBEDGE and compute TAU, OMG.
-IF (DO_IBEDGES) THEN
-   IS_RCEDGE = .FALSE.
-   IBEDGE_LOOP_1 : DO IEDGE=1,MESHES(NM)%CC_NIBEDGE
-      CC_EDGE => CC_IBEDGE(IEDGE)
-      CALL CC_EDGE_TAU_OMG
-   ENDDO IBEDGE_LOOP_1
-ENDIF
+   ! Compute DUIDXJ in gas cut-edges:
+   CUTEDGE_LOOP_1 : DO IEDGE=1,MESHES(NM)%N_CUTEDGE_MESH
+      CE => CUT_EDGE(IEDGE)
+      CALL CC_CUTEDGE_DUIDXJ_TAU_OMG
+   ENDDO CUTEDGE_LOOP_1
 
-! Recompute DUIDXJ, MUDUIDXJ in RCEDGES if needed:
-IS_RCEDGE = .TRUE.
-RCEDGE_LOOP_2 : DO IEDGE=1,MESHES(NM)%CC_NRCEDGE
-   CC_EDGE => CC_RCEDGE(IEDGE)
-   CALL CC_RCEDGE_TAU_OMG
-ENDDO RCEDGE_LOOP_2
+   ! Wall Model to compute DUIDXJ, MUDUIDXJ in boundary B, extrapolate from External point and B to IBEDGE and compute TAU, OMG.
+   IF (DO_IBEDGES) THEN
+      IS_RCEDGE = .FALSE.
+      IBEDGE_LOOP_1 : DO IEDGE=1,MESHES(NM)%CC_NIBEDGE
+         CC_EDGE => CC_IBEDGE(IEDGE)
+         CALL CC_EDGE_TAU_OMG
+      ENDDO IBEDGE_LOOP_1
+   ENDIF
+
+   ! Recompute DUIDXJ, MUDUIDXJ in RCEDGES if needed:
+   IS_RCEDGE = .TRUE.
+   RCEDGE_LOOP_2 : DO IEDGE=1,MESHES(NM)%CC_NRCEDGE
+      CC_EDGE => CC_RCEDGE(IEDGE)
+      CALL CC_RCEDGE_TAU_OMG
+   ENDDO RCEDGE_LOOP_2
+
+ENDIF EDGE_STRESS_IF
 
 ! Retrieve cartesian velocities in UU, VV, WW arrays in case of unstructured projection:
 CALL CUTFACE_VELOCITIES(NM,UU,VV,WW,CUTFACES=.FALSE.)
