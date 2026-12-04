@@ -1554,6 +1554,14 @@ TYPE CC_FV_EDGE_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: GAP     !< (1:N,1:4) gap between a near face and the edge (m).
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SEG     !< (1:N,1:2) ends of the row's stretch along the edge (m).
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CMF     !< (1:N,1:4) factors on the row's four corner masses.
+   INTEGER :: N_GUARD = 0                           !< Number of values the edges read on other meshes, per stage.
+   INTEGER :: N_GUARD_ROW = 0                       !< Guard values 1:N_GUARD_ROW are velocities, the rest viscosities.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GUARD_TO   !< (1:N_GUARD) place in the velocity list of FV%O3, or index in MU.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GUARD_SLOT !< (1:N_GUARD) slot of the stage exchange: received, or local (<0).
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: GUARD_VAL  !< (1:N_GUARD) the owner's value at the last exchange.
+   INTEGER :: SOURCE_PTR(0:5) = 0                   !< Last value sent to other meshes of each kind: MU, cut face, U, V, W.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SOURCE_IX   !< Index of each value sent in its array.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SOURCE_SLOT !< Slot of each value sent in the stage exchange.
 END TYPE CC_FV_EDGE_TYPE
 
 !> \brief Non-orthogonal correction of the two-point scalar fluxes on cut and RC faces (CC_SET_SKEW_ROWS, per stage
@@ -1646,6 +1654,18 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PPTR    !< Start of each face's list of edge rotational terms
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: IXF     !< Where each face's force is written: cut-face row, or index in FVX, FVY, FVZ
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: FR      !< Row in FV%FACE of each face of the cut-cell region
+   INTEGER :: NSH=0                                 !< Number of faces on a mesh interface, from the halves of both meshes
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SHB     !< Their places in the face list
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: SHI     !< Side held here (1 low, 2 high), its cell in H, send and receive slot
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: SHT     !< Summed wall coefficient above which they take the implicit step
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: SHRD    !< Inverse distance between their two cells' centroids (1/m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SHV     !< The half held here, per stage, then the rotational term
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SHR     !< The half of the mesh across, per stage
+   INTEGER :: NUS=0                                 !< Number of explicit velocities sent to other meshes per stage
+   INTEGER :: NUR=0                                 !< Number of explicit velocities read from other meshes per stage
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: UHS     !< Those sent: place in the face list, slot
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: UHRL    !< Those read: slot of the stage exchange, or local (<0)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: UHR     !< Their values, per stage (m/s)
    REAL(EB) :: FT=1._EB                             !< Wall speed factor of PERIODIC_TEST=37 at the last stage
 END TYPE CC_O3E_TYPE
 

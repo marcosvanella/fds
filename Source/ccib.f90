@@ -245,6 +245,21 @@ INTEGER, SAVE :: GD_NREM=0,GD_NS=0
 INTEGER, SAVE, ALLOCATABLE, DIMENSION(:) :: GD_SDEST,GD_PEER,GD_PC,GD_PR,GD_PDR,GD_PDL,GD_PXR,GD_PXL
 INTEGER, SAVE, ALLOCATABLE, DIMENSION(:,:) :: GD_SC,GD_SR,GD_DR,GD_DL,GD_XR,GD_XL
 TYPE(CC_SEAM_PATTERN_TYPE), SAVE :: GD_PAT !< Traffic of the guard rows
+!< CC_O3E across meshes (O3E_SEAM_SETUP): per stage O3E_GUARD_FILL sends the values other meshes read here (columns
+!< 1:O3G_NREM to O3G_SDEST, then those for meshes of this process), O3E_SEAM_SUMS the halves of the interface faces
+!< (O3H_*).
+INTEGER, SAVE :: O3G_NREM=0,O3G_NS=0,O3H_NREM=0,O3H_NS=0
+INTEGER, SAVE, ALLOCATABLE, DIMENSION(:) :: O3G_SDEST,O3H_SDEST
+TYPE(CC_SEAM_PATTERN_TYPE), SAVE :: O3G_PAT,O3H_PAT !< Traffic of the guard values and of the halves
+REAL(EB), PARAMETER :: O3E_GR=1._EB-1._EB/SQRT(2._EB) ! gamma of the two-stage Rosenbrock step of CC_O3E
+!< CC_O3E setup only (O3E_SEAM_WALLS): per mesh, for each FACE row on a mesh interface (CSR by row), the CFACEs of the
+!< control volume across: CFACE normal BN, polygon normal PN, vertex count NV and vertices V.
+TYPE O3E_SIDE_WALL_TYPE
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: PTR,NV
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: BN,PN
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: V
+END TYPE O3E_SIDE_WALL_TYPE
+TYPE(O3E_SIDE_WALL_TYPE), SAVE, ALLOCATABLE, DIMENSION(:) :: O3E_SW
 !< Per mesh, the members of its link groups that it holds, in one global order (axis, x, y, z): M(1)=1-3 (Cartesian
 !< face, axis) or 4 (own cut piece), M(2)=link number, M(3:5)=I,J,K or ICF,JCF, M(6)=1 when this mesh counts the
 !< member in the cross-mesh sum; A=area. XG(IL)=this rank's slot for link IL, 0 when one mesh holds it all.
@@ -5054,6 +5069,7 @@ SUBROUTINE CC_O3E_SETUP
 ! Called once at setup with CC_O3E: builds, for each mesh, the lists of the cut-cell momentum terms (FV%O3). First it
 ! marks the cells that are cut or belong to a control volume of several cells, in the mesh and in its first guard
 ! layer, whose marks come from the neighbouring mesh.
+USE MPI_F08
 TYPE O3E_CELLS_TYPE
    LOGICAL, ALLOCATABLE :: NP(:,:,:)
 END TYPE O3E_CELLS_TYPE
@@ -5061,10 +5077,22 @@ TYPE(O3E_CELLS_TYPE), ALLOCATABLE :: C(:)
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(EXTERNAL_WALL_TYPE), POINTER :: EWC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
-INTEGER :: NM,IF_,IW,NS,NR,N,IJK(3)
+INTEGER :: NM,IF_,IW,NS,NR,N,IJK(3),IERR
 LOGICAL, ALLOCATABLE :: BAND(:)
 INTEGER, ALLOCATABLE :: DEST(:)
 REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
+! A control volume with members on several meshes is not handled yet: every process stops alike.
+N = 0
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   IF (MESHES(NM)%FV%GCELL%N_INT>0) N = N+COUNT(MESHES(NM)%FV%CV%GCELL_TO_CV_NM(1:MESHES(NM)%FV%GCELL%N_INT)/=NM)
+ENDDO
+IF (N_MPI_PROCESSES>1) CALL MPI_ALLREDUCE(MPI_IN_PLACE,N,1,MPI_INTEGER,MPI_SUM,MPI_COMM_WORLD,IERR)
+IF (N>0) THEN
+   IF (MY_RANK==0) WRITE(LU_ERR,'(A,I0,A)') 'ERROR: CC_O3E: ',N, &
+      ' cut cells belong to a control volume of another mesh. Move the mesh boundary away from the small cut cells.'
+   STOP_STATUS = SETUP_STOP
+   RETURN
+ENDIF
 ALLOCATE(C(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
 N = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
@@ -5100,6 +5128,7 @@ CALL CC_GRID_SEAM_EXCHANGE(4,NS,SB,DEST,NR,RB)
 DO N=1,NR
    IJK = NINT(RB(2:4,N)); C(NINT(RB(1,N)))%NP(IJK(1),IJK(2),IJK(3)) = .TRUE.
 ENDDO
+CALL O3E_SEAM_WALLS
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_CFV(NM)
    CALL O3E_BUILD_EDGES(NM,C(NM)%NP,BAND)
@@ -5107,7 +5136,77 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_ROT(NM)
    CALL O3E_BUILD_VISC(NM,C(NM)%NP,BAND)
 ENDDO
+CALL O3E_SEAM_SETUP
+DEALLOCATE(O3E_SW)
 END SUBROUTINE CC_O3E_SETUP
+
+
+SUBROUTINE O3E_SEAM_WALLS
+! Called by CC_O3E_SETUP before the builders: for each face on a mesh interface, the CFACEs of the control volume across
+! (normal, polygon), from the mesh that holds it, so that the wall distances of O3E_BUILD_WALL see the CFACEs of both
+! sides as on one mesh. The longest polygon of all processes sets the record length.
+USE MPI_F08
+INTEGER :: NM,NOM,IF_,L,K,N,NS,NR,NVM,NW,ICV,JF,IERR
+INTEGER, ALLOCATABLE :: DEST(:),CNT(:)
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:),VV(:,:)
+TYPE(MESH_TYPE), POINTER :: M
+TYPE(CC_FACE_TYPE), POINTER :: F
+NVM = 0; N = 0
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM); F => M%FV%FACE
+   DO IF_=1,F%N
+      IF (F%FTYPE(IF_)/=CC_FTYPE_CFINB) CYCLE
+      NVM = MAX(NVM,M%CUT_FACE(F%SRC_ICF(IF_))%CFELEM(1,F%SRC_JCF(IF_))); N = N+1
+   ENDDO
+ENDDO
+IF (N_MPI_PROCESSES>1) CALL MPI_ALLREDUCE(MPI_IN_PLACE,NVM,1,MPI_INTEGER,MPI_MAX,MPI_COMM_WORLD,IERR)
+NW = 9+3*NVM
+ALLOCATE(SB(NW,MAX(1,N)),DEST(MAX(1,N))); SB = 0._EB; NS = 0
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM); F => M%FV%FACE
+   DO IF_=1,F%N_INT
+      IF (F%KIND(IF_)/=CC_FACE_KIND_REMOTE .OR. F%ROLE(IF_)/=CC_FACE_ROLE_EXTERNAL .OR. F%OWNER_CV_NM(IF_)/=NM) CYCLE
+      ICV = F%OWNER_CV(IF_); NOM = F%NBR_CV_NM(IF_)
+      DO K=M%FV%CV%FACE_PTR(ICV),M%FV%CV%FACE_PTR(ICV+1)-1
+         L = M%FV%CV%FACE_LIST(K)
+         IF (F%FTYPE(L)/=CC_FTYPE_CFINB .OR. F%AREA(L)<=TWO_EPSILON_EB) CYCLE
+         JF = M%CUT_FACE(F%SRC_ICF(L))%CFACE_INDEX(F%SRC_JCF(L)); VV = O3E_POLYGON(M,F%SRC_ICF(L),F%SRC_JCF(L))
+         NS = NS+1; DEST(NS) = PROCESS(NOM)
+         SB(1:9,NS) = (/REAL(NOM,EB),REAL(F%PARTNER(IF_),EB),M%BOUNDARY_COORD(M%CFACE(JF)%BC_INDEX)%NVEC,F%NVEC(:,L), &
+                        REAL(SIZE(VV,2),EB)/)
+         SB(10:9+3*SIZE(VV,2),NS) = RESHAPE(VV,(/3*SIZE(VV,2)/))
+      ENDDO
+   ENDDO
+ENDDO
+! Records for meshes of this process stay here (DEST -1 would mean every peer): they go after the received ones.
+N = COUNT(DEST(1:NS)/=MY_RANK)
+SB(:,1:NS) = SB(:,[PACK((/(K,K=1,NS)/),DEST(1:NS)/=MY_RANK),PACK((/(K,K=1,NS)/),DEST(1:NS)==MY_RANK)])
+DEST(1:NS) = [PACK(DEST(1:NS),DEST(1:NS)/=MY_RANK),PACK(DEST(1:NS),DEST(1:NS)==MY_RANK)]
+CALL CC_GRID_SEAM_EXCHANGE(NW,N,SB,DEST,NR,RB)
+RB = RESHAPE([RB,SB(:,N+1:NS)],(/NW,NR+NS-N/)); NR = NR+NS-N
+ALLOCATE(O3E_SW(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   ALLOCATE(CNT(MESHES(NM)%FV%FACE%N+1)); CNT = 0
+   DO K=1,NR
+      IF (NINT(RB(1,K))==NM) CNT(NINT(RB(2,K))+1) = CNT(NINT(RB(2,K))+1)+1
+   ENDDO
+   CNT(1) = 1
+   DO K=2,SIZE(CNT)
+      CNT(K) = CNT(K)+CNT(K-1)
+   ENDDO
+   ASSOCIATE(SW=>O3E_SW(NM))
+   SW%PTR = CNT; N = CNT(SIZE(CNT))-1
+   ALLOCATE(SW%NV(N),SW%BN(3,N),SW%PN(3,N),SW%V(3,MAX(NVM,1),N)); SW%V = 0._EB
+   DO K=1,NR
+      IF (NINT(RB(1,K))/=NM) CYCLE
+      L = CNT(NINT(RB(2,K))); CNT(NINT(RB(2,K))) = L+1
+      SW%BN(:,L) = RB(3:5,K); SW%PN(:,L) = RB(6:8,K); SW%NV(L) = NINT(RB(9,K))
+      SW%V(:,1:SW%NV(L),L) = RESHAPE(RB(10:9+3*SW%NV(L),K),(/3,SW%NV(L)/))
+   ENDDO
+   END ASSOCIATE
+   DEALLOCATE(CNT)
+ENDDO
+END SUBROUTINE O3E_SEAM_WALLS
 
 
 SUBROUTINE O3E_BUILD_EDGES(NM,NP,BAND)
@@ -5129,7 +5228,6 @@ F => MESHES(NM)%FV%FACE; O => MESHES(NM)%FV%O3; ED => MESHES(NM)%FV%EDGE
 ALLOCATE(BAND(F%N)); BAND = .FALSE.; NE = 0
 DO IF_=1,F%N_INT
    IF (ALL(F%KIND(IF_)/=(/CC_FACE_KIND_GAS,CC_FACE_KIND_COUPLING,CC_FACE_KIND_REMOTE/))) CYCLE
-   IF (F%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. F%NBR_CV_NM(IF_)<NM) CYCLE
    IF (TWO_D .AND. F%X1AXIS(IF_)==JAXIS) CYCLE
    BAND(IF_) = .NOT.PLAIN(IF_,F%X1AXIS(IF_),F%IJK_FACE(:,IF_))
    DO Q=1,4
@@ -5559,10 +5657,10 @@ TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FACE_TYPE), POINTER :: F
 TYPE(CC_O3E_TYPE), POINTER :: O
 TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
-INTEGER :: I,J,K,L,R,P,Q,E,S,A,IF_,IW,NC,NV,NQ,NWR,OFF(4),N(3),NL(3)
-REAL(EB) :: AP,FP,FQ,MP,MQ
+INTEGER :: I,J,K,L,R,P,Q,E,S,A,IF_,IW,NC,NV,NQ,NWR,OFF(4),N(3),NL(3),NB(3)
+REAL(EB) :: AP,FP,FQ,MP,MQ,DM
 INTEGER, ALLOCATABLE :: RW(:),SE(:,:),LCV(:),LCP(:,:,:),CS(:,:),PC(:,:),BX(:),PP(:),PR(:),PX(:),PD(:),PO(:),MK(:), &
-                        MC(:),TE(:),VE(:),FR(:),WI(:),QP(:),QJ(:),LP(:),LA(:),LJ(:)
+                        MC(:),TE(:),VE(:),FR(:),WI(:),QP(:),QJ(:),LP(:),LA(:),LJ(:),PM(:),SHK(:)
 REAL(EB), ALLOCATABLE :: BA(:),VR(:),AS(:,:,:),PAR(:),UW(:,:),VV(:),UP(:),SM(:,:),LW(:)
 LOGICAL, ALLOCATABLE :: TWO(:,:),WAX(:,:)
 
@@ -5580,14 +5678,16 @@ DO Q=1,4
 ENDDO
 
 ! The control volumes on the two sides of each face: an unmarked cell is its own, else the control volume of the
-! cut-cell region if this mesh holds it.
+! cut-cell region this mesh holds. A face on a mesh interface takes none across it: that side's half comes from the
+! mesh across per stage.
 ALLOCATE(LCV(M%FV%CV%N),LCP(0:M%IBP1,0:M%JBP1,0:M%KBP1),CS(4,2*O%NB),PC(O%NB,2),BX(O%NB),BA(O%NB),O%LH(O%NB,2),FR(O%NB))
-LCV = 0; LCP = 0; PC = 0; NC = 0
+LCV = 0; LCP = 0; PC = 0; NC = 0; NB = (/M%IBAR,M%JBAR,M%KBAR/)
 DO IF_=1,F%N_INT
    IF (.NOT.BAND(IF_)) CYCLE
    A = F%X1AXIS(IF_); N = KEY(IF_); I = ROW(IF_,A,N); BX(I) = A; BA(I) = F%AREA(IF_); FR(I) = IF_
    DO S=1,2
       NL = N; NL(A) = N(A)+S-1; O%LH(I,S) = O3E_FLAT(M,NL,-1)
+      IF (F%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. (NL(A)<1 .OR. NL(A)>NB(A))) CYCLE
       IF (.NOT.NP(NL(1),NL(2),NL(3))) THEN
          IF (LCP(NL(1),NL(2),NL(3))==0) THEN
             NC = NC+1; LCP(NL(1),NL(2),NL(3)) = NC; CS(:,NC) = (/0,NL/)
@@ -5606,10 +5706,20 @@ DO IF_=1,F%N_INT
       PC(I,S) = LCV(P)
    ENDDO
 ENDDO
+! The faces on a mesh interface: the side whose cell is here, and that cell's index in H.
+ALLOCATE(SHK(O%NB)); SHK = 0
+O%NSH = COUNT(F%KIND(FR)==CC_FACE_KIND_REMOTE)
+ALLOCATE(O%SHB(O%NSH),O%SHI(4,O%NSH),O%SHT(O%NSH),O%SHRD(O%NSH),O%SHV(9,O%NSH),O%SHR(8,O%NSH))
+O%SHB = PACK((/(I,I=1,O%NB)/),F%KIND(FR)==CC_FACE_KIND_REMOTE); O%SHI = 0; O%SHV = 0._EB; O%SHR = 0._EB
+DO K=1,O%NSH
+   I = O%SHB(K); SHK(I) = K; A = BX(I); N = KEY(FR(I))
+   S = MERGE(1,2,N(A)>=1); NL = N; NL(A) = N(A)+S-1
+   O%SHI(1:2,K) = (/S,O3E_FLAT(M,NL,0)/)
+ENDDO
 
 ! The gas faces that bound each control volume, with their area and side, and the cut cells of its moving walls.
 I = 6*NC; IF (ALLOCATED(M%FV%CV%FACE_LIST)) I = I+SIZE(M%FV%CV%FACE_LIST)
-ALLOCATE(PP(NC+1),PR(I),PX(I),PD(I),PO(I),PAR(I),VR(0:NC),AS(0:NC,3,0:1),UW(3,NC),TWO(0:NC,3),QP(NC+1),QJ(I), &
+ALLOCATE(PP(NC+1),PR(I),PX(I),PD(I),PO(I),PM(I),PAR(I),VR(0:NC),AS(0:NC,3,0:1),UW(3,NC),TWO(0:NC,3),QP(NC+1),QJ(I), &
          WI(0:M%N_CUTCELL_MESH),WAX(O%NWC,3))
 VR(0) = 1._EB; AS = 1._EB; AS(1:NC,:,:) = 0._EB; UW = 0._EB; J = 0; NQ = 0
 WI = 0; WI(O%WCC) = (/(L,L=1,O%NWC)/)
@@ -5649,9 +5759,9 @@ DO R=1,NC
          IF (ALL(F%KIND(IF_)/=(/CC_FACE_KIND_GAS,CC_FACE_KIND_COUPLING,CC_FACE_KIND_REMOTE/))) CYCLE
          A = F%X1AXIS(IF_); J = J+1; PR(J) = ROW(IF_,A,KEY(IF_)); PX(J) = A; PAR(J) = F%AREA(IF_)
          IF (F%OWNER_CV_NM(IF_)==NM .AND. F%OWNER_CV(IF_)==P) THEN
-            PO(J) = MERGE(F%NBR_CV(IF_),0,F%NBR_CV_NM(IF_)==NM); PD(J) = MERGE(1,0,F%NVEC(A,IF_)>0._EB)
+            PO(J) = F%NBR_CV(IF_); PM(J) = F%NBR_CV_NM(IF_); PD(J) = MERGE(1,0,F%NVEC(A,IF_)>0._EB)
          ELSE
-            PO(J) = MERGE(F%OWNER_CV(IF_),0,F%OWNER_CV_NM(IF_)==NM); PD(J) = MERGE(0,1,F%NVEC(A,IF_)>0._EB)
+            PO(J) = F%OWNER_CV(IF_); PM(J) = F%OWNER_CV_NM(IF_); PD(J) = MERGE(0,1,F%NVEC(A,IF_)>0._EB)
          ENDIF
       ENDDO
    ENDIF
@@ -5717,22 +5827,32 @@ DO I=1,O%NB
       SM(I,:) = (/1._EB/VR(P),0._EB/)
    ELSE
       AP = BA(I)
-      IF (MIN(CS(1,MAX(P,1)),CS(1,MAX(Q,1)),P,Q)>0) AP = SUM(PAR(PP(P):PP(P+1)-1),MASK= &
-         PX(PP(P):PP(P+1)-1)==A .AND. PD(PP(P):PP(P+1)-1)==1 .AND. PO(PP(P):PP(P+1)-1)==CS(1,Q))
+      IF (MIN(CS(1,MAX(P,1)),CS(1,MAX(Q,1)),P,Q)>0) AP = SUM(PAR(PP(P):PP(P+1)-1),MASK=PX(PP(P):PP(P+1)-1)==A .AND. &
+         PD(PP(P):PP(P+1)-1)==1 .AND. PO(PP(P):PP(P+1)-1)==CS(1,Q) .AND. PM(PP(P):PP(P+1)-1)==NM)
+      L = SHK(I)
+      IF (L>0) THEN                  ! on a mesh interface: the side here, towards the control volume across
+         R = MAX(P,Q); S = O%SHI(1,L); IF_ = FR(I); NL = KEY(IF_); NL(A) = NL(A)+2-S
+         IF (CS(1,R)>0 .AND. NP(NL(1),NL(2),NL(3))) AP = SUM(PAR(PP(R):PP(R+1)-1),MASK=PX(PP(R):PP(R+1)-1)==A .AND. &
+            PD(PP(R):PP(R+1)-1)==2-S .AND. PO(PP(R):PP(R+1)-1)==F%NBR_CV(IF_) .AND. PM(PP(R):PP(R+1)-1)==F%NBR_CV_NM(IF_))
+      ENDIF
       FP = AP/AS(P,A,1); MP = FP*MERGE(0.5_EB,1._EB,TWO(P,A))*VR(P)
       FQ = AP/AS(Q,A,0); MQ = FQ*MERGE(0.5_EB,1._EB,TWO(Q,A))*VR(Q)
-      SM(I,:) = (/MP/VR(P),MQ/VR(Q)/)/(MP+MQ)
+      DM = MP+MQ
+      IF (L>0) THEN                  ! the halves of both meshes are divided by their summed mass per stage
+         O%SHV(5,L) = MERGE(MP,MQ,O%SHI(1,L)==1); DM = 1._EB
+      ENDIF
+      SM(I,:) = (/MP/VR(P),MQ/VR(Q)/)/DM
       IF (TWO(P,A)) THEN
-         CALL HALF(P,1,2._EB*MP/(MP+MQ))
+         CALL HALF(P,1,2._EB*MP/DM)
       ELSE
-         CALL HALF(P,0,MP/(MP+MQ)); CALL HALF(P,1,MP/(MP+MQ))
+         CALL HALF(P,0,MP/DM); CALL HALF(P,1,MP/DM)
       ENDIF
       IF (TWO(Q,A)) THEN
-         CALL HALF(Q,0,2._EB*MQ/(MP+MQ))
+         CALL HALF(Q,0,2._EB*MQ/DM)
       ELSE
-         CALL HALF(Q,0,MQ/(MP+MQ)); CALL HALF(Q,1,MQ/(MP+MQ))
+         CALL HALF(Q,0,MQ/DM); CALL HALF(Q,1,MQ/DM)
       ENDIF
-      O%NW(I,:) = (/-FP*MERGE(AS(P,A,0)+AS(P,A,1),0._EB,TWO(P,A)),FQ*MERGE(AS(Q,A,0)+AS(Q,A,1),0._EB,TWO(Q,A))/)/(MP+MQ)
+      O%NW(I,:) = (/-FP*MERGE(AS(P,A,0)+AS(P,A,1),0._EB,TWO(P,A)),FQ*MERGE(AS(Q,A,0)+AS(Q,A,1),0._EB,TWO(Q,A))/)/DM
    ENDIF
    MK(VE(O%VPTR(I):K)) = 0
 ENDDO
@@ -5817,9 +5937,9 @@ REAL(EB), INTENT(IN) :: SM(:,:)
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FACE_TYPE), POINTER :: F
 TYPE(CC_O3E_TYPE), POINTER :: O
-INTEGER :: I,J,L,Q,R,S,A,IF_,NJ,NW,NP,NS,L0,N(3),NH(3)
-INTEGER, ALLOCATABLE :: CP(:),CR(:),SL(:),JR(:),JS(:),JF(:),PB(:),PA(:),PP(:),EC(:),ES(:),SB(:),SC(:,:)
-REAL(EB) :: RDW,W,DXM,X(3),UW(3),XL(3),XH(3)
+INTEGER :: I,J,K,L,Q,R,S,A,IF_,NJ,NW,NP,NS,L0,NX,N(3),NH(3)
+INTEGER, ALLOCATABLE :: CP(:),CR(:),SL(:),JR(:),JS(:),JF(:),PB(:),PA(:),PP(:),EC(:),ES(:),SB(:),SC(:,:),SHK(:)
+REAL(EB) :: RDW,W,X(3),UW(3)
 REAL(EB), ALLOCATABLE :: NV(:,:),EK(:),EQ(:),SR(:),XQ(:,:),WQ(:),DQ(:,:),VV(:,:),RJ(:)
 LOGICAL :: TST
 
@@ -5854,9 +5974,10 @@ IF (SIZE(O%CFV)>0 .AND. .NOT.TST) THEN
       ENDDO
    ENDDO
 ENDIF
-ALLOCATE(JR(NJ),JS(NJ),JF(NJ),NV(3,NJ),PB(O%NB),PA(O%NB),PP(O%NB+1),EC(NW),ES(NW),EK(NW),EQ(NW),SB(O%NB), &
-         SC(O%NB,2),SR(O%NB))
-NW = 0; NP = 0; NS = 0
+L = MAXVAL((/0,O3E_SW(NM)%PTR(2:)-O3E_SW(NM)%PTR(:SIZE(O3E_SW(NM)%PTR)-1)/))   ! the most CFACEs across a mesh interface
+ALLOCATE(JR(NJ),JS(NJ),JF(NJ),NV(3,NJ+L),PB(O%NB),PA(O%NB),PP(O%NB+1),EC(NW),ES(NW),EK(NW),EQ(NW),SB(O%NB), &
+         SC(O%NB,2),SR(O%NB),SHK(O%NB))
+NW = 0; NP = 0; NS = 0; SHK = 0; SHK(O%SHB) = (/(K,K=1,O%NSH)/)
 DO I=1,O%NB
    NJ = 0
    DO S=1,2
@@ -5872,8 +5993,10 @@ DO I=1,O%NB
    N = F%IJK_FACE(:,IF_)
    IF (F%FTYPE(IF_)==CC_FTYPE_CFGAS) N = M%CUT_FACE(F%SRC_ICF(IF_))%IJK(IAXIS:KAXIS)
    CALL O3E_FACE_POINTS(M,IF_,A,N,XQ,WQ)
+   ! On a mesh interface the CFACEs of the control volume across take part in the nearest-wall distances too.
+   NX = 0; IF (SHK(I)>0) NX = O3E_SW(NM)%PTR(IF_+1)-O3E_SW(NM)%PTR(IF_)
    IF (ALLOCATED(DQ)) DEALLOCATE(DQ)
-   ALLOCATE(DQ(NJ,SIZE(WQ)))
+   ALLOCATE(DQ(NJ+NX,SIZE(WQ)))
    DO J=1,NJ
       JF(J) = M%CUT_FACE(F%SRC_ICF(JR(J)))%CFACE_INDEX(F%SRC_JCF(JR(J)))
       NV(:,J) = M%BOUNDARY_COORD(M%CFACE(JF(J))%BC_INDEX)%NVEC
@@ -5882,7 +6005,13 @@ DO I=1,O%NB
          DQ(J,Q) = O3E_NEAR(VV,F%NVEC(:,JR(J)),XQ(:,Q))
       ENDDO
    ENDDO
-   RJ = CC_WALL_RDW(NV(:,1:NJ),DQ,WQ)
+   DO J=1,NX
+      L = O3E_SW(NM)%PTR(IF_)+J-1; NV(:,NJ+J) = O3E_SW(NM)%BN(:,L)
+      DO Q=1,SIZE(WQ)
+         DQ(NJ+J,Q) = O3E_NEAR(O3E_SW(NM)%V(:,1:O3E_SW(NM)%NV(L),L),O3E_SW(NM)%PN(:,L),XQ(:,Q))
+      ENDDO
+   ENDDO
+   RJ = CC_WALL_RDW(NV(:,1:NJ+NX),DQ,WQ)
    L0 = NW
    DO J=1,NJ
       IF (O3E_SLIP(M,JF(J))) CYCLE
@@ -5901,26 +6030,374 @@ DO I=1,O%NB
    IF (NW>L0) THEN
       NP = NP+1; PB(NP) = I; PA(NP) = A; PP(NP) = L0+1
    ENDIF
+   IF (SHK(I)>0) CYCLE                            ! on a mesh interface: decided per stage, below
    ! Stiff if the wall term exceeds that of a whole face half a cell from a wall, in cubic cells of the least spacing.
    NH = N; NH(A) = N(A)+1
-   DXM = MIN(M%DX(N(IAXIS)),M%DY(N(JAXIS)),M%DZ(N(KAXIS)),M%DX(NH(IAXIS)),M%DY(NH(JAXIS)),M%DZ(NH(KAXIS)))
-   IF (O%WK(I,1)+O%WK(I,2)<=4._EB/DXM**2*(1._EB+1.E-9_EB)) CYCLE
+   IF (O%WK(I,1)+O%WK(I,2)<=4._EB/DXM2(N,NH)*(1._EB+1.E-9_EB)) CYCLE
    NS = NS+1; SB(NS) = I; SC(NS,:) = (/O3E_FLAT(M,N,0),O3E_FLAT(M,NH,0)/)
-   SELECT CASE(F%FTYPE(IF_))
-      CASE(CC_FTYPE_CFGAS)
-         XL = M%CUT_FACE(F%SRC_ICF(IF_))%XCENLOW(:,F%SRC_JCF(IF_)); XH = M%CUT_FACE(F%SRC_ICF(IF_))%XCENHIGH(:,F%SRC_JCF(IF_))
-      CASE(CC_FTYPE_RCGAS)
-         XL = M%RC_FACE(F%SRC_IRC(IF_))%XCEN(:,LOW_IND); XH = M%RC_FACE(F%SRC_IRC(IF_))%XCEN(:,HIGH_IND)
-      CASE DEFAULT
-         XL = (/M%XC(N(IAXIS)),M%YC(N(JAXIS)),M%ZC(N(KAXIS))/); XH = (/M%XC(NH(IAXIS)),M%YC(NH(JAXIS)),M%ZC(NH(KAXIS))/)
-   END SELECT
-   SR(NS) = 1._EB/(XH(A)-XL(A))
+   SR(NS) = RDS(IF_,A,N,NH)
+ENDDO
+! Faces on a mesh interface: the threshold, the cells' distance and this side's wall coefficient, for the stiffness
+! test that CC_O3E_FORCE_B makes per stage on the summed halves.
+DO K=1,O%NSH
+   I = O%SHB(K); IF_ = FR(I); A = F%X1AXIS(IF_)
+   N = F%IJK_FACE(:,IF_)
+   IF (F%FTYPE(IF_)==CC_FTYPE_CFGAS) N = M%CUT_FACE(F%SRC_ICF(IF_))%IJK(IAXIS:KAXIS)
+   NH = N; NH(A) = N(A)+1
+   O%SHT(K) = 4._EB/DXM2(N,NH)*(1._EB+1.E-9_EB); O%SHRD(K) = RDS(IF_,A,N,NH); O%SHV(6,K) = O%WK(I,1)+O%WK(I,2)
 ENDDO
 PP(NP+1) = NW+1
 O%WPB = PB(1:NP); O%WPA = PA(1:NP); O%WPTR = PP(1:NP+1); O%WCF = EC(1:NW); O%WS = ES(1:NW); O%WKE = EK(1:NW)
 O%WQE = EQ(1:NW); O%NST = NS; O%STF = SB(1:NS); O%SH = SC(1:NS,:); O%RDS = SR(1:NS); ALLOCATE(O%DEN(NS)); O%DEN = 1._EB
 ALLOCATE(O%WIN(SIZE(O%CFV)))
+
+CONTAINS
+
+REAL(EB) FUNCTION DXM2(NL,NU)
+! Square of the least spacing of the cells NL and NU.
+INTEGER, INTENT(IN) :: NL(3),NU(3)
+DXM2 = MIN(M%DX(NL(IAXIS)),M%DY(NL(JAXIS)),M%DZ(NL(KAXIS)),M%DX(NU(IAXIS)),M%DY(NU(JAXIS)),M%DZ(NU(KAXIS)))**2
+END FUNCTION DXM2
+
+REAL(EB) FUNCTION RDS(IFC,AX,NL,NU)
+! Inverse distance along AX between the centroids of the two cells of face IFC, whose Cartesian cells are NL and NU.
+INTEGER, INTENT(IN) :: IFC,AX,NL(3),NU(3)
+REAL(EB) :: XL(3),XH(3)
+SELECT CASE(F%FTYPE(IFC))
+   CASE(CC_FTYPE_CFGAS)
+      XL = M%CUT_FACE(F%SRC_ICF(IFC))%XCENLOW(:,F%SRC_JCF(IFC)); XH = M%CUT_FACE(F%SRC_ICF(IFC))%XCENHIGH(:,F%SRC_JCF(IFC))
+   CASE(CC_FTYPE_RCGAS)
+      XL = M%RC_FACE(F%SRC_IRC(IFC))%XCEN(:,LOW_IND); XH = M%RC_FACE(F%SRC_IRC(IFC))%XCEN(:,HIGH_IND)
+   CASE DEFAULT
+      XL = (/M%XC(NL(IAXIS)),M%YC(NL(JAXIS)),M%ZC(NL(KAXIS))/); XH = (/M%XC(NU(IAXIS)),M%YC(NU(JAXIS)),M%ZC(NU(KAXIS))/)
+END SELECT
+RDS = 1._EB/(XH(AX)-XL(AX))
+END FUNCTION RDS
+
 END SUBROUTINE O3E_BUILD_WALL
+
+
+SUBROUTINE O3E_SEAM_SETUP
+! Called by CC_O3E_SETUP: what the momentum terms of each mesh need from other meshes. (1) The values its edges read
+! outside it: velocities of faces and cut pieces, viscosities of cells. Each is located by position, across periodic
+! boundaries too, on the mesh whose cells hold it, and requested once from that mesh's process, which answers in the
+! order of the requests: the stage messages of O3E_GUARD_FILL carry values only. A value outside every mesh keeps its
+! boundary condition. (2) The faces on a mesh interface: each mesh sends its half to the process of the partner row,
+! which learns from the request where the half goes; a face the mesh across does not compute stops the run. The
+! traffic of both is fixed here (seam patterns), so the stage messages carry no counts.
+INTEGER, PARAMETER :: NWQ=9
+INTEGER :: NM,NOM,I,K,L,N,NS,NR,NL,KD,AX,LF,IJK(3),NB(3),SK,SX
+INTEGER, ALLOCATABLE :: DEST(:),IT(:,:),LC(:,:),SR(:,:),CNT(:),SLOT(:)
+REAL(EB) :: XQ(3)
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
+LOGICAL, ALLOCATABLE :: MK(:)
+TYPE(MESH_TYPE), POINTER :: M
+TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
+TYPE(CC_O3E_TYPE), POINTER :: O
+TYPE SHARED_INDEX_TYPE
+   INTEGER, ALLOCATABLE :: X(:)
+END TYPE SHARED_INDEX_TYPE
+TYPE(SHARED_INDEX_TYPE), ALLOCATABLE :: SIX(:)
+
+! (1) The values read outside each mesh. IT(:,item) = mesh, target, owner process (-1: this one), position in LC.
+N = 0
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   N = N+MESHES(NM)%FV%O3%KP(8)+4*MESHES(NM)%FV%EDGE%N
+ENDDO
+ALLOCATE(IT(4,N),SB(NWQ,MAX(1,N)),DEST(MAX(1,N)),LC(4,N))
+N = 0; NS = 0; NL = 0
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM); O => M%FV%O3; ED => M%FV%EDGE; NB = (/M%IBAR,M%JBAR,M%KBAR/)
+   ! Velocities: cut pieces of guard cells (rows of kind 5), and Cartesian faces outside the mesh (kinds 6 to 8).
+   DO KD=5,8
+      DO I=O%KP(KD-1)+1,O%KP(KD)
+         IF (KD==5) THEN
+            L = O%IX(I)
+            IF (M%FV%FACE%SRC_ICF(L)<=M%N_CUTFACE_MESH) CYCLE
+            AX = M%FV%FACE%X1AXIS(L); IJK = M%CUT_FACE(M%FV%FACE%SRC_ICF(L))%IJK(IAXIS:KAXIS); XQ = M%FV%FACE%XYZCEN(:,L)
+         ELSE
+            AX = KD-5; IJK = UNFLAT(O%IX(I),AX); XQ = 0._EB
+            IF (IJK(AX)>=0 .AND. IJK(AX)<=NB(AX) .AND. ALL(IJK>=1 .OR. (/1,2,3/)==AX) .AND. ALL(IJK<=NB)) CYCLE
+         ENDIF
+         CALL REQUEST(AX,IJK,XQ,I)
+      ENDDO
+   ENDDO
+   ! Viscosities of the cells around the edges, each once.
+   ALLOCATE(MK(SIZE(M%MU))); MK = .FALSE.
+   DO K=1,4
+      DO I=1,ED%N
+         LF = ED%ECL(I,K)
+         IF (MK(LF)) CYCLE
+         MK(LF) = .TRUE.; IJK = UNFLAT(LF,0)
+         IF (ALL(IJK>=1 .AND. IJK<=NB)) CYCLE
+         CALL REQUEST(0,IJK,XQ,-LF)
+      ENDDO
+   ENDDO
+   DEALLOCATE(MK)
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(NWQ,NS,SB,DEST,NR,RB)
+! Owner side: the source of each request, in the order received (send slots 1:NR), then those of this process.
+ALLOCATE(SR(4,NR+NL),O3G_SDEST(NR))
+DO K=1,NR
+   CALL SOURCE(NINT(RB(1,K)),NINT(RB(2,K)),RB(3:5,K),RB(6:8,K),SK,SX)
+   SR(:,K) = (/NINT(RB(1,K)),SK,SX,K/); O3G_SDEST(K) = NINT(RB(9,K))
+ENDDO
+DO K=1,NL
+   SR(:,NR+K) = (/LC(1:3,K),NR+K/)
+ENDDO
+O3G_NREM = NR; O3G_NS = NR+NL
+! The stage traffic (O3G_PAT): the processes with requests either way, and the values each sends here, one for each
+! request to it. Requester side: the received values come grouped by peer, in the order of the requests to it.
+CALL PEERS(DEST(1:NS),O3G_SDEST,O3G_PAT%PEER)
+ALLOCATE(CNT(SIZE(O3G_PAT%PEER)),SLOT(N)); CNT = 0
+DO K=1,N
+   IF (IT(3,K)>=0) CNT(FINDLOC(O3G_PAT%PEER,IT(3,K),1)) = CNT(FINDLOC(O3G_PAT%PEER,IT(3,K),1))+1
+ENDDO
+O3G_PAT%NIN = CNT
+CNT = [0,(SUM(CNT(1:L)),L=1,SIZE(CNT)-1)]
+DO K=1,N
+   IF (IT(3,K)<0) THEN
+      SLOT(K) = -(NR+IT(4,K))
+   ELSE
+      L = FINDLOC(O3G_PAT%PEER,IT(3,K),1); CNT(L) = CNT(L)+1; SLOT(K) = CNT(L)
+   ENDIF
+ENDDO
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   ED => MESHES(NM)%FV%EDGE
+   ED%N_GUARD_ROW = COUNT(IT(1,1:N)==NM .AND. IT(2,1:N)>0); ED%N_GUARD = COUNT(IT(1,1:N)==NM)
+   ED%GUARD_TO = [PACK(IT(2,1:N),IT(1,1:N)==NM .AND. IT(2,1:N)>0),-PACK(IT(2,1:N),IT(1,1:N)==NM .AND. IT(2,1:N)<0)]
+   ED%GUARD_SLOT = [PACK(SLOT,IT(1,1:N)==NM .AND. IT(2,1:N)>0),PACK(SLOT,IT(1,1:N)==NM .AND. IT(2,1:N)<0)]
+   ALLOCATE(ED%GUARD_VAL(ED%N_GUARD)); ED%GUARD_VAL = 0._EB
+   ! What this mesh sends, by kind.
+   ALLOCATE(ED%SOURCE_IX(COUNT(SR(1,:)==NM)),ED%SOURCE_SLOT(COUNT(SR(1,:)==NM))); L = 0
+   DO SK=1,5
+      DO K=1,NR+NL
+         IF (SR(1,K)/=NM .OR. SR(2,K)/=SK) CYCLE
+         L = L+1; ED%SOURCE_IX(L) = SR(3,K); ED%SOURCE_SLOT(L) = SR(4,K)
+      ENDDO
+      ED%SOURCE_PTR(SK) = L
+   ENDDO
+ENDDO
+DEALLOCATE(IT,SB,DEST,LC,SR,CNT,SLOT)
+
+! (2) The faces on a mesh interface. SIX: their place in each mesh's list of them, by FACE row.
+ALLOCATE(SIX(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
+N = 0
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   O => MESHES(NM)%FV%O3
+   ALLOCATE(SIX(NM)%X(MESHES(NM)%FV%FACE%N)); SIX(NM)%X = 0
+   SIX(NM)%X(O%FR(O%SHB)) = (/(K,K=1,O%NSH)/)
+   N = N+O%NSH
+ENDDO
+ALLOCATE(SB(2,MAX(1,N)),DEST(MAX(1,N))); NS = 0
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   O => MESHES(NM)%FV%O3
+   DO K=1,O%NSH
+      L = O%FR(O%SHB(K)); NOM = MESHES(NM)%FV%FACE%NBR_CV_NM(L)
+      IF (PROCESS(NOM)==MY_RANK) CYCLE
+      NS = NS+1; O%SHI(3,K) = NS; DEST(NS) = PROCESS(NOM)
+      SB(:,NS) = REAL((/NOM,MESHES(NM)%FV%FACE%PARTNER(L)/),EB)
+   ENDDO
+ENDDO
+O3H_NREM = NS; O3H_SDEST = DEST(1:NS)
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX               ! send slots of the faces whose partner is on this process
+   O => MESHES(NM)%FV%O3
+   DO K=1,O%NSH
+      IF (O%SHI(3,K)>0) CYCLE
+      NS = NS+1; O%SHI(3,K) = NS
+   ENDDO
+ENDDO
+O3H_NS = NS
+! The halves go the way of these requests each stage: the exchange keeps its traffic (O3H_PAT), and the half received
+! in place K of it comes in place K every stage.
+CALL CC_GRID_SEAM_EXCHANGE(2,O3H_NREM,SB,DEST,NR,RB,SET_PATTERN=O3H_PAT)
+DO K=1,NR
+   NM = NINT(RB(1,K)); I = SIX(NM)%X(NINT(RB(2,K)))
+   IF (I>0) MESHES(NM)%FV%O3%SHI(4,I) = K
+ENDDO
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   O => MESHES(NM)%FV%O3
+   DO K=1,O%NSH
+      L = O%FR(O%SHB(K)); NOM = MESHES(NM)%FV%FACE%NBR_CV_NM(L)
+      IF (PROCESS(NOM)/=MY_RANK) CYCLE
+      I = SIX(NOM)%X(MESHES(NM)%FV%FACE%PARTNER(L))
+      IF (I>0) O%SHI(4,K) = -MESHES(NOM)%FV%O3%SHI(3,I)
+   ENDDO
+   DO K=1,O%NSH
+      IF (O%SHI(4,K)/=0) CYCLE
+      L = O%FR(O%SHB(K))
+      WRITE(LU_ERR,'(A,I0,A,3F10.4,A)') 'ERROR: CC_O3E, mesh ',NM,': the interface face at',MESHES(NM)%FV%FACE%XYZCEN(:,L), &
+                                       ' is not in the cut-cell region of the mesh across.'
+      STOP_STATUS = SETUP_STOP
+   ENDDO
+   ! Explicit velocities for state redistribution across meshes: none yet.
+   ALLOCATE(O%UHS(2,0),O%UHRL(0),O%UHR(0))
+ENDDO
+
+CONTAINS
+
+FUNCTION UNFLAT(LF,AX) RESULT(NC)
+! Cell (AX=0) or face of axis AX (cell on its low side) of index LF in MU, or in U, V, W (O3E_FLAT's inverse).
+INTEGER, INTENT(IN) :: LF,AX
+INTEGER :: NC(3),D(3)
+D = (/M%IBP1,M%JBP1,M%KBP1/)+1
+IF (AX>0) D(AX) = D(AX)+1
+NC = (/MOD(LF-1,D(1)),MOD((LF-1)/D(1),D(2)),(LF-1)/(D(1)*D(2))/)
+IF (AX>0) NC(AX) = NC(AX)-1
+END FUNCTION UNFLAT
+
+SUBROUTINE REQUEST(KIND,NC,XC,TGT)
+! A value read by mesh NM: the viscosity of cell NC (KIND 0) or the velocity of the face of axis KIND above cell NC, of
+! its cut piece of centroid XC if it is cut. TGT: its place in the velocity list, or minus its index in MU.
+INTEGER, INTENT(IN) :: KIND,NC(3),TGT
+REAL(EB), INTENT(IN) :: XC(3)
+INTEGER :: J,NO
+REAL(EB) :: P(3),PC(3),SH(3),LO(3),HI(3),Q(3),D(3)
+LOGICAL :: PER(3)
+P = (/M%XC(NC(IAXIS)),M%YC(NC(JAXIS)),M%ZC(NC(KAXIS))/); PC = XC
+LO = (/XS_MIN,YS_MIN,ZS_MIN/); HI = (/XF_MAX,YF_MAX,ZF_MAX/)
+PER = (/PERIODIC_DOMAIN_X,PERIODIC_DOMAIN_Y,PERIODIC_DOMAIN_Z/)
+SH = MERGE(HI-LO,0._EB,PER .AND. P<LO)-MERGE(HI-LO,0._EB,PER .AND. P>HI)
+P = P+SH; PC = PC+SH
+! Outside the domain without periodicity: the boundary value of the mesh beside it, which holds it as a ghost.
+D = (/M%DX(NC(IAXIS)),M%DY(NC(JAXIS)),M%DZ(NC(KAXIS))/)
+Q = P+MERGE(D,0._EB,.NOT.PER .AND. P<LO)-MERGE(D,0._EB,.NOT.PER .AND. P>HI)
+NO = 0
+DO J=1,M%N_NEIGHBORING_MESHES
+   ASSOCIATE(MO=>MESHES(M%NEIGHBORING_MESH(J)))
+   IF (ALL(Q>=(/MO%XS,MO%YS,MO%ZS/) .AND. Q<(/MO%XF,MO%YF,MO%ZF/))) NO = M%NEIGHBORING_MESH(J)
+   END ASSOCIATE
+ENDDO
+IF (NO==0 .OR. (NO==NM .AND. ALL(SH==0._EB))) RETURN    ! none, or this mesh's own boundary value
+N = N+1
+IF (PROCESS(NO)==MY_RANK) THEN
+   NL = NL+1; CALL SOURCE(NO,KIND,P,PC,LC(2,NL),LC(3,NL)); LC(1,NL) = NO; LC(4,NL) = N
+   IT(:,N) = (/NM,TGT,-1,NL/)
+ELSE
+   NS = NS+1; SB(:,NS) = (/REAL(NO,EB),REAL(KIND,EB),P,PC,REAL(MY_RANK,EB)/); DEST(NS) = PROCESS(NO)
+   IT(:,N) = (/NM,TGT,PROCESS(NO),0/)
+ENDIF
+END SUBROUTINE REQUEST
+
+SUBROUTINE SOURCE(MS,KIND,P,PC,KS,IX)
+! On mesh MS of this process, the value of a request at point P, a ghost cell if outside the mesh: KS 1 viscosity,
+! 2 velocity of a cut piece (the one of centroid nearest PC), 3 to 5 U, V, W; IX its index in MU, FV%FACE, U, V or W.
+INTEGER, INTENT(IN) :: MS,KIND
+REAL(EB), INTENT(IN) :: P(3),PC(3)
+INTEGER, INTENT(OUT) :: KS,IX
+INTEGER :: NC(3),ICF
+TYPE(MESH_TYPE), POINTER :: MO
+MO => MESHES(MS)
+NC = (/COUNT(MO%X(0:MO%IBAR)<P(IAXIS)),COUNT(MO%Y(0:MO%JBAR)<P(JAXIS)),COUNT(MO%Z(0:MO%KBAR)<P(KAXIS))/)
+IF (KIND==0) THEN
+   KS = 1; IX = O3E_FLAT(MO,NC,0)
+ELSEIF (MO%FCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_FGSC,KIND)==CC_CUTCFE) THEN
+   ICF = MO%FCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_IDCF,KIND)
+   ASSOCIATE(CF=>MO%CUT_FACE(ICF))
+   KS = 2; IX = CF%FC(MINLOC(NORM2(CF%XYZCEN(IAXIS:KAXIS,1:CF%NFACE)-SPREAD(PC,2,CF%NFACE),DIM=1),DIM=1))
+   END ASSOCIATE
+ELSE
+   KS = 2+KIND; IX = O3E_FLAT(MO,NC,KIND)
+ENDIF
+END SUBROUTINE SOURCE
+
+SUBROUTINE PEERS(A,B,P)
+! The processes in A or B, each once.
+INTEGER, INTENT(IN) :: A(:),B(:)
+INTEGER, ALLOCATABLE, INTENT(OUT) :: P(:)
+INTEGER :: J
+ALLOCATE(P(0))
+DO J=1,SIZE(A)+SIZE(B)
+   IF (J<=SIZE(A)) THEN
+      IF (.NOT.ANY(P==A(J))) P = [P,A(J)]
+   ELSE
+      IF (.NOT.ANY(P==B(J-SIZE(A)))) P = [P,B(J-SIZE(A))]
+   ENDIF
+ENDDO
+END SUBROUTINE PEERS
+
+END SUBROUTINE O3E_SEAM_SETUP
+
+
+SUBROUTINE O3E_GUARD_FILL(CODE)
+! Called by MESH_CC_EXCHANGE at CODE 1 and 4 with CC_O3E: the values that the momentum terms of other meshes read on
+! this one, as they stand for the stage that follows: the velocities of faces and cut pieces (U, V, W, VEL at CODE 1;
+! US, VS, WS, VELS at CODE 4) and the viscosities. CC_O3E_FORCE_A puts them in place.
+INTEGER, INTENT(IN) :: CODE
+INTEGER :: NM,K,L,NR
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
+REAL(EB), POINTER, CONTIGUOUS :: X1(:)
+TYPE(MESH_TYPE), POINTER :: M
+TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
+IF (.NOT.ALLOCATED(O3G_PAT%PEER)) RETURN          ! called before CC_O3E_SETUP
+ALLOCATE(SB(1,MAX(1,O3G_NS)))
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM); ED => M%FV%EDGE
+   DO K=1,5
+      IF (ED%SOURCE_PTR(K)==ED%SOURCE_PTR(K-1)) CYCLE
+      SELECT CASE(K)
+         CASE(1); X1(1:SIZE(M%MU)) => M%MU
+         CASE(2); IF (CODE==1) THEN; X1 => M%FV%FACE%VEL; ELSE; X1 => M%FV%FACE%VELS; ENDIF
+         CASE(3); IF (CODE==1) THEN; X1(1:SIZE(M%U)) => M%U; ELSE; X1(1:SIZE(M%US)) => M%US; ENDIF
+         CASE(4); IF (CODE==1) THEN; X1(1:SIZE(M%V)) => M%V; ELSE; X1(1:SIZE(M%VS)) => M%VS; ENDIF
+         CASE(5); IF (CODE==1) THEN; X1(1:SIZE(M%W)) => M%W; ELSE; X1(1:SIZE(M%WS)) => M%WS; ENDIF
+      END SELECT
+      DO L=ED%SOURCE_PTR(K-1)+1,ED%SOURCE_PTR(K)
+         SB(1,ED%SOURCE_SLOT(L)) = X1(ED%SOURCE_IX(L))
+      ENDDO
+   ENDDO
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(1,O3G_NREM,SB,O3G_SDEST,NR,RB,PATTERN=O3G_PAT)
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   ED => MESHES(NM)%FV%EDGE
+   DO L=1,ED%N_GUARD
+      IF (ED%GUARD_SLOT(L)>0) THEN
+         ED%GUARD_VAL(L) = RB(1,ED%GUARD_SLOT(L))
+      ELSE
+         ED%GUARD_VAL(L) = SB(1,-ED%GUARD_SLOT(L))
+      ENDIF
+   ENDDO
+ENDDO
+END SUBROUTINE O3E_GUARD_FILL
+
+
+SUBROUTINE O3E_SEAM_SUMS
+! Called by GET_LINKED_FV with CC_O3E once per stage, for the first mesh of this process: the half of each interface
+! face goes to the mesh across (O3E_SEAM_SETUP), and the explicit velocities that other meshes read for state
+! redistribution.
+INTEGER :: NM,K,NR
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
+TYPE(CC_O3E_TYPE), POINTER :: O
+IF (.NOT.ALLOCATED(O3H_PAT%PEER)) RETURN          ! called before CC_O3E_SETUP
+ALLOCATE(SB(8,MAX(1,O3H_NS)))
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   O => MESHES(NM)%FV%O3
+   DO K=1,O%NSH
+      SB(:,O%SHI(3,K)) = O%SHV(1:8,K)
+   ENDDO
+   DO K=1,O%NUS
+      SB(1,O%UHS(2,K)) = O%UH(O%UHS(1,K))
+   ENDDO
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(8,O3H_NREM,SB,O3H_SDEST,NR,RB,PATTERN=O3H_PAT)
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   O => MESHES(NM)%FV%O3
+   DO K=1,O%NSH
+      IF (O%SHI(4,K)>0) THEN
+         O%SHR(:,K) = RB(:,O%SHI(4,K))
+      ELSE
+         O%SHR(:,K) = SB(:,-O%SHI(4,K))
+      ENDIF
+   ENDDO
+   DO K=1,O%NUR
+      IF (O%UHRL(K)>0) THEN
+         O%UHR(K) = RB(1,O%UHRL(K))
+      ELSE
+         O%UHR(K) = SB(1,-O%UHRL(K))
+      ENDIF
+   ENDDO
+ENDDO
+END SUBROUTINE O3E_SEAM_SUMS
 
 
 SUBROUTINE O3E_FACE_POINTS(M,IF_,A,N,XQ,WQ)
@@ -6309,7 +6786,7 @@ CASE(CC_CUTCFE)
       XT = CF%XYZVERT(T,CF%CFELEM(2:NV+1,JCF))
       GM = MAX(MINVAL(DV),0._EB)
       P = (/CF%FC(JCF)/); K = 2; G = GM; W = 1._EB-2._EB*G/H
-      S = RESHAPE((/MINVAL(XT,MASK=DV==MINVAL(DV)),MAXVAL(XT,MASK=DV==MINVAL(DV))/),(/2,1/))
+      S = RESHAPE((/MINVAL(XT,MASK=DV<=MINVAL(DV)+GEOMEPS),MAXVAL(XT,MASK=DV<=MINVAL(DV)+GEOMEPS)/),(/2,1/))
    ENDDO
    END ASSOCIATE
 CASE DEFAULT
@@ -7374,6 +7851,7 @@ T_USED(11) = T_USED(11) + CURRENT_TIME() - TNOW ! Add communication time to COMM
 TINTP= CURRENT_TIME()
 IF(CODE==1 .OR. CODE==4) THEN
    CALL FILL_GUARD_ROWS(CODE)
+   IF (CC_O3E) CALL O3E_GUARD_FILL(CODE)
 ELSEIF(CODE==3 .OR. CODE==6) THEN
    CALL CC_H_INTERP
    CALL CC_RHO0W_INTERP
@@ -8616,19 +9094,27 @@ END SUBROUTINE O3E_TEST_WALL_RATE
 SUBROUTINE O3E_TEST_BAND_FORCE(NM)
 ! Case 37 with CC_O3E: O3E_TEST_FORCE's acceleration at the centroids of the faces of the cut-cell region.
 INTEGER, INTENT(IN) :: NM
-INTEGER :: I,IF_
-REAL(EB) :: OMD,AXV(IAXIS:KAXIS),XP(IAXIS:KAXIS),AC(IAXIS:KAXIS)
-TYPE(CC_FACE_TYPE), POINTER :: F
+INTEGER :: I
 TYPE(CC_O3E_TYPE), POINTER :: O
-F => MESHES(NM)%FV%FACE; O => MESHES(NM)%FV%O3
-OMD = O3E_OMEGA*0.3_EB*8._EB*PI/T_END*COS(8._EB*PI*O3E_TEST_TIME/T_END)
+O => MESHES(NM)%FV%O3
 DO I=1,O%NB
-   IF_ = O%FR(I)
-   CALL O3E_TEST_FRAME(F%XYZCEN(IAXIS,IF_),F%XYZCEN(JAXIS,IF_),F%XYZCEN(KAXIS,IF_),AXV,XP)
-   AC = O3E_TEST_RIGID(AXV,XP,OMD)
-   O%F(I) = O%F(I)-AC(F%X1AXIS(IF_))
+   O%F(I) = O%F(I)-O3E_TEST_ACCEL(NM,I)
 ENDDO
 END SUBROUTINE O3E_TEST_BAND_FORCE
+
+REAL(EB) FUNCTION O3E_TEST_ACCEL(NM,I)
+! Case 37 with CC_O3E: the acceleration of O3E_TEST_FORCE at the centroid of face I of the cut-cell region of mesh NM.
+INTEGER, INTENT(IN) :: NM,I
+INTEGER :: IF_
+REAL(EB) :: OMD,AXV(IAXIS:KAXIS),XP(IAXIS:KAXIS),AC(IAXIS:KAXIS)
+TYPE(CC_FACE_TYPE), POINTER :: F
+F => MESHES(NM)%FV%FACE
+OMD = O3E_OMEGA*0.3_EB*8._EB*PI/T_END*COS(8._EB*PI*O3E_TEST_TIME/T_END)
+IF_ = MESHES(NM)%FV%O3%FR(I)
+CALL O3E_TEST_FRAME(F%XYZCEN(IAXIS,IF_),F%XYZCEN(JAXIS,IF_),F%XYZCEN(KAXIS,IF_),AXV,XP)
+AC = O3E_TEST_RIGID(AXV,XP,OMD)
+O3E_TEST_ACCEL = AC(F%X1AXIS(IF_))
+END FUNCTION O3E_TEST_ACCEL
 
 SUBROUTINE O3E_TEST_DUMP(NM,NSTEP,T)
 ! Verification cases: writes, per mesh, a CSV file of the computed and exact velocity at each gas face (a face on a mesh
@@ -16204,9 +16690,8 @@ INTEGER, POINTER, CONTIGUOUS :: IX(:),EP(:,:),ENB(:,:),PS(:),PPTR(:),ECL(:,:),MP
 REAL(EB), POINTER, CONTIGUOUS :: UP(:),VC(:),U1(:),V1(:),W1(:),WA(:,:),RD(:,:),RDP(:,:),OM(:),ST(:),TW(:,:),Q(:),PW(:),F(:), &
                                  EMW(:,:),MU1(:),DP1(:),RH1(:),MW(:),GW(:),TN(:),NW(:,:),VW(:),MUC(:),WK(:,:), &
                                  WKU(:,:),KIN(:),BIN(:),KW(:),WKE(:),WQE(:),UWC(:,:),NJ(:,:),UH(:),UB(:),DEN(:),WIN(:),WRW(:)
-INTEGER, POINTER, CONTIGUOUS :: WCP(:),WCJ(:)
-REAL(EB), POINTER, CONTIGUOUS :: WCA(:),WCN(:,:),SW(:,:)
-REAL(EB), PARAMETER :: GR=1._EB-1._EB/SQRT(2._EB) ! gamma of the two-stage Rosenbrock step
+INTEGER, POINTER, CONTIGUOUS :: WCP(:),WCJ(:),GT(:),SHB(:),SHI(:,:)
+REAL(EB), POINTER, CONTIGUOUS :: WCA(:),WCN(:,:),SW(:,:),GV(:),SHV(:,:),H1(:)
 REAL(EB) :: DCB,DBC,MC,DC,G(3),H(3),U(3),S,OME,RS,WQ,QF
 M => MESHES(NM)
 IF (M%FV%O3%NB==0) RETURN
@@ -16214,10 +16699,10 @@ CALL CC_O3E_WALL_VELOCITY(NM)
 IF (PERIODIC_TEST==37) CALL O3E_TEST_WALL_RATE(NM)
 IF (PREDICTOR) THEN
    VC => M%FV%FACE%VEL; U1(1:SIZE(M%U)) => M%U; V1(1:SIZE(M%V)) => M%V; W1(1:SIZE(M%W)) => M%W
-   DP1(1:SIZE(M%D)) => M%D; RH1(1:SIZE(M%RHO)) => M%RHO
+   DP1(1:SIZE(M%D)) => M%D; RH1(1:SIZE(M%RHO)) => M%RHO; H1(1:SIZE(M%H)) => M%H
 ELSE
    VC => M%FV%FACE%VELS; U1(1:SIZE(M%US)) => M%US; V1(1:SIZE(M%VS)) => M%VS; W1(1:SIZE(M%WS)) => M%WS
-   DP1(1:SIZE(M%DS)) => M%DS; RH1(1:SIZE(M%RHOS)) => M%RHOS
+   DP1(1:SIZE(M%DS)) => M%DS; RH1(1:SIZE(M%RHOS)) => M%RHOS; H1(1:SIZE(M%HS)) => M%HS
 ENDIF
 MU1(1:SIZE(M%MU)) => M%MU
 ! The stage's velocity of every listed face, from the array that holds it.
@@ -16235,6 +16720,14 @@ DO L=0,4,4
    DO I=M%FV%O3%KP(L+3)+1,M%FV%O3%KP(L+4)
       UP(I) = W1(IX(I))
    ENDDO
+ENDDO
+! Values held by other meshes, as their owners have them (O3E_GUARD_FILL): velocities, then viscosities.
+GT => M%FV%EDGE%GUARD_TO; GV => M%FV%EDGE%GUARD_VAL
+DO L=1,M%FV%EDGE%N_GUARD_ROW
+   UP(GT(L)) = GV(L)
+ENDDO
+DO L=M%FV%EDGE%N_GUARD_ROW+1,M%FV%EDGE%N_GUARD
+   MU1(GT(L)) = GV(L)
 ENDDO
 ! Wall velocities: sums over the moving CFACEs of each cut cell, then the values the edges and control volumes need.
 WCP => M%FV%O3%WCP; WCJ => M%FV%O3%WCJ; WCA => M%FV%O3%WCA; WCN => M%FV%O3%WCN; SW => M%FV%O3%SW; UWC => M%FV%O3%UWC
@@ -16325,6 +16818,23 @@ DO I=1,M%FV%O3%NB
    F(I) = QF-(S+MUC(NIX(I,1))*WKU(I,1)+MUC(NIX(I,2))*WKU(I,2))/RS+KW(I)*UP(I)-BIN(I)
 ENDDO
 IF (PERIODIC_TEST==37) CALL O3E_TEST_BAND_FORCE(NM)
+! Faces on a mesh interface: the half held here (its side's terms over its side's mass), the density and pressure at
+! its cell, and the rotational term; CC_O3E_FORCE_B adds the half of the mesh across.
+SHB => M%FV%O3%SHB; SHI => M%FV%O3%SHI; SHV => M%FV%O3%SHV
+DO K=1,M%FV%O3%NSH
+   I = SHB(K)
+   S = NW(I,1)*TN(NIX(I,1))+NW(I,2)*TN(NIX(I,2))
+   DO J=VPTR(I),VPTR(I+1)-1
+      S = S+VW(J)*ST(VED(J))
+   ENDDO
+   QF = 0._EB
+   DO J=PPTR(I),PPTR(I+1)-1
+      QF = QF+PW(J)*Q(PS(J))
+   ENDDO
+   SHV(1,K) = S+MUC(NIX(I,1))*WKU(I,1)+MUC(NIX(I,2))*WKU(I,2)
+   SHV(2,K) = MUC(NIX(I,1))*WK(I,1)+MUC(NIX(I,2))*WK(I,2)
+   SHV(3,K) = KIN(I); SHV(4,K) = BIN(I); SHV(7,K) = RH1(LH(I,SHI(1,K))); SHV(8,K) = H1(SHI(2,K)); SHV(9,K) = QF
+ENDDO
 ! The velocity without the pressure term; faces with a stiff wall term take the implicit step.
 UH => M%FV%O3%UH; UB => M%FV%O3%UB; STF => M%FV%O3%STF; DEN => M%FV%O3%DEN; M%FV%O3%DT = DT
 IF (PREDICTOR) THEN
@@ -16332,7 +16842,7 @@ IF (PREDICTOR) THEN
       UH(I) = UP(I)-DT*F(I)
    ENDDO
    DO L=1,M%FV%O3%NST
-      I = STF(L); DEN(L) = 1._EB+GR*DT*KW(I)
+      I = STF(L); DEN(L) = 1._EB+O3E_GR*DT*KW(I)
       UH(I) = UP(I)-DT*F(I)/DEN(L)
    ENDDO
 ELSE
@@ -16354,7 +16864,7 @@ ELSE
       UH(I) = 0.5_EB*(UB(I)+UP(I)-DT*F(I))
    ENDDO
    DO L=1,M%FV%O3%NST
-      I = STF(L); DEN(L) = 1._EB+GR*DT*KW(I)
+      I = STF(L); DEN(L) = 1._EB+O3E_GR*DT*KW(I)
       UH(I) = UB(I)+1.5_EB*(UP(I)-UB(I))+(-0.5_EB*DT*F(I)-(UP(I)-UB(I)))/DEN(L)
    ENDDO
 ENDIF
@@ -16380,6 +16890,7 @@ TNOW = CURRENT_TIME()
 IF (NM==LOWER_MESH_INDEX .AND. .NOT.CC_O3E) CALL L2_CROSS_SUMS(MERGE(CC_FV_MOM_FN_B,CC_FV_MOM_FN,DO_BAROCLINIC))
 CALL POINT_TO_MESH(NM)
 IF (CC_O3E) THEN                     ! per piece: no means over link groups
+   IF (.NOT.DO_BAROCLINIC .AND. NM==LOWER_MESH_INDEX) CALL O3E_SEAM_SUMS   ! the interface halves of every mesh here
    IF (.NOT.DO_BAROCLINIC) CALL CC_O3E_FORCE_B(NM)
    T_USED(14) = T_USED(14) + CURRENT_TIME() - TNOW
    RETURN
@@ -16449,14 +16960,39 @@ SUBROUTINE CC_O3E_FORCE_B(NM)
 ! cut faces and into FVX, FVY, FVZ of the regular faces.
 INTEGER, INTENT(IN) :: NM
 TYPE(MESH_TYPE), POINTER :: M
-INTEGER :: I,L
-REAL(EB) :: RDT
+INTEGER :: I,L,K
+REAL(EB) :: RDT,DT,DM,RS,DNM,HL(8),HH(8)
+LOGICAL :: STIFF
 INTEGER, POINTER, CONTIGUOUS :: STF(:),SH(:,:),IXF(:)
-REAL(EB), POINTER, CONTIGUOUS :: UP(:),UH(:),UB(:),FNE(:),DEN(:),RDS(:),H1(:),FN(:),FX(:),FY(:),FZ(:)
+REAL(EB), POINTER, CONTIGUOUS :: UP(:),UH(:),UB(:),FNE(:),DEN(:),RDS(:),H1(:),FN(:),FX(:),FY(:),FZ(:),F(:),KW(:)
+REAL(EB), ALLOCATABLE :: PT(:)
 M => MESHES(NM)
 IF (M%FV%O3%NB==0) RETURN
-UP => M%FV%O3%UP; UH => M%FV%O3%UH; UB => M%FV%O3%UB; FNE => M%FV%O3%FNE
-STF => M%FV%O3%STF; SH => M%FV%O3%SH; DEN => M%FV%O3%DEN; RDS => M%FV%O3%RDS; RDT = 1._EB/M%FV%O3%DT
+UP => M%FV%O3%UP; UH => M%FV%O3%UH; UB => M%FV%O3%UB; FNE => M%FV%O3%FNE; F => M%FV%O3%F; KW => M%FV%O3%KW
+STF => M%FV%O3%STF; SH => M%FV%O3%SH; DEN => M%FV%O3%DEN; RDS => M%FV%O3%RDS; DT = M%FV%O3%DT; RDT = 1._EB/DT
+! Faces on a mesh interface: the halves of both meshes (O3E_SEAM_SUMS), added low side first, give the force, wall
+! coefficient and explicit velocity alike on both; the implicit step where the summed wall coefficient is stiff.
+ALLOCATE(PT(M%FV%O3%NSH))
+DO K=1,M%FV%O3%NSH
+   I = M%FV%O3%SHB(K)
+   IF (M%FV%O3%SHI(1,K)==1) THEN
+      HL = M%FV%O3%SHV(1:8,K); HH = M%FV%O3%SHR(:,K)
+   ELSE
+      HL = M%FV%O3%SHR(:,K); HH = M%FV%O3%SHV(1:8,K)
+   ENDIF
+   DM = HL(5)+HH(5); RS = HL(7)+HH(7)
+   KW(I) = (HL(2)+HH(2))/DM/RS+(HL(3)+HH(3))/DM
+   F(I) = M%FV%O3%SHV(9,K)-(HL(1)+HH(1))/DM/RS+KW(I)*UP(I)-(HL(4)+HH(4))/DM
+   IF (PERIODIC_TEST==37) F(I) = F(I)-O3E_TEST_ACCEL(NM,I)
+   STIFF = (HL(6)+HH(6))/DM>M%FV%O3%SHT(K)
+   DNM = MERGE(1._EB+O3E_GR*DT*KW(I),1._EB,STIFF)
+   IF (PREDICTOR) THEN
+      UH(I) = UP(I)-DT*F(I)/DNM
+   ELSE
+      UH(I) = MERGE(UB(I)+1.5_EB*(UP(I)-UB(I))+(-0.5_EB*DT*F(I)-(UP(I)-UB(I)))/DNM,0.5_EB*(UB(I)+UP(I)-DT*F(I)),STIFF)
+   ENDIF
+   PT(K) = (1._EB/DNM-1._EB)*M%FV%O3%SHRD(K)*(HH(8)-HL(8))
+ENDDO
 IF (PREDICTOR) THEN
    H1(1:SIZE(M%H)) => M%H
    DO I=1,M%FV%O3%NB
@@ -16471,6 +17007,10 @@ ENDIF
 DO L=1,M%FV%O3%NST
    I = STF(L)
    FNE(I) = FNE(I)+(1._EB/DEN(L)-1._EB)*RDS(L)*(H1(SH(L,2))-H1(SH(L,1)))
+ENDDO
+DO K=1,M%FV%O3%NSH
+   I = M%FV%O3%SHB(K)
+   FNE(I) = FNE(I)+PT(K)
 ENDDO
 IXF => M%FV%O3%IXF; FN => M%FV%FACE%FN
 FX(1:SIZE(M%FVX)) => M%FVX; FY(1:SIZE(M%FVY)) => M%FVY; FZ(1:SIZE(M%FVZ)) => M%FVZ
