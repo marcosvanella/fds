@@ -212,6 +212,7 @@ INTEGER, SAVE, ALLOCATABLE, DIMENSION(:) :: CF_BACK_TO,CF_BACK_FROM
 INTEGER, SAVE :: TH_NSLOT=0
 REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:) :: TH_DIV,TH_RTRM,TH_VOL,TH_ORTRM
 REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: TH_OCOEFF
+REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: TH_OSUM !< Per slot: sums of RTRM*V, R_H_G*V and V over the CV's members
 INTEGER, SAVE, ALLOCATABLE, DIMENSION(:) :: TH_SSLOT,TH_SDEST,TH_RSLOT,TH_RDEST,TH_BSLOT
 TYPE(CC_SEAM_PATTERN_TYPE), SAVE :: TH_PUP,TH_PDN !< Traffic of the partial sums to the owners and of the rows back
 ! CC_O3E: the CFACEs of the cut-cell wall heat and mass fluxes, and what the fluxes keep from stage to stage.
@@ -245,6 +246,12 @@ INTEGER, SAVE :: GD_NREM=0,GD_NS=0
 INTEGER, SAVE, ALLOCATABLE, DIMENSION(:) :: GD_SDEST,GD_PEER,GD_PC,GD_PR,GD_PDR,GD_PDL,GD_PXR,GD_PXL
 INTEGER, SAVE, ALLOCATABLE, DIMENSION(:,:) :: GD_SC,GD_SR,GD_DR,GD_DL,GD_XR,GD_XL
 TYPE(CC_SEAM_PATTERN_TYPE), SAVE :: GD_PAT !< Traffic of the guard rows
+!< Skew gradients of CVs with cells on several meshes (CC_SET_SKEW_ROWS): per stage each holder sends its part to the
+!< other holders. SKX_SRC: (mesh, gradient CV) of each record, those to other processes (SKX_DEST) first.
+INTEGER, SAVE :: SKX_NREM=0,SKX_NR=0
+INTEGER, SAVE, ALLOCATABLE, DIMENSION(:,:) :: SKX_SRC
+INTEGER, SAVE, ALLOCATABLE, DIMENSION(:) :: SKX_DEST
+TYPE(CC_SEAM_PATTERN_TYPE), SAVE :: SKX_PAT !< Traffic of those parts
 !< CC_O3E across meshes (O3E_SEAM_SETUP): per stage O3E_GUARD_FILL sends the values other meshes read here (columns
 !< 1:O3G_NREM to O3G_SDEST, then those for meshes of this process), O3E_SEAM_SUMS the halves of the interface faces
 !< (O3H_*).
@@ -1200,7 +1207,7 @@ SUBROUTINE CC_SET_THERMO_ROWS
 ! integrals add in the order they did into the global rows. Per mesh: the member and owned-CV lists and the side slots
 ! of each FACE row. A row touched here and owned on another process (its mesh by row range, UNKZ_IND) sends its partial
 ! sums to the owner's process, which returns the finished row; the two exchanges here fix the order of every later one.
-INTEGER :: NM,I,J,K,ICC,JCC,ICV,IF_,IUNK,IPASS,N,L,S,NSORT,NT,NH,NR,NB,P
+INTEGER :: NM,I,J,K,ICC,JCC,ICV,IF_,IUNK,IPASS,N,L,S,NSORT,NT,NH,NR,NB,P,IG,NXR,NXC
 INTEGER, ALLOCATABLE :: ORD(:),SROW(:),TMP(:)
 REAL(EB), ALLOCATABLE :: R(:,:),SB(:,:),RB(:,:)
 TYPE(MESH_TYPE), POINTER :: M
@@ -1303,6 +1310,25 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       IF (M%TH_FSLOT(1,IF_)>0) M%TH_FSLOT(1,IF_) = SLOT(M%TH_FSLOT(1,IF_))
       IF (M%TH_FSLOT(2,IF_)>0) M%TH_FSLOT(2,IF_) = SLOT(M%TH_FSLOT(2,IF_))
    ENDDO
+   ! Members held here of control volumes owned on another mesh: their parts of the owner's sums.
+   FV => M%FV
+   DO IPASS=1,2
+      NXR = 0; NXC = 0
+      DO IG=1,FV%GCELL%N_INT
+         IF (FV%CV%GCELL_TO_CV_NM(IG)==NM .OR. FV%CV%GCELL_TO_CV_NM(IG)<1) CYCLE
+         IF (FV%GCELL%CELL_TYPE(IG)==CC_GCELL_CUT) THEN
+            IUNK = M%CUT_CELL(FV%GCELL%ICC(IG))%UNKZ(FV%GCELL%JCC(IG)); IF (IUNK<1) CYCLE
+            NXC = NXC+1
+            IF (IPASS==2) M%TH_XCUT(:,NXC) = (/IG,SLOT(IUNK)/)
+         ELSE
+            I = FV%GCELL%IJK(IAXIS,IG); J = FV%GCELL%IJK(JAXIS,IG); K = FV%GCELL%IJK(KAXIS,IG)
+            IUNK = M%CCVAR(I,J,K,CC_UNKZ); IF (IUNK<1) CYCLE
+            NXR = NXR+1
+            IF (IPASS==2) M%TH_XREG(:,NXR) = (/I,J,K,SLOT(IUNK)/)
+         ENDIF
+      ENDDO
+      IF (IPASS==1) ALLOCATE(M%TH_XREG(4,NXR),M%TH_XCUT(2,NXC))
+   ENDDO
 ENDDO
 ! Rows owned on another process: (row, slot here, this process) to the owner's process; it finds or adds its slot
 ! and tells each sender, in the order it received them, which of the sender's slots its replies fill.
@@ -1337,7 +1363,7 @@ ALLOCATE(TH_OSLOT(NUNKZ_LOCAL))
 DO L=1,NUNKZ_LOCAL
    TH_OSLOT(L) = SLOT(UNKZ_IND(NM_START)+L)
 ENDDO
-ALLOCATE(TH_DIV(MAX(1,S)),TH_RTRM(MAX(1,S)),TH_VOL(MAX(1,S)),TH_ORTRM(MAX(1,S)), &
+ALLOCATE(TH_DIV(MAX(1,S)),TH_RTRM(MAX(1,S)),TH_VOL(MAX(1,S)),TH_ORTRM(MAX(1,S)),TH_OSUM(3,MAX(1,S)), &
          TH_OCOEFF(MAX(1,N_TRACKED_SPECIES),MAX(1,S)),FV_L2_DVOL_FACE(MAX(1,S)), &
          FV_L2_DEL_RHO_D_DEL_Z_FACE(MAX(1,N_TRACKED_SPECIES),MAX(1,S)),FV_L2_FZ_REMOTE(1,MAX(1,S)))
 FV_L2_DVOL_FACE = 0._EB; FV_L2_DEL_RHO_D_DEL_Z_FACE = 0._EB
@@ -4758,18 +4784,20 @@ SUBROUTINE CC_SET_SKEW_ROWS
 ! Non-orthogonal correction of the two-point flux of the gas walks of CC_CONDUCTION_HEAT_FLUX and
 ! CC_DIFFUSIVE_MASS_FLUXES on cut and RC faces: k A [(phi_N-phi_O) RDN - t.g_f], t = d RDN - n (d from X_FACE_REF to
 ! XN_FACE_REF, n = NVEC), g_f = (1-W) g_O + W g_N (W = INTERP_W), g the least-squares gradient of the CV. Set once, per
-! mesh: the gradient CVs, each of this mesh only (no member on another), those that are sources of guard rows first
+! mesh: the gradient CVs, first those with cells on other meshes too (each mesh holding one sums its faces' part, and
+! the parts are added on every holder, SKEW_SHARED_SUMS), then those of this mesh only that are sources of guard rows
 ! (their gradients go over the guard pairing, CC_SKEW_GRADIENTS) and then those of the listed rows; the rows where d
 ! has a part along the face (between two Cartesian centres t = 0), whose two CVs have a gradient here or in a guard
 ! row, with (1-W) t and W t on the positive axis; the stencil of each CV: the other points of its gas faces and the
 ! values the walks read there, weights 1/|d|^2, the minimum-norm fit where they do not span a direction.
 
 TYPE MAP_TYPE
-   INTEGER, ALLOCATABLE :: S(:),GR(:),XR(:)
+   INTEGER, ALLOCATABLE :: S(:),GR(:),XR(:),XKEY(:,:),XG(:)
    LOGICAL, ALLOCATABLE :: OK(:)
+   REAL(EB), ALLOCATABLE :: XA(:,:,:)
 END TYPE MAP_TYPE
 TYPE(MAP_TYPE), ALLOCATABLE :: MP(:)
-INTEGER :: NM,IF_,L,K,S,E,C,J,AX,NPC,NPR,KO,KN
+INTEGER :: NM,IF_,L,K,S,E,C,J,AX,NPC,NPR,KO,KN,IG
 INTEGER, ALLOCATABLE :: GS(:,:),CVK(:),CNT(:),PIG(:),PIJK(:,:,:),VR(:,:)
 REAL(EB) :: DV(IAXIS:KAXIS),TP(IAXIS:KAXIS),A(3,3),PM(3,3)
 REAL(EB), ALLOCATABLE :: TW(:,:,:)
@@ -4783,6 +4811,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); SK => M%FV%SK
    ALLOCATE(MP(NM)%S(M%FV%CV%N),MP(NM)%GR(M%FV%GCELL%N),MP(NM)%XR(M%FV%FACE%N_INT))
    MP(NM)%S = 0; MP(NM)%GR = 0; MP(NM)%XR = 0
+   CALL SHARED_LIST
    ALLOCATE(PIJK(0:M%IBP1,0:M%JBP1,0:M%KBP1)); PIJK = 0
    DO L=1,M%FV%GCELL%N_INT
       IF (M%FV%GCELL%CELL_TYPE(L)/=CC_GCELL_CUT) PIJK(M%FV%GCELL%IJK(IAXIS,L),M%FV%GCELL%IJK(JAXIS,L), &
@@ -4790,10 +4819,10 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ENDDO
    ALLOCATE(SK%SRC(GD_PC(NM+1)-GD_PC(NM)+GD_PR(NM+1)-GD_PR(NM)))
    DO L=GD_PC(NM),GD_PC(NM+1)-1
-      SK%SRC(L-GD_PC(NM)+1) = SLOT(GCELL_CV(GD_SC(1,L)))
+      SK%SRC(L-GD_PC(NM)+1) = GSLOT(GD_SC(1,L))
    ENDDO
    DO L=GD_PR(NM),GD_PR(NM+1)-1
-      SK%SRC(GD_PC(NM+1)-GD_PC(NM)+L-GD_PR(NM)+1) = SLOT(GCELL_CV(PIJK(GD_SR(IAXIS,L),GD_SR(JAXIS,L),GD_SR(KAXIS,L))))
+      SK%SRC(GD_PC(NM+1)-GD_PC(NM)+L-GD_PR(NM)+1) = GSLOT(PIJK(GD_SR(IAXIS,L),GD_SR(JAXIS,L),GD_SR(KAXIS,L)))
    ENDDO
    DEALLOCATE(PIJK)
    DO L=GD_PDR(NM),GD_PDR(NM+1)-1
@@ -4828,17 +4857,20 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       AX = M%FV%FACE%X1AXIS(IF_)
       DV = M%FV%FACE%XN_FACE_REF(IAXIS:KAXIS,IF_)-M%FV%FACE%X_FACE_REF(IAXIS:KAXIS,IF_)
       TP = DV; TP(AX) = 0._EB
-      IF (ALL(TP==0._EB) .OR. GCELL_CV(M%FV%FACE%OWNER_GCELL(IF_))==0) CYCLE
+      IF (ALL(TP==0._EB) .OR. (GCELL_CV(M%FV%FACE%OWNER_GCELL(IF_))==0 .AND. XSLOT(M%FV%FACE%OWNER_GCELL(IF_))==0)) CYCLE
       IF (M%FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE) THEN
-         IF (M%FV%FACE%NBR_GCELL(IF_)>0) THEN; J = MP(NM)%GR(M%FV%FACE%NBR_GCELL(IF_)); ELSE; J = MP(NM)%XR(IF_); ENDIF
-         IF (J==0) CYCLE
-         IF (.NOT.MP(NM)%OK(J)) CYCLE
-         KN = -J
+         KN = XFIND(M%FV%FACE%NBR_CV_NM(IF_),M%FV%FACE%NBR_CV(IF_))   ! a CV that this mesh also holds
+         IF (KN==0) THEN
+            IF (M%FV%FACE%NBR_GCELL(IF_)>0) THEN; J = MP(NM)%GR(M%FV%FACE%NBR_GCELL(IF_)); ELSE; J = MP(NM)%XR(IF_); ENDIF
+            IF (J==0) CYCLE
+            IF (.NOT.MP(NM)%OK(J)) CYCLE
+            KN = -J
+         ENDIF
       ELSE
-         IF (GCELL_CV(M%FV%FACE%NBR_GCELL(IF_))==0) CYCLE
-         KN = SLOT(GCELL_CV(M%FV%FACE%NBR_GCELL(IF_)))
+         IF (GCELL_CV(M%FV%FACE%NBR_GCELL(IF_))==0 .AND. XSLOT(M%FV%FACE%NBR_GCELL(IF_))==0) CYCLE
+         KN = GSLOT(M%FV%FACE%NBR_GCELL(IF_))
       ENDIF
-      KO = SLOT(GCELL_CV(M%FV%FACE%OWNER_GCELL(IF_)))
+      KO = GSLOT(M%FV%FACE%OWNER_GCELL(IF_))
       SK%N = SK%N+1; SK%ROW(IF_) = SK%N; GS(:,SK%N) = (/KO,KN/)
       TP = SIGN(1._EB,M%FV%FACE%NVEC(AX,IF_))*(DV*M%FV%FACE%RDN(IF_)-M%FV%FACE%NVEC(IAXIS:KAXIS,IF_))
       TW(:,1,SK%N) = (1._EB-M%FV%FACE%INTERP_W(IF_))*TP
@@ -4880,11 +4912,20 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       ENDDO
    ENDDO
    DO K=1,SK%NG
-      C = CVK(K)
-      IF (M%FV%CV%CELL_TYPE(C)==CC_GCELL_CUT) THEN
-         SK%SELF(K) = CV_POINT(C)
+      IF (K<=SK%NX) THEN                                ! a CV with cells on other meshes: one of its cells here
+         IG = MP(NM)%XG(K)
+         IF (M%FV%GCELL%CELL_TYPE(IG)==CC_GCELL_CUT) THEN
+            SK%SELF(K) = CV_POINT(IG)
+         ELSE
+            SK%SELF(K) = CART_POINT(M%FV%GCELL%IJK(IAXIS,IG),M%FV%GCELL%IJK(JAXIS,IG),M%FV%GCELL%IJK(KAXIS,IG))
+         ENDIF
       ELSE
-         SK%SELF(K) = CART_POINT(M%FV%CV%IJK(IAXIS,C),M%FV%CV%IJK(JAXIS,C),M%FV%CV%IJK(KAXIS,C))
+         C = CVK(K)
+         IF (M%FV%CV%CELL_TYPE(C)==CC_GCELL_CUT) THEN
+            SK%SELF(K) = CV_POINT(C)
+         ELSE
+            SK%SELF(K) = CART_POINT(M%FV%CV%IJK(IAXIS,C),M%FV%CV%IJK(JAXIS,C),M%FV%CV%IJK(KAXIS,C))
+         ENDIF
       ENDIF
       ! Weighted least squares: g = (sum d d^T/|d|^2)^+ sum d (phi_s-phi_c)/|d|^2; W holds the weights of phi_s-phi_c.
       A = 0._EB
@@ -4894,6 +4935,9 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          SK%W(:,S) = DV/DOT_PRODUCT(DV,DV)
          A = A+SPREAD(SK%W(:,S),2,3)*SPREAD(DV,1,3)
       ENDDO
+      IF (K<=SK%NX) THEN                                ! its matrix is summed over the holders (SHARED_SETUP)
+         MP(NM)%XA(:,:,K) = A; CYCLE
+      ENDIF
       CALL PINV3(A,PM)
       DO S=SK%PTR(K),SK%PTR(K+1)-1
          SK%W(:,S) = MATMUL(PM,SK%W(:,S))
@@ -4912,8 +4956,179 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    SK%G = 0._EB; SK%C = 0._EB
    DEALLOCATE(CVK,CNT,PIG,PIJK,VR)
 ENDDO
+CALL SHARED_SETUP
 
 CONTAINS
+
+SUBROUTINE SHARED_LIST
+! MP(NM)%XKEY(:,1:NX): owner mesh and CV of the CVs with cells here and on other meshes, sorted, each with a cell here
+! (XG); their gradient slots are 1:NX.
+INTEGER :: II,IC,NK
+INTEGER, ALLOCATABLE :: OD(:),GG(:)
+REAL(EB), ALLOCATABLE :: KY(:,:)
+ALLOCATE(KY(2,MAX(1,M%FV%GCELL%N_INT)),GG(MAX(1,M%FV%GCELL%N_INT))); NK = 0
+DO II=1,M%FV%GCELL%N_INT
+   IC = M%FV%CV%GCELL_TO_CV(II)
+   IF (M%FV%CV%GCELL_TO_CV_NM(II)==NM) THEN
+      IF (M%FV%CV%N_MEMBER(IC)<1) CYCLE
+      IF (ALL(M%FV%CV%MEMBER_NM(1:M%FV%CV%N_MEMBER(IC),IC)==NM)) CYCLE
+   ELSEIF (M%FV%CV%GCELL_TO_CV_NM(II)<1) THEN
+      CYCLE
+   ENDIF
+   NK = NK+1; KY(:,NK) = REAL((/M%FV%CV%GCELL_TO_CV_NM(II),IC/),EB); GG(NK) = II
+ENDDO
+CALL KEY_SORT(KY,2,NK,OD)
+ALLOCATE(MP(NM)%XKEY(2,NK),MP(NM)%XG(NK))
+SK%NX = 0
+DO II=1,NK
+   IF (SK%NX>0) THEN
+      IF (ALL(NINT(KY(:,OD(II)))==MP(NM)%XKEY(:,SK%NX))) CYCLE
+   ENDIF
+   SK%NX = SK%NX+1; MP(NM)%XKEY(:,SK%NX) = NINT(KY(:,OD(II))); MP(NM)%XG(SK%NX) = GG(OD(II))
+ENDDO
+ALLOCATE(MP(NM)%XA(3,3,SK%NX),SK%XP(3,3,SK%NX)); SK%NG = SK%NX
+END SUBROUTINE SHARED_LIST
+
+SUBROUTINE SHARED_SETUP
+! Each mesh holding a CV of its XKEY list sends the key and its part of the least-squares matrix to the processes of its
+! neighbor meshes; a mesh there with the same CV keeps the sender as a holder. Each holder adds the matrices in mesh
+! order and keeps the pseudo-inverse. Then the order of the per-stage parts (SKEW_SHARED_SUMS) is fixed, with the
+! traffic pattern.
+INTEGER :: N1M,NS,NR,NB,II,JJ,LL,P,Q
+INTEGER, ALLOCATABLE :: DD(:),HM(:),HP(:),OD(:)
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:),QB(:,:),AS(:,:,:),KY(:,:)
+NS = 0
+DO N1M=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   NS = NS+MESHES(N1M)%FV%SK%NX
+ENDDO
+ALLOCATE(SB(13,MAX(1,NS)),DD(MAX(1,NS))); NS = 0
+DO N1M=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   DO II=1,MESHES(N1M)%FV%SK%NX
+      NS = NS+1; SB(:,NS) = (/REAL(MP(N1M)%XKEY(:,II),EB),REAL(N1M,EB),RESHAPE(MP(N1M)%XA(:,:,II),(/9/))/); DD(NS) = -1
+   ENDDO
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(13,NS,SB,DD,NR,RB)
+ALLOCATE(QB(13,NR+NS)); QB(:,1:NR) = RB(:,1:NR); QB(:,NR+1:NR+NS) = SB(:,1:NS)
+! The holders of each CV here (records QB), with their matrices, by mesh; then the per-stage records to the others.
+NB = 0
+DO N1M=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   SK => MESHES(N1M)%FV%SK
+   ALLOCATE(KY(2,MAX(1,NR+NS)),HP(MAX(1,NR+NS)))
+   NB = 0
+   DO LL=1,NR+NS
+      IF (NINT(QB(3,LL))==N1M) CYCLE
+      IF (LL>NR .AND. PROCESS(NINT(QB(3,LL)))/=MY_RANK) CYCLE
+      JJ = XFIND_IN(N1M,NINT(QB(1,LL)),NINT(QB(2,LL))); IF (JJ==0) CYCLE
+      NB = NB+1; KY(:,NB) = (/REAL(JJ,EB),QB(3,LL)/); HP(NB) = LL
+   ENDDO
+   CALL KEY_SORT(KY,2,NB,OD)
+   ALLOCATE(AS(3,3,SK%NX)); AS = 0._EB
+   JJ = 1
+   DO II=1,SK%NX                                      ! this mesh's matrix at its place in mesh order
+      DO WHILE (JJ<=NB)
+         IF (NINT(KY(1,OD(JJ)))/=II .OR. NINT(KY(2,OD(JJ)))>N1M) EXIT
+         AS(:,:,II) = AS(:,:,II)+RESHAPE(QB(4:12,HP(OD(JJ))),(/3,3/)); JJ = JJ+1
+      ENDDO
+      AS(:,:,II) = AS(:,:,II)+MP(N1M)%XA(:,:,II)
+      DO WHILE (JJ<=NB)
+         IF (NINT(KY(1,OD(JJ)))/=II) EXIT
+         AS(:,:,II) = AS(:,:,II)+RESHAPE(QB(4:12,HP(OD(JJ))),(/3,3/)); JJ = JJ+1
+      ENDDO
+      CALL PINV3(AS(:,:,II),SK%XP(:,:,II))
+   ENDDO
+   ! The holders (other than this mesh) of each CV, as (sender, CV) pairs to send to: kept in HM.
+   IF (.NOT.ALLOCATED(HM)) ALLOCATE(HM(0))
+   HM = [HM,(/(N1M,NINT(KY(1,OD(JJ))),NINT(KY(2,OD(JJ))),JJ=1,NB)/)]
+   DEALLOCATE(KY,HP,AS,OD)
+ENDDO
+! Per-stage records: from mesh HM(3L-2), CV HM(3L-1), to holder HM(3L); those to other processes first.
+NB = SIZE(HM)/3
+ALLOCATE(SKX_SRC(2,NB),SKX_DEST(NB),OD(NB)); SKX_NREM = 0; Q = 0
+DO P=1,2
+   DO LL=1,NB
+      IF ((PROCESS(HM(3*LL))==MY_RANK).NEQV.(P==2)) CYCLE
+      Q = Q+1; OD(Q) = LL
+   ENDDO
+   IF (P==1) SKX_NREM = Q
+ENDDO
+DEALLOCATE(SB); ALLOCATE(SB(4,MAX(1,NB)))
+DO Q=1,NB
+   LL = OD(Q)
+   SKX_SRC(:,Q) = HM(3*LL-2:3*LL-1); SKX_DEST(Q) = PROCESS(HM(3*LL))
+   SB(:,Q) = REAL((/HM(3*LL),MP(HM(3*LL-2))%XKEY(:,HM(3*LL-1)),HM(3*LL-2)/),EB)
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(4,SKX_NREM,SB,SKX_DEST,NR,RB,SET_PATTERN=SKX_PAT)
+SKX_NR = NR
+IF (NB==0) DEALLOCATE(SKX_SRC,SKX_DEST)
+! Each holder's parts in mesh order: 0 its own, else the place among the received records, then the local ones.
+DO N1M=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   SK => MESHES(N1M)%FV%SK
+   ALLOCATE(KY(2,MAX(1,NR+NB+SK%NX)),HP(MAX(1,NR+NB+SK%NX))); P = 0
+   DO II=1,SK%NX
+      P = P+1; KY(:,P) = REAL((/II,N1M/),EB); HP(P) = 0
+   ENDDO
+   DO LL=1,NR+NB-SKX_NREM
+      IF (LL<=NR) THEN
+         Q = LL; IF (NINT(RB(1,LL))/=N1M) CYCLE
+         JJ = XFIND_IN(N1M,NINT(RB(2,LL)),NINT(RB(3,LL))); II = NINT(RB(4,LL))
+      ELSE
+         Q = LL; IF (NINT(SB(1,SKX_NREM+LL-NR))/=N1M) CYCLE
+         JJ = XFIND_IN(N1M,NINT(SB(2,SKX_NREM+LL-NR)),NINT(SB(3,SKX_NREM+LL-NR))); II = NINT(SB(4,SKX_NREM+LL-NR))
+      ENDIF
+      P = P+1; KY(:,P) = REAL((/JJ,II/),EB); HP(P) = Q
+   ENDDO
+   CALL KEY_SORT(KY,2,P,OD)
+   ALLOCATE(SK%XCP(SK%NX+1),SK%XCR(P)); SK%XCP = 0
+   DO LL=1,P
+      SK%XCR(LL) = HP(OD(LL)); SK%XCP(NINT(KY(1,OD(LL)))+1) = SK%XCP(NINT(KY(1,OD(LL)))+1)+1
+   ENDDO
+   SK%XCP(1) = 1
+   DO II=1,SK%NX
+      SK%XCP(II+1) = SK%XCP(II+1)+SK%XCP(II)
+   ENDDO
+   DEALLOCATE(KY,HP,OD)
+ENDDO
+END SUBROUTINE SHARED_SETUP
+
+INTEGER FUNCTION XFIND_IN(MM,KN,KC)
+! Place of the CV owned by mesh KN as KC in mesh MM's list of CVs with cells on several meshes, 0 if not there.
+INTEGER, INTENT(IN) :: MM,KN,KC
+INTEGER :: LO,HI,MID
+XFIND_IN = 0
+LO = 1; HI = MESHES(MM)%FV%SK%NX
+DO WHILE (LO<=HI)
+   MID = (LO+HI)/2
+   IF (MP(MM)%XKEY(1,MID)==KN .AND. MP(MM)%XKEY(2,MID)==KC) THEN
+      XFIND_IN = MID; RETURN
+   ELSEIF (MP(MM)%XKEY(1,MID)<KN .OR. (MP(MM)%XKEY(1,MID)==KN .AND. MP(MM)%XKEY(2,MID)<KC)) THEN
+      LO = MID+1
+   ELSE
+      HI = MID-1
+   ENDIF
+ENDDO
+END FUNCTION XFIND_IN
+
+INTEGER FUNCTION XFIND(KN,KC)
+! XFIND_IN for the mesh pointed to.
+INTEGER, INTENT(IN) :: KN,KC
+XFIND = XFIND_IN(NM,KN,KC)
+END FUNCTION XFIND
+
+INTEGER FUNCTION XSLOT(IGC)
+! Gradient slot of the CV of interior GCELL IGC when it has cells on other meshes too, else 0.
+INTEGER, INTENT(IN) :: IGC
+XSLOT = 0
+IF (IGC<1 .OR. IGC>M%FV%GCELL%N_INT) RETURN
+IF (M%FV%CV%GCELL_TO_CV_NM(IGC)<1) RETURN
+XSLOT = XFIND(M%FV%CV%GCELL_TO_CV_NM(IGC),M%FV%CV%GCELL_TO_CV(IGC))
+END FUNCTION XSLOT
+
+INTEGER FUNCTION GSLOT(IGC)
+! Gradient slot of the CV of GCELL IGC: of this mesh only (a new one if it has none), or with cells on other meshes.
+INTEGER, INTENT(IN) :: IGC
+GSLOT = SLOT(GCELL_CV(IGC))
+IF (GSLOT==0) GSLOT = XSLOT(IGC)
+END FUNCTION GSLOT
 
 LOGICAL FUNCTION GAS_ROW(IF_)
 ! A face between two gas CVs that the gas walks compute (their wall, RC and cut-face tests), or a remote face.
@@ -4966,17 +5181,19 @@ SLOT = MP(NM)%S(IC)
 END FUNCTION SLOT
 
 INTEGER FUNCTION SIDE_SLOT(IF_,E)
-! Gradient slot of the CV on side E (1 owner, 2 neighbor) of row IF_ when this mesh computes it, else 0.
+! Gradient slot of the CV on side E (1 owner, 2 neighbor) of row IF_ when this mesh computes it, else 0. A CV with cells
+! on other meshes takes the row here when its cell on that side is here.
 INTEGER, INTENT(IN) :: IF_,E
-INTEGER :: ENM,ECV
+INTEGER :: ENM,ECV,EG
 SIDE_SLOT = 0
 IF (E==1) THEN
-   ENM = M%FV%FACE%OWNER_CV_NM(IF_); ECV = M%FV%FACE%OWNER_CV(IF_)
+   ENM = M%FV%FACE%OWNER_CV_NM(IF_); ECV = M%FV%FACE%OWNER_CV(IF_); EG = M%FV%FACE%OWNER_GCELL(IF_)
 ELSE
-   ENM = M%FV%FACE%NBR_CV_NM(IF_); ECV = M%FV%FACE%NBR_CV(IF_)
+   ENM = M%FV%FACE%NBR_CV_NM(IF_); ECV = M%FV%FACE%NBR_CV(IF_); EG = M%FV%FACE%NBR_GCELL(IF_)
 ENDIF
-IF (ENM/=NM .OR. ECV<1 .OR. ECV>M%FV%CV%N) RETURN
-SIDE_SLOT = MP(NM)%S(ECV)
+IF (ENM==NM .AND. ECV>=1 .AND. ECV<=M%FV%CV%N) SIDE_SLOT = MP(NM)%S(ECV)
+IF (SIDE_SLOT>0 .OR. EG<1 .OR. EG>M%FV%GCELL%N_INT) RETURN
+SIDE_SLOT = XFIND(ENM,ECV)
 END FUNCTION SIDE_SLOT
 
 INTEGER FUNCTION SIDE_POINT(IF_,E)
@@ -7806,6 +8023,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       ENDDO
    ENDDO
 ENDDO
+IF (ALLOCATED(SKX_SRC)) CALL SKEW_SHARED_SUMS(N1)
 CALL SKEW_GUARD_EXCHANGE(N1)
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    SK => MESHES(NM)%FV%SK
@@ -7817,6 +8035,42 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
 ENDDO
 
 END SUBROUTINE CC_SKEW_GRADIENTS
+
+
+SUBROUTINE SKEW_SHARED_SUMS(N1)
+! The gradients of the CVs with cells on several meshes (slots 1:NX): each holder's part to the other holders, then on
+! each the parts in mesh order times the pseudo-inverse of the summed matrix.
+INTEGER, INTENT(IN) :: N1
+INTEGER :: NM,L,J,P,N,NR
+REAL(EB) :: B(3,0:N1)
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
+TYPE(CC_SKEW_TYPE), POINTER :: SK
+
+ALLOCATE(SB(3*(N1+1),MAX(1,SIZE(SKX_SRC,2))))
+DO L=1,SIZE(SKX_SRC,2)
+   SB(:,L) = RESHAPE(MESHES(SKX_SRC(1,L))%FV%SK%G(:,0:N1,SKX_SRC(2,L)),(/3*(N1+1)/))
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(3*(N1+1),SKX_NREM,SB,SKX_DEST,NR,RB,PATTERN=SKX_PAT)
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   SK => MESHES(NM)%FV%SK
+   DO J=1,SK%NX
+      B = 0._EB
+      DO L=SK%XCP(J),SK%XCP(J+1)-1
+         P = SK%XCR(L)
+         IF (P==0) THEN
+            B = B+SK%G(:,0:N1,J)
+         ELSEIF (P<=NR) THEN
+            B = B+RESHAPE(RB(:,P),(/3,N1+1/))
+         ELSE
+            B = B+RESHAPE(SB(:,SKX_NREM+P-NR),(/3,N1+1/))
+         ENDIF
+      ENDDO
+      DO N=0,N1
+         SK%G(:,N,J) = MATMUL(SK%XP(:,:,J),B(:,N))
+      ENDDO
+   ENDDO
+ENDDO
+END SUBROUTINE SKEW_SHARED_SUMS
 
 
 SUBROUTINE SKEW_GUARD_EXCHANGE(N1)
@@ -12223,7 +12477,7 @@ INTEGER,  INTENT(IN) :: NM
 ! Use velocity divergence equivalence to define divergence on cut-cell underlying Cartesian cells.
 
 ! Local Variables:
-INTEGER :: N,I,J,K,ICC,JCC,ICF,ICV,IF_,IG,L
+INTEGER :: N,I,J,K,ICC,JCC,ICF,IF_,IG,L
 REAL(EB), POINTER, DIMENSION(:,:,:) :: DP,DPVOL,RHOP,RTRM,CP,R_H_G,U_DOT_DEL_RHO_Z_VOL
 REAL(EB), POINTER, DIMENSION(:,:) :: PBAR_P
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: ZZP
@@ -12303,7 +12557,6 @@ ENDDO
 DO L=1,SIZE(M%TH_PIECE,2)
    FV%CV%DVOL(CUT_CELL(M%TH_PIECE(1,L))%IG(M%TH_PIECE(2,L)))=0._EB
 ENDDO
-FV%CV%DEL_RHO_D_DEL_Z_VOL=0._EB
 FV%CV%U_DOT_DEL_RHO_Z_VOL=0._EB
 IF (CORRECTOR) THEN
    IF (ALLOCATED(MESHES(NM)%D_SOURCE)) THEN
@@ -12456,19 +12709,17 @@ CONST_GAMMA_IF_2: IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
          ! RSUM was computed in the implicit region advance routine for scalars CCDENSITY.
       ENDDO
 
-      ! Cut-cells:
+      ! Cut-cells, also those of a control volume owned on another mesh. The diffusion part is in the face integrals
+      ! of FINALIZE_FV_L2_THERMODYNAMIC_ROWS.
       DO L=1,SIZE(M%TH_PIECE,2)
          ICC=M%TH_PIECE(1,L); JCC=M%TH_PIECE(2,L); CC => CUT_CELL(ICC)
          IF (CELL(CELL_INDEX(CC%IJK(IAXIS),CC%IJK(JAXIS),CC%IJK(KAXIS)))%SOLID) CYCLE
          IG = CC%IG(JCC)
-         ICV = CC%ICV(JCC); IF (ICV<1) CYCLE
          TMPV(0) = GET_CUTCELL_TMP(NM,ICC,JCC)
          CALL GET_SENSIBLE_ENTHALPY_Z(N,TMPV(0),H_S)
          R_H_G_CC = FV%CV%R_H_G(IG)
-         FV%CV%DVOL(IG) = FV%CV%DVOL(IG) + (SM%RCON/GET_CUTCELL_RSUM(NM,ICC,JCC) - H_S*R_H_G_CC)/ &
-                                          GET_CUTCELL_RHOP(NM,ICC,JCC,PRFCT) * &
-                                          (MERGE(FV%CV%DEL_RHO_D_DEL_Z_VOL(N,ICV),0._EB,FV%CV%OWNER_GCELL(ICV)==IG) &
-                                           -FV%CV%U_DOT_DEL_RHO_Z_VOL(N,IG))
+         FV%CV%DVOL(IG) = FV%CV%DVOL(IG) - (SM%RCON/GET_CUTCELL_RSUM(NM,ICC,JCC) - H_S*R_H_G_CC)/ &
+                                          GET_CUTCELL_RHOP(NM,ICC,JCC,PRFCT)*FV%CV%U_DOT_DEL_RHO_Z_VOL(N,IG)
       ENDDO
 
    ENDDO SPECIES_LOOP
@@ -25102,7 +25353,7 @@ SUBROUTINE ZERO_FV_L2_MEMBER_DIFFUSION(NM,ZERO_SPECIES)
 ! face-row reduce/scatter. ZERO_SPECIES=.FALSE. leaves species arrays for conduction-only clears.
 INTEGER, INTENT(IN) :: NM
 LOGICAL, INTENT(IN) :: ZERO_SPECIES
-INTEGER :: IG,I,J,K,ICC,JCC,ICV
+INTEGER :: IG,I,J,K
 TYPE(MESH_TYPE), POINTER :: MFV
 TYPE(CC_FV_TYPE), POINTER :: FV
 
@@ -25119,12 +25370,7 @@ DO IG=1,FV%GCELL%N_INT
       ENDIF
       IF (ZERO_SPECIES) MFV%DEL_RHO_D_DEL_Z(I,J,K,:)=0._EB
    CASE(CC_GCELL_CUT)
-      ICC=FV%GCELL%ICC(IG); JCC=FV%GCELL%JCC(IG)
       FV%CV%DVOL(IG)=0._EB
-      IF (ZERO_SPECIES) THEN
-         CALL GET_FV_CV_FOR_CUTCELL(NM,ICC,JCC,ICV)
-         IF (ICV>0) FV%CV%DEL_RHO_D_DEL_Z_VOL(:,ICV)=0._EB
-      ENDIF
    END SELECT
 ENDDO
 END SUBROUTINE ZERO_FV_L2_MEMBER_DIFFUSION
@@ -25144,7 +25390,7 @@ TYPE(MESH_TYPE), POINTER :: MFV
 TYPE(CC_FV_TYPE), POINTER :: FV
 
 TNOW = CURRENT_TIME()
-TH_DIV=0._EB; TH_RTRM=0._EB; TH_VOL=0._EB; TH_ORTRM=0._EB; TH_OCOEFF=0._EB
+TH_DIV=0._EB; TH_RTRM=0._EB; TH_VOL=0._EB; TH_ORTRM=0._EB; TH_OCOEFF=0._EB; TH_OSUM=0._EB
 IF (CC_O3E) CALL CC_WALL_HEAT_FLUX(1)
 
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
@@ -25176,31 +25422,10 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       ENDDO
    ENDDO
 
-   ! Owner thermo state for external face scaling (canonical-row operator).
+   ! Sums of RTRM*V, R_H_G*V and V over the members of each control volume, for its owner's terms: those held here of
+   ! the control volumes owned here, in member order, then those of control volumes owned on another mesh.
    DO L=1,SIZE(MFV%TH_OCV,2)
       ICV=MFV%TH_OCV(1,L); IS=MFV%TH_OCV(2,L)
-      IG=FV%CV%OWNER_GCELL(ICV)
-      SELECT CASE(FV%GCELL%CELL_TYPE(IG))
-      CASE(CC_GCELL_REG)
-         I=FV%GCELL%IJK(IAXIS,IG); J=FV%GCELL%IJK(JAXIS,IG); K=FV%GCELL%IJK(KAXIS,IG)
-         TMP_CELL=MFV%TMP(I,J,K); RSUM_CELL=MFV%RSUM(I,J,K)
-         IF (PREDICTOR) THEN
-            RHO_CELL=MFV%RHOS(I,J,K)
-         ELSE
-            RHO_CELL=MFV%RHO(I,J,K)
-         ENDIF
-      CASE(CC_GCELL_CUT)
-         ICC=FV%GCELL%ICC(IG); JCC=FV%GCELL%JCC(IG)
-         TMP_CELL=FV%CV%TMP(IG); RSUM_CELL=FV%CV%RSUM(IG)
-         IF (PREDICTOR) THEN
-            RHO_CELL=FV%CV%RHOS(IG)
-         ELSE
-            RHO_CELL=FV%CV%RHO(IG)
-         ENDIF
-      CASE DEFAULT
-         CYCLE
-      END SELECT
-      ! Agglomerated CV RTRM / R_H_G from member IG rows + Cartesian regulars.
       KSUM=0._EB; RTRMVOL=0._EB; VSUM=0._EB
       DO IPTR=FV%CV%MEMBER_PTR(ICV),FV%CV%MEMBER_PTR(ICV+1)-1
          IG=FV%CV%MEMBER_LIST(IPTR)
@@ -25217,28 +25442,29 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          ENDIF
          VSUM=VSUM+VOL
       ENDDO
-      TH_ORTRM(IS)=RTRMVOL/VSUM
-      TH_WT(:,IS)=(/TMP_CELL,RHO_CELL/)
-      R_H_G_CELL=KSUM/VSUM
-      IF (CONSTANT_SPECIFIC_HEAT_RATIO) CYCLE
-      DO N=1,N_TRACKED_SPECIES
-         SM=>SPECIES_MIXTURE(N)
-         CALL GET_SENSIBLE_ENTHALPY_Z(N,TMP_CELL,H_S)
-         TH_OCOEFF(N,IS)=(SM%RCON/RSUM_CELL-H_S*R_H_G_CELL)/RHO_CELL
-      ENDDO
+      TH_OSUM(:,IS)=TH_OSUM(:,IS)+(/RTRMVOL,KSUM,VSUM/)
+   ENDDO
+   DO L=1,SIZE(MFV%TH_XREG,2)
+      I=MFV%TH_XREG(IAXIS,L); J=MFV%TH_XREG(JAXIS,L); K=MFV%TH_XREG(KAXIS,L); IS=MFV%TH_XREG(4,L)
+      TH_OSUM(:,IS)=TH_OSUM(:,IS)+(/MFV%WORK1(I,J,K),MFV%WORK9(I,J,K),1._EB/)*(MFV%DX(I)*MFV%DY(J)*MFV%DZ(K))
+   ENDDO
+   DO L=1,SIZE(MFV%TH_XCUT,2)
+      IG=MFV%TH_XCUT(1,L); IS=MFV%TH_XCUT(2,L)
+      TH_OSUM(:,IS)=TH_OSUM(:,IS)+(/FV%CV%RTRM(IG),FV%CV%R_H_G(IG),1._EB/)*FV%GCELL%VOLUME(IG)
    ENDDO
 ENDDO
 
 ! Rows shared with other processes: partial sums to the owner's process, which returns the finished rows.
 NS=N_TRACKED_SPECIES
-ALLOCATE(SB(6+NS,MAX(1,SIZE(TH_SSLOT))))
+ALLOCATE(SB(9+NS,MAX(1,SIZE(TH_SSLOT))))
 DO L=1,SIZE(TH_SSLOT)
    IS=TH_SSLOT(L)
    SB(1:4,L)=(/TH_DIV(IS),FV_L2_DVOL_FACE(IS),TH_RTRM(IS),TH_VOL(IS)/)
    SB(5:4+NS,L)=FV_L2_DEL_RHO_D_DEL_Z_FACE(1:NS,IS)
    SB(5+NS:6+NS,L)=TH_WK(0:1,IS)
+   SB(7+NS:9+NS,L)=TH_OSUM(:,IS)
 ENDDO
-CALL CC_GRID_SEAM_EXCHANGE(6+NS,SIZE(TH_SSLOT),SB,TH_SDEST,NR,RB,PATTERN=TH_PUP)
+CALL CC_GRID_SEAM_EXCHANGE(9+NS,SIZE(TH_SSLOT),SB,TH_SDEST,NR,RB,PATTERN=TH_PUP)
 DO L=1,NR
    IS=TH_RSLOT(L)
    TH_DIV(IS)=TH_DIV(IS)+RB(1,L)
@@ -25247,6 +25473,45 @@ DO L=1,NR
    TH_VOL(IS)=TH_VOL(IS)+RB(4,L)
    FV_L2_DEL_RHO_D_DEL_Z_FACE(1:NS,IS)=FV_L2_DEL_RHO_D_DEL_Z_FACE(1:NS,IS)+RB(5:4+NS,L)
    TH_WK(0:1,IS)=TH_WK(0:1,IS)+RB(5+NS:6+NS,L)
+   TH_OSUM(:,IS)=TH_OSUM(:,IS)+RB(7+NS:9+NS,L)
+ENDDO
+
+! Owner terms of the rows owned here: the control volume's mean RTRM and R_H_G, and its owner's state.
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   MFV=>MESHES(NM)
+   FV=>MFV%FV
+   DO L=1,SIZE(MFV%TH_OCV,2)
+      ICV=MFV%TH_OCV(1,L); IS=MFV%TH_OCV(2,L)
+      IG=FV%CV%OWNER_GCELL(ICV)
+      SELECT CASE(FV%GCELL%CELL_TYPE(IG))
+      CASE(CC_GCELL_REG)
+         I=FV%GCELL%IJK(IAXIS,IG); J=FV%GCELL%IJK(JAXIS,IG); K=FV%GCELL%IJK(KAXIS,IG)
+         TMP_CELL=MFV%TMP(I,J,K); RSUM_CELL=MFV%RSUM(I,J,K)
+         IF (PREDICTOR) THEN
+            RHO_CELL=MFV%RHOS(I,J,K)
+         ELSE
+            RHO_CELL=MFV%RHO(I,J,K)
+         ENDIF
+      CASE(CC_GCELL_CUT)
+         TMP_CELL=FV%CV%TMP(IG); RSUM_CELL=FV%CV%RSUM(IG)
+         IF (PREDICTOR) THEN
+            RHO_CELL=FV%CV%RHOS(IG)
+         ELSE
+            RHO_CELL=FV%CV%RHO(IG)
+         ENDIF
+      CASE DEFAULT
+         CYCLE
+      END SELECT
+      TH_ORTRM(IS)=TH_OSUM(1,IS)/TH_OSUM(3,IS)
+      TH_WT(:,IS)=(/TMP_CELL,RHO_CELL/)
+      R_H_G_CELL=TH_OSUM(2,IS)/TH_OSUM(3,IS)
+      IF (CONSTANT_SPECIFIC_HEAT_RATIO) CYCLE
+      DO N=1,N_TRACKED_SPECIES
+         SM=>SPECIES_MIXTURE(N)
+         CALL GET_SENSIBLE_ENTHALPY_Z(N,TMP_CELL,H_S)
+         TH_OCOEFF(N,IS)=(SM%RCON/RSUM_CELL-H_S*R_H_G_CELL)/RHO_CELL
+      ENDDO
+   ENDDO
 ENDDO
 IF (CC_O3E) CALL CC_WALL_HEAT_FLUX(2)
 
@@ -25316,9 +25581,6 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             FV%CV%D(IG)=TH_DIV(IS)
          ENDIF
          MFV%FV%CV%RTRM(IG)=TH_RTRM(IS)
-         CALL GET_FV_CV_FOR_CUTCELL(NM,ICC,JCC,ICV)
-         IF (ICV>0) FV%CV%DEL_RHO_D_DEL_Z_VOL(1:N_TRACKED_SPECIES,ICV)= &
-            FV_L2_DEL_RHO_D_DEL_Z_FACE(1:N_TRACKED_SPECIES,IS)*VOL/TH_VOL(IS)
          DIVVOL=DIVVOL+TH_DIV(IS)*VOL
          RTRMVOL=RTRMVOL+TH_RTRM(IS)*VOL
       ENDDO

@@ -1429,7 +1429,8 @@ TYPE CC_GCELL_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: VOLUME    !< (1:N) cached volume.
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: CV_VOLUME !< (1:N) provisional merged CV volume.
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: XYZCEN    !< (IAXIS:KAXIS,1:N) cached centroid.
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: XCV       !< (IAXIS:KAXIS,1:N) provisional solver center.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: XCV       !< (IAXIS:KAXIS,1:N) provisional solver center; its CV's center if
+                                                       !< another mesh owns that CV.
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: XBAR_CV   !< (IAXIS:KAXIS,1:N) provisional merged-volume centroid.
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: CONN_AREA !< (1:N) selected child/master connecting face area.
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MAX_THETA !< (1:N) selected merge non-orthogonality metric.
@@ -1473,7 +1474,6 @@ TYPE CC_CV_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: Q_REAC !< (1:N_REACTIONS,1:N) per-reaction HRRPUV.
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: ZZ, ZZS
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: M_DOT_PPP
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: DEL_RHO_D_DEL_Z_VOL
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: U_DOT_DEL_RHO_Z_VOL
    ! CV -> FACE incidence (CSR): faces bounding CV ICV are FACE_LIST(FACE_PTR(ICV):FACE_PTR(ICV+1)-1).
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: FACE_PTR    !< (1:N+1) CSR offsets into FACE_LIST.
@@ -1572,6 +1572,10 @@ END TYPE CC_FV_EDGE_TYPE
 
 TYPE CC_SKEW_TYPE
    INTEGER :: N=0,NG=0,NGR=0,NVC=0,NV=0
+   INTEGER :: NX=0                                 !< Gradient CVs 1:NX have cells on other meshes too.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: XP   !< (3,3,1:NX) pseudo-inverse of their summed least-squares matrix.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)     :: XCP  !< (1:NX+1) CSR offsets into XCR.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)     :: XCR  !< Their parts in mesh order: 0 this mesh's, else the place received.
    INTEGER,  ALLOCATABLE, DIMENSION(:)     :: ROW  !< (1:FACE%N_INT) list position of a FACE row, 0 if not listed.
    INTEGER,  ALLOCATABLE, DIMENSION(:,:)   :: GS   !< (1:2,1:N) gradient slots of the owner and neighbor CVs.
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: TW   !< (IAXIS:KAXIS,1:2,1:N) (1-W) t and W t, positive axis.

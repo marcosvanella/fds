@@ -290,6 +290,7 @@ TYPE MESH_TYPE
    INTEGER, ALLOCATABLE, DIMENSION(:,:) :: TH_REG,TH_CUT,TH_OCV !< Thermodynamic rows: (I,J,K,slot), (JCC,slot),
                                                                 !< (ICV,slot) of the members and owned CVs.
    INTEGER, ALLOCATABLE, DIMENSION(:) :: TH_CPTR !< TH_CUT(:,TH_CPTR(ICC):TH_CPTR(ICC+1)-1) are cut cell ICC's.
+   INTEGER, ALLOCATABLE, DIMENSION(:,:) :: TH_XREG,TH_XCUT !< Members of CVs owned on another mesh: (I,J,K,slot), (IG,slot).
    INTEGER, ALLOCATABLE, DIMENSION(:,:) :: TH_FSLOT !< (owner side, neighbor side) slot of each FACE row, 0 if none.
    INTEGER, ALLOCATABLE, DIMENSION(:) :: H_RPTR,H_CPTR !< H_REG(:,H_RPTR(IPZ):H_RPTR(IPZ+1)-1) and H_CUT of zone IPZ.
    INTEGER, ALLOCATABLE, DIMENSION(:,:) :: H_REG !< (I,J,K) of regular pressure unknowns, grouped by zone.
