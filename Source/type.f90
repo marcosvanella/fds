@@ -1499,6 +1499,7 @@ TYPE CC_FACE_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: KIND        !< (1:N) CC_FACE_KIND_* (gas / wall / ext-domain / remote / refine).
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: ROLE        !< (1:N) CC_FACE_ROLE_EXTERNAL or CC_FACE_ROLE_INTERNAL.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PARTNER     !< (1:N) FACE row of the same face on the mesh across, else 0.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PARTNER_NM  !< (1:N) mesh of PARTNER for a face on a mesh or periodic boundary.
    ! --- provenance back to legacy faces ---
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: FTYPE       !< (1:N) legacy source kind CC_FTYPE_RCGAS/CFGAS/CFINB/RGGAS.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SRC_IRC     !< (1:N) RC_FACE of an RCGAS row (GET_GASPHASE_REGRCFACES_DATA).

@@ -5141,13 +5141,46 @@ DEALLOCATE(O3E_SW)
 END SUBROUTINE CC_O3E_SETUP
 
 
+PURE FUNCTION O3E_PERIOD(AX) RESULT(P)
+! Length of the domain along each axis AX that is periodic, 0 along the others.
+INTEGER, INTENT(IN) :: AX(:)
+REAL(EB) :: P(SIZE(AX))
+INTEGER :: I
+DO I=1,SIZE(AX)
+   SELECT CASE(AX(I))
+      CASE(IAXIS); P(I) = MERGE(XF_MAX-XS_MIN,0._EB,PERIODIC_DOMAIN_X)
+      CASE(JAXIS); P(I) = MERGE(YF_MAX-YS_MIN,0._EB,PERIODIC_DOMAIN_Y)
+      CASE(KAXIS); P(I) = MERGE(ZF_MAX-ZS_MIN,0._EB,PERIODIC_DOMAIN_Z)
+   END SELECT
+ENDDO
+END FUNCTION O3E_PERIOD
+
+
+PURE FUNCTION O3E_IMAGE(XP,XREF) RESULT(SH)
+! The shift by whole periods of the domain that brings point XP nearest to XREF (0 along axes that are not periodic).
+REAL(EB), INTENT(IN) :: XP(3),XREF(3)
+REAL(EB) :: SH(3)
+SH = O3E_WRAP(XP-XREF,O3E_PERIOD((/IAXIS,JAXIS,KAXIS/)))-(XP-XREF)
+END FUNCTION O3E_IMAGE
+
+
+ELEMENTAL REAL(EB) FUNCTION O3E_WRAP(D,P)
+! The difference D of two coordinates, by whole periods P to the nearest image if P>0.
+REAL(EB), INTENT(IN) :: D,P
+O3E_WRAP = D
+IF (P>0._EB) O3E_WRAP = D-P*ANINT(D/P)
+END FUNCTION O3E_WRAP
+
+
 SUBROUTINE O3E_SEAM_WALLS
 ! Called by CC_O3E_SETUP before the builders: for each face on a mesh interface, the CFACEs of the control volume across
 ! (normal, polygon), from the mesh that holds it, so that the wall distances of O3E_BUILD_WALL see the CFACEs of both
-! sides as on one mesh. The longest polygon of all processes sets the record length.
+! sides as on one mesh. Across a periodic boundary the polygon is moved by the period. The longest polygon of all
+! processes sets the record length.
 USE MPI_F08
 INTEGER :: NM,NOM,IF_,L,K,N,NS,NR,NVM,NW,ICV,JF,IERR
 INTEGER, ALLOCATABLE :: DEST(:),CNT(:)
+REAL(EB) :: SH(3)
 REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:),VV(:,:)
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FACE_TYPE), POINTER :: F
@@ -5165,8 +5198,8 @@ ALLOCATE(SB(NW,MAX(1,N)),DEST(MAX(1,N))); SB = 0._EB; NS = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); F => M%FV%FACE
    DO IF_=1,F%N_INT
-      IF (F%KIND(IF_)/=CC_FACE_KIND_REMOTE .OR. F%ROLE(IF_)/=CC_FACE_ROLE_EXTERNAL .OR. F%OWNER_CV_NM(IF_)/=NM) CYCLE
-      ICV = F%OWNER_CV(IF_); NOM = F%NBR_CV_NM(IF_)
+      IF (F%PARTNER_NM(IF_)==0 .OR. F%ROLE(IF_)/=CC_FACE_ROLE_EXTERNAL .OR. F%OWNER_CV_NM(IF_)/=NM) CYCLE
+      ICV = F%OWNER_CV(IF_); NOM = F%PARTNER_NM(IF_)
       DO K=M%FV%CV%FACE_PTR(ICV),M%FV%CV%FACE_PTR(ICV+1)-1
          L = M%FV%CV%FACE_LIST(K)
          IF (F%FTYPE(L)/=CC_FTYPE_CFINB .OR. F%AREA(L)<=TWO_EPSILON_EB) CYCLE
@@ -5202,6 +5235,8 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       L = CNT(NINT(RB(2,K))); CNT(NINT(RB(2,K))) = L+1
       SW%BN(:,L) = RB(3:5,K); SW%PN(:,L) = RB(6:8,K); SW%NV(L) = NINT(RB(9,K))
       SW%V(:,1:SW%NV(L),L) = RESHAPE(RB(10:9+3*SW%NV(L),K),(/3,SW%NV(L)/))
+      SH = O3E_IMAGE(SW%V(:,1,L),MESHES(NM)%FV%FACE%XYZCEN(:,NINT(RB(2,K))))
+      SW%V(:,1:SW%NV(L),L) = SW%V(:,1:SW%NV(L),L)+SPREAD(SH,2,SW%NV(L))
    ENDDO
    END ASSOCIATE
    DEALLOCATE(CNT)
@@ -5687,7 +5722,7 @@ DO IF_=1,F%N_INT
    A = F%X1AXIS(IF_); N = KEY(IF_); I = ROW(IF_,A,N); BX(I) = A; BA(I) = F%AREA(IF_); FR(I) = IF_
    DO S=1,2
       NL = N; NL(A) = N(A)+S-1; O%LH(I,S) = O3E_FLAT(M,NL,-1)
-      IF (F%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. (NL(A)<1 .OR. NL(A)>NB(A))) CYCLE
+      IF (F%PARTNER_NM(IF_)>0 .AND. (NL(A)<1 .OR. NL(A)>NB(A))) CYCLE
       IF (.NOT.NP(NL(1),NL(2),NL(3))) THEN
          IF (LCP(NL(1),NL(2),NL(3))==0) THEN
             NC = NC+1; LCP(NL(1),NL(2),NL(3)) = NC; CS(:,NC) = (/0,NL/)
@@ -5708,9 +5743,9 @@ DO IF_=1,F%N_INT
 ENDDO
 ! The faces on a mesh interface: the side whose cell is here, and that cell's index in H.
 ALLOCATE(SHK(O%NB)); SHK = 0
-O%NSH = COUNT(F%KIND(FR)==CC_FACE_KIND_REMOTE)
+O%NSH = COUNT(F%PARTNER_NM(FR)>0)
 ALLOCATE(O%SHB(O%NSH),O%SHI(4,O%NSH),O%SHT(O%NSH),O%SHRD(O%NSH),O%SHV(9,O%NSH),O%SHR(8,O%NSH))
-O%SHB = PACK((/(I,I=1,O%NB)/),F%KIND(FR)==CC_FACE_KIND_REMOTE); O%SHI = 0; O%SHV = 0._EB; O%SHR = 0._EB
+O%SHB = PACK((/(I,I=1,O%NB)/),F%PARTNER_NM(FR)>0); O%SHI = 0; O%SHV = 0._EB; O%SHR = 0._EB
 DO K=1,O%NSH
    I = O%SHB(K); SHK(I) = K; A = BX(I); N = KEY(FR(I))
    S = MERGE(1,2,N(A)>=1); NL = N; NL(A) = N(A)+S-1
@@ -6193,7 +6228,7 @@ ALLOCATE(SB(2,MAX(1,N)),DEST(MAX(1,N))); NS = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    O => MESHES(NM)%FV%O3
    DO K=1,O%NSH
-      L = O%FR(O%SHB(K)); NOM = MESHES(NM)%FV%FACE%NBR_CV_NM(L)
+      L = O%FR(O%SHB(K)); NOM = MESHES(NM)%FV%FACE%PARTNER_NM(L)
       IF (PROCESS(NOM)==MY_RANK) CYCLE
       NS = NS+1; O%SHI(3,K) = NS; DEST(NS) = PROCESS(NOM)
       SB(:,NS) = REAL((/NOM,MESHES(NM)%FV%FACE%PARTNER(L)/),EB)
@@ -6218,7 +6253,7 @@ ENDDO
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    O => MESHES(NM)%FV%O3
    DO K=1,O%NSH
-      L = O%FR(O%SHB(K)); NOM = MESHES(NM)%FV%FACE%NBR_CV_NM(L)
+      L = O%FR(O%SHB(K)); NOM = MESHES(NM)%FV%FACE%PARTNER_NM(L)
       IF (PROCESS(NOM)/=MY_RANK) CYCLE
       I = SIX(NOM)%X(MESHES(NM)%FV%FACE%PARTNER(L))
       IF (I>0) O%SHI(4,K) = -MESHES(NOM)%FV%O3%SHI(3,I)
