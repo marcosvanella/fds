@@ -18991,6 +18991,7 @@ INTEGER, POINTER, CONTIGUOUS :: WCP(:),WCJ(:),GT(:),SHB(:),SHI(:,:),XGB(:),XNH(:
 REAL(EB), POINTER, CONTIGUOUS :: WCA(:),WCN(:,:),SW(:,:),GV(:),SHV(:,:),H1(:),BW(:),GG(:,:),R0F(:)
 REAL(EB) :: DCB,DBC,MC,DC,G(3),H(3),U(3),S,OME,RS,WQ,QF,RL,RU,RF
 M => MESHES(NM)
+M%FV%O3%DT = DT                                  ! also for O3E_REDISTRIBUTE on a mesh without faces of the region
 IF (M%FV%O3%NB==0) RETURN
 CALL CC_O3E_WALL_VELOCITY(NM)
 IF (PERIODIC_TEST==37) CALL O3E_TEST_WALL_RATE(NM)
@@ -19155,7 +19156,7 @@ DO K=1,M%FV%O3%NSH
    SHV(3,K) = KIN(I); SHV(4,K) = BIN(I); SHV(7,K) = RH1(LH(I,SHI(1,K))); SHV(8,K) = H1(SHI(2,K)); SHV(9,K) = QF
 ENDDO
 ! The velocity without the pressure term; faces with a stiff wall term take the implicit step.
-UH => M%FV%O3%UH; UB => M%FV%O3%UB; STF => M%FV%O3%STF; DEN => M%FV%O3%DEN; M%FV%O3%DT = DT
+UH => M%FV%O3%UH; UB => M%FV%O3%UB; STF => M%FV%O3%STF; DEN => M%FV%O3%DEN
 IF (PREDICTOR) THEN
    DO I=1,M%FV%O3%NB
       UH(I) = UP(I)-DT*F(I)
