@@ -5584,9 +5584,9 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       NH = N; NH(A) = N(A)+1
       X(NM)%CB(1:2,I) = GAS_CELL(N); X(NM)%CB(3:4,I) = GAS_CELL(NH)
       O%BG(I) = (A-1)*(M%IBAR+1)+N(IAXIS)+1
+      IF (F%PARTNER(P)>0) NS = NS+1
    ENDDO
    X(NM)%KF = 0; X(NM)%KF(O%FR) = (/(K,K=1,O%NB)/)
-   NS = NS+COUNT(F%PARTNER(O%FR)>0)
 ENDDO
 ! A face on an interface sends its partner the cell on its side (the low one if it is in the mesh): the centroid's
 ! offset from the face, which is the same across a periodic boundary, and the background density.
@@ -7515,9 +7515,12 @@ DO R=1,NC
 ENDDO
 ! The faces on a mesh interface: the side whose cell is here, and that cell's index in H.
 ALLOCATE(SHK(O%NB)); SHK = 0
-O%NSH = COUNT(F%PARTNER_NM(FR)>0 .AND. F%ROLE(FR)==CC_FACE_ROLE_EXTERNAL)
+DO I=1,O%NB
+   IF (F%PARTNER_NM(FR(I))>0 .AND. F%ROLE(FR(I))==CC_FACE_ROLE_EXTERNAL) SHK(I) = 1
+ENDDO
+O%NSH = COUNT(SHK>0)
 ALLOCATE(O%SHB(O%NSH),O%SHI(4,O%NSH),O%SHT(O%NSH),O%SHRD(O%NSH),O%SHV(9,O%NSH),O%SHR(8,O%NSH),O%SHP(O%NSH))
-O%SHB = PACK((/(I,I=1,O%NB)/),F%PARTNER_NM(FR)>0 .AND. F%ROLE(FR)==CC_FACE_ROLE_EXTERNAL)
+O%SHB = PACK((/(I,I=1,O%NB)/),SHK>0)
 O%SHI = 0; O%SHV = 0._EB; O%SHR = 0._EB
 DO K=1,O%NSH
    I = O%SHB(K); SHK(I) = K; A = BX(I); N = KEY(FR(I))
@@ -8467,11 +8470,16 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); ED => M%FV%EDGE; O => M%FV%O3
    MU1(1:SIZE(M%MU)) => M%MU
    IF (CODE==1) THEN
-      VC => M%FV%FACE%VEL; U1(1:SIZE(M%U)) => M%U; V1(1:SIZE(M%V)) => M%V; W1(1:SIZE(M%W)) => M%W
-      DP1(1:SIZE(M%D)) => M%D
+      U1(1:SIZE(M%U)) => M%U; V1(1:SIZE(M%V)) => M%V; W1(1:SIZE(M%W)) => M%W; DP1(1:SIZE(M%D)) => M%D
    ELSE
-      VC => M%FV%FACE%VELS; U1(1:SIZE(M%US)) => M%US; V1(1:SIZE(M%VS)) => M%VS; W1(1:SIZE(M%WS)) => M%WS
-      DP1(1:SIZE(M%DS)) => M%DS
+      U1(1:SIZE(M%US)) => M%US; V1(1:SIZE(M%VS)) => M%VS; W1(1:SIZE(M%WS)) => M%WS; DP1(1:SIZE(M%DS)) => M%DS
+   ENDIF
+   IF (O%NXC>0) THEN                                ! read below only; a mesh without cut cells has no FV faces
+      IF (CODE==1) THEN
+         VC => M%FV%FACE%VEL
+      ELSE
+         VC => M%FV%FACE%VELS
+      ENDIF
    ENDIF
    DO K=1,O%NXC
       MC = 0._EB; DC = 0._EB
