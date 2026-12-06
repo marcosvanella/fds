@@ -5551,6 +5551,105 @@ DEALLOCATE(O3E_SW,O3E_XS,O3E_CW)
 END SUBROUTINE CC_O3E_SETUP
 
 
+SUBROUTINE O3E_BUILD_BODY
+! Called by INIT_CUTCELL_DATA once the background density of the cut cells is set: for the gravity term of each face of
+! the cut-cell region of each mesh, where its gravity component is in the stage's list, the weight that interpolates its
+! two cells' densities to the face (by the distances of their centroids from the face's centroid), and the background
+! density interpolated with it. A face on a mesh or periodic interface takes the cell across as the mesh across has it.
+TYPE(MESH_TYPE), POINTER :: M
+TYPE(CC_FACE_TYPE), POINTER :: F
+TYPE(CC_O3E_TYPE), POINTER :: O
+INTEGER :: NM,NOM,I,K,L,P,A,S,NS,NR,NL,N(3),NH(3)
+INTEGER, ALLOCATABLE :: DEST(:)
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
+TYPE O3E_BODY_TYPE
+   INTEGER, ALLOCATABLE :: KF(:)
+   REAL(EB), ALLOCATABLE :: CB(:,:)
+END TYPE O3E_BODY_TYPE
+TYPE(O3E_BODY_TYPE), ALLOCATABLE :: X(:)
+
+! Per face the centroid along its axis and the background density of its low and high cell, as this mesh has them.
+ALLOCATE(X(LOWER_MESH_INDEX:UPPER_MESH_INDEX)); NS = 0
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3
+   ALLOCATE(O%BG(O%NB),O%BW(O%NB),O%R0F(O%NB),O%GG(3*(M%IBAR+1)),X(NM)%CB(4,O%NB),X(NM)%KF(F%N)); O%GG = 0._EB
+   DO I=1,O%NB
+      P = O%FR(I); A = F%X1AXIS(P); N = F%IJK_FACE(:,P)
+      IF (F%FTYPE(P)==CC_FTYPE_CFGAS) N = M%CUT_FACE(F%SRC_ICF(P))%IJK(IAXIS:KAXIS)
+      NH = N; NH(A) = N(A)+1
+      X(NM)%CB(1:2,I) = GAS_CELL(N); X(NM)%CB(3:4,I) = GAS_CELL(NH)
+      O%BG(I) = (A-1)*(M%IBAR+1)+N(IAXIS)+1
+   ENDDO
+   X(NM)%KF = 0; X(NM)%KF(O%FR) = (/(K,K=1,O%NB)/)
+   NS = NS+COUNT(F%PARTNER(O%FR)>0)
+ENDDO
+! A face on an interface sends its partner the cell on its side (the low one if it is in the mesh): the centroid's
+! offset from the face, which is the same across a periodic boundary, and the background density.
+ALLOCATE(SB(4,MAX(1,NS)),DEST(MAX(1,NS))); NS = 0
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3
+   DO I=1,O%NB
+      L = O%FR(I)
+      IF (F%PARTNER(L)<1) CYCLE
+      S = 2*SIDE(M,L)-1
+      NS = NS+1; DEST(NS) = PROCESS(F%PARTNER_NM(L))
+      SB(:,NS) = (/REAL(F%PARTNER_NM(L),EB),REAL(F%PARTNER(L),EB),X(NM)%CB(S,I)-F%XYZCEN(F%X1AXIS(L),L),X(NM)%CB(S+1,I)/)
+   ENDDO
+ENDDO
+NL = COUNT(DEST(1:NS)/=MY_RANK)
+SB(:,1:NS) = SB(:,[PACK((/(K,K=1,NS)/),DEST(1:NS)/=MY_RANK),PACK((/(K,K=1,NS)/),DEST(1:NS)==MY_RANK)])
+DEST(1:NS) = [PACK(DEST(1:NS),DEST(1:NS)/=MY_RANK),PACK(DEST(1:NS),DEST(1:NS)==MY_RANK)]
+CALL CC_GRID_SEAM_EXCHANGE(4,NL,SB,DEST,NR,RB)
+RB = RESHAPE([RB,SB(:,NL+1:NS)],(/4,NR+NS-NL/)); NR = NR+NS-NL
+DO K=1,NR
+   NOM = NINT(RB(1,K)); L = NINT(RB(2,K)); I = X(NOM)%KF(L)
+   IF (I<1) CYCLE
+   S = 5-2*SIDE(MESHES(NOM),L)
+   X(NOM)%CB(S:S+1,I) = (/MESHES(NOM)%FV%FACE%XYZCEN(MESHES(NOM)%FV%FACE%X1AXIS(L),L)+RB(3,K),RB(4,K)/)
+ENDDO
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3
+   DO I=1,O%NB
+      P = O%FR(I); A = F%X1AXIS(P)
+      O%BW(I) = (X(NM)%CB(3,I)-F%XYZCEN(A,P))/(X(NM)%CB(3,I)-X(NM)%CB(1,I))
+      O%R0F(I) = X(NM)%CB(4,I)+O%BW(I)*(X(NM)%CB(2,I)-X(NM)%CB(4,I))
+   ENDDO
+ENDDO
+DEALLOCATE(X,SB,DEST)
+
+CONTAINS
+
+FUNCTION GAS_CELL(NC) RESULT(CB)
+! Of the gas cell NC, the centroid's coordinate along the face's axis and the background density. The density is that
+! of the cell's control volume where the cut-cell region gives it one, else that of its level.
+INTEGER, INTENT(IN) :: NC(3)
+REAL(EB) :: CB(2),XC3(3)
+INTEGER :: IG
+XC3 = (/M%XC(NC(IAXIS)),M%YC(NC(JAXIS)),M%ZC(NC(KAXIS))/); CB(2) = M%RHO_0(NC(KAXIS))
+IF (M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_CGSC)==CC_CUTCFE) THEN
+   ASSOCIATE (CC=>M%CUT_CELL(M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_IDCC)))
+   XC3 = CC%XYZCEN(IAXIS:KAXIS,1); IG = CC%IG(1)
+   END ASSOCIATE
+   IF (IG>=1 .AND. IG<=M%FV%GCELL%N_INT) CB(2) = M%FV%CV%RHO_0(IG)
+ELSEIF (M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_UNKZ)>0) THEN
+   CB(2) = RHO_0_CV(M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_UNKZ))
+ENDIF
+CB(1) = XC3(A)
+END FUNCTION GAS_CELL
+
+INTEGER FUNCTION SIDE(MX,LF)
+! The side of face LF of mesh MX on a mesh interface whose cell is in the mesh: 1 low, 2 high.
+TYPE(MESH_TYPE), INTENT(IN) :: MX
+INTEGER, INTENT(IN) :: LF
+INTEGER :: NC(3)
+NC = MX%FV%FACE%IJK_FACE(:,LF)
+IF (MX%FV%FACE%FTYPE(LF)==CC_FTYPE_CFGAS) NC = MX%CUT_FACE(MX%FV%FACE%SRC_ICF(LF))%IJK(IAXIS:KAXIS)
+SIDE = MERGE(2,1,NC(MX%FV%FACE%X1AXIS(LF))==0)
+END FUNCTION SIDE
+
+END SUBROUTINE O3E_BUILD_BODY
+
+
 SUBROUTINE O3E_BUILD_S(NM)
 ! Called by CC_O3E_SETUP: the lists that redistribute the explicit velocity of the faces with less mass than a whole
 ! face. Such a face has a neighbourhood: itself, the faces of its axis across its two cells and those beside it at cell
@@ -12678,6 +12777,9 @@ MESH_LOOP_1 : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
                                                     M_DOT_PPP(I,J,K,1:N_TRACKED_SPECIES)/CC%ALPHA_CC
          ENDIF
       ENDDO
+      IF (CC_O3E) THEN               ! the cut-cell momentum reads a cut cell's density from its Cartesian cell
+         RHO(I,J,K) = RHO_CC; RHOS(I,J,K) = RHO_CC
+      ENDIF
       IF (ALLOCATED(MESHES(NM)%D_SOURCE)) THEN
          D_SOURCE(I,J,K) = 0._EB
          M_DOT_PPP(I,J,K,1:N_TRACKED_SPECIES) = 0._EB
@@ -12798,6 +12900,7 @@ MESH_LOOP_1 : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ENDIF
 
 ENDDO MESH_LOOP_1
+IF (CC_O3E .AND. FIRST_CALL) CALL O3E_BUILD_BODY
 
 DEALLOCATE( ZZ_CC)
 IF(((.NOT.RESTART .AND. FIRST_CALL) .OR. (RESTART .AND. .NOT.FIRST_CALL)) .AND. N_GEOMETRY>0) DEALLOCATE(FDS_AREA_GEOM)
@@ -18137,7 +18240,7 @@ WHERE(FCVAR(0:IBAR,1:JBAR,1:KBAR,CC_FGSC,IAXIS)==CC_SOLID) FVX(0:IBAR,1:JBAR,1:K
 WHERE(FCVAR(1:IBAR,0:JBAR,1:KBAR,CC_FGSC,JAXIS)==CC_SOLID) FVY(1:IBAR,0:JBAR,1:KBAR) = 0._EB
 WHERE(FCVAR(1:IBAR,1:JBAR,0:KBAR,CC_FGSC,KAXIS)==CC_SOLID) FVZ(1:IBAR,1:JBAR,0:KBAR) = 0._EB
 IF (CC_O3E) THEN                     ! the cut-cell region's own force replaces head's corrections and copy below
-   CALL CC_O3E_FORCE_A(NM,DT)
+   CALL CC_O3E_FORCE_A(NM,DT,GX,GY,GZ)
    T_USED(14) = T_USED(14) + CURRENT_TIME() - TNOW
    RETURN
 ENDIF
@@ -18322,22 +18425,22 @@ RETURN
 END SUBROUTINE CC_VELOCITY_FLUX
 
 
-SUBROUTINE CC_O3E_FORCE_A(NM,DT)
+SUBROUTINE CC_O3E_FORCE_A(NM,DT,GX,GY,GZ)
 ! Called per stage by CC_VELOCITY_FLUX after FVX, FVY, FVZ are copied to FN: the force of the cut-cell momentum on the
-! faces of the cut-cell region of mesh NM (rotational, viscous and wall terms), and the velocity it gives without the
-! pressure term, implicit on the faces whose wall term is stiff.
+! faces of the cut-cell region of mesh NM (rotational, viscous and wall terms, and gravity with the components GX, GY, GZ
+! of the stage), and the velocity it gives without the pressure term, implicit on the faces whose wall term is stiff.
 INTEGER, INTENT(IN) :: NM
 TYPE(MESH_TYPE), POINTER :: M
-REAL(EB), INTENT(IN) :: DT
+REAL(EB), INTENT(IN) :: DT,GX(0:IBAR_MAX),GY(0:IBAR_MAX),GZ(0:IBAR_MAX)
 INTEGER :: I,J,K,L,A,NE,NG,NC
 INTEGER, POINTER, CONTIGUOUS :: IX(:),EP(:,:),ENB(:,:),PS(:),PPTR(:),ECL(:,:),MPTR(:),MIX(:),GPTR(:),GIX(:),NIX(:,:), &
                                 VPTR(:),VED(:),LH(:,:),WPB(:),WPA(:),WPTR(:),WCF(:),WS(:),STF(:),WRP(:),WRA(:),WRJ(:)
 REAL(EB), POINTER, CONTIGUOUS :: UP(:),VC(:),U1(:),V1(:),W1(:),WA(:,:),RD(:,:),RDP(:,:),OM(:),ST(:),TW(:,:),Q(:),PW(:),F(:), &
                                  EMW(:,:),MU1(:),DP1(:),RH1(:),MW(:),GW(:),TN(:),NW(:,:),VW(:),MUC(:),WK(:,:), &
                                  WKU(:,:),KIN(:),BIN(:),KW(:),WKE(:),WQE(:),UWC(:,:),NJ(:,:),UH(:),UB(:),DEN(:),WIN(:),WRW(:)
-INTEGER, POINTER, CONTIGUOUS :: WCP(:),WCJ(:),GT(:),SHB(:),SHI(:,:),XGB(:),XNH(:)
-REAL(EB), POINTER, CONTIGUOUS :: WCA(:),WCN(:,:),SW(:,:),GV(:),SHV(:,:),H1(:)
-REAL(EB) :: DCB,DBC,MC,DC,G(3),H(3),U(3),S,OME,RS,WQ,QF
+INTEGER, POINTER, CONTIGUOUS :: WCP(:),WCJ(:),GT(:),SHB(:),SHI(:,:),XGB(:),XNH(:),BG(:)
+REAL(EB), POINTER, CONTIGUOUS :: WCA(:),WCN(:,:),SW(:,:),GV(:),SHV(:,:),H1(:),BW(:),GG(:),R0F(:)
+REAL(EB) :: DCB,DBC,MC,DC,G(3),H(3),U(3),S,OME,RS,WQ,QF,RL,RU
 M => MESHES(NM)
 IF (M%FV%O3%NB==0) RETURN
 CALL CC_O3E_WALL_VELOCITY(NM)
@@ -18464,7 +18567,10 @@ DO L=1,SIZE(WPB)
       WKU(I,WS(K)) = WKU(I,WS(K))+WKE(K)*UWC(J,A); KIN(I) = KIN(I)+WQ; BIN(I) = BIN(I)+WQ*UWC(J,A)
    ENDDO
 ENDDO
-! The force on each face: rotational term, minus the viscous stresses over the density, plus the wall term.
+! The force on each face: rotational term, minus the viscous stresses over the density, plus the wall term, plus
+! gravity times the background density over the local density, both interpolated to the face, less one.
+BG => M%FV%O3%BG; BW => M%FV%O3%BW; GG => M%FV%O3%GG; R0F => M%FV%O3%R0F
+GG(1:M%IBAR+1) = GX(0:M%IBAR); GG(M%IBAR+2:2*M%IBAR+2) = GY(0:M%IBAR); GG(2*M%IBAR+3:3*M%IBAR+3) = GZ(0:M%IBAR)
 DO I=1,M%FV%O3%NB
    S = NW(I,1)*TN(NIX(I,1))+NW(I,2)*TN(NIX(I,2))
    DO K=VPTR(I),VPTR(I+1)-1
@@ -18474,9 +18580,10 @@ DO I=1,M%FV%O3%NB
    DO K=PPTR(I),PPTR(I+1)-1
       QF = QF+PW(K)*Q(PS(K))
    ENDDO
-   RS = RH1(LH(I,1))+RH1(LH(I,2))
+   RL = RH1(LH(I,1)); RU = RH1(LH(I,2)); RS = RL+RU
    KW(I) = (MUC(NIX(I,1))*WK(I,1)+MUC(NIX(I,2))*WK(I,2))/RS+KIN(I)
-   F(I) = QF-(S+MUC(NIX(I,1))*WKU(I,1)+MUC(NIX(I,2))*WKU(I,2))/RS+KW(I)*UP(I)-BIN(I)
+   F(I) = QF-(S+MUC(NIX(I,1))*WKU(I,1)+MUC(NIX(I,2))*WKU(I,2))/RS+KW(I)*UP(I)-BIN(I) &
+          +GG(BG(I))*(R0F(I)/(RU+BW(I)*(RL-RU))-1._EB)
 ENDDO
 IF (PERIODIC_TEST==37) CALL O3E_TEST_BAND_FORCE(NM)
 ! Faces on a mesh interface: the half held here (its side's terms over its side's mass), the density and pressure at
@@ -18625,17 +18732,19 @@ TYPE(MESH_TYPE), POINTER :: M
 INTEGER :: I,J,L,K,NRE,KR(0:4)
 REAL(EB) :: RDT,DT,DM,RS,DNM,HL(8),HH(8),HX,X,S,C(4)
 LOGICAL :: STIFF
-INTEGER, POINTER, CONTIGUOUS :: STF(:),SH(:,:),IXF(:),SXA(:),RIB(:),RIU(:),RIF(:),RNP(:),RNM(:),RFP(:),RFN(:)
+INTEGER, POINTER, CONTIGUOUS :: STF(:),SH(:,:),IXF(:),SXA(:),RIB(:),RIU(:),RIF(:),RNP(:),RNM(:),RFP(:),RFN(:),BG(:)
 REAL(EB), POINTER, CONTIGUOUS :: UP(:),UH(:),UB(:),FNE(:),DEN(:),RDS(:),H1(:),FN(:),FX(:),FY(:),FZ(:),F(:),KW(:),STR(:), &
-                                 U1(:),V1(:),W1(:),U2(:),V2(:),W2(:),XR(:),RNG(:,:),RFB(:,:),RC(:,:),RAL(:)
+                                 U1(:),V1(:),W1(:),U2(:),V2(:),W2(:),XR(:),RNG(:,:),RFB(:,:),RC(:,:),RAL(:),BW(:),GG(:),R0F(:)
 REAL(EB), ALLOCATABLE :: PT(:)
 M => MESHES(NM)
 IF (M%FV%O3%NB==0) RETURN
 UP => M%FV%O3%UP; UH => M%FV%O3%UH; UB => M%FV%O3%UB; FNE => M%FV%O3%FNE; F => M%FV%O3%F; KW => M%FV%O3%KW
 STF => M%FV%O3%STF; SH => M%FV%O3%SH; DEN => M%FV%O3%DEN; RDS => M%FV%O3%RDS; DT = M%FV%O3%DT; RDT = 1._EB/DT
 ! Faces on a mesh interface: the halves of both meshes (O3E_SEAM_SUMS), added low side first, give the force, wall
-! coefficient and explicit velocity alike on both; the implicit step where the summed wall coefficient is stiff.
+! coefficient and explicit velocity alike on both; the implicit step where the summed wall coefficient is stiff. Gravity
+! as in CC_O3E_FORCE_A, with the densities of both cells.
 ALLOCATE(PT(M%FV%O3%NSH))
+BG => M%FV%O3%BG; BW => M%FV%O3%BW; GG => M%FV%O3%GG; R0F => M%FV%O3%R0F
 DO K=1,M%FV%O3%NSH
    I = M%FV%O3%SHB(K)
    IF (M%FV%O3%SHI(1,K)==1) THEN
@@ -18645,7 +18754,8 @@ DO K=1,M%FV%O3%NSH
    ENDIF
    DM = HL(5)+HH(5); RS = HL(7)+HH(7)
    KW(I) = (HL(2)+HH(2))/DM/RS+(HL(3)+HH(3))/DM
-   F(I) = M%FV%O3%SHV(9,K)-(HL(1)+HH(1))/DM/RS+KW(I)*UP(I)-(HL(4)+HH(4))/DM
+   F(I) = M%FV%O3%SHV(9,K)-(HL(1)+HH(1))/DM/RS+KW(I)*UP(I)-(HL(4)+HH(4))/DM &
+          +GG(BG(I))*(R0F(I)/(HH(7)+BW(I)*(HL(7)-HH(7)))-1._EB)
    IF (PERIODIC_TEST==37) F(I) = F(I)-O3E_TEST_ACCEL(NM,I)
    STIFF = (HL(6)+HH(6))/DM>M%FV%O3%SHT(K)
    DNM = MERGE(1._EB+O3E_GR*DT*KW(I),1._EB,STIFF)
