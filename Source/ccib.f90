@@ -5664,7 +5664,8 @@ SUBROUTINE O3E_BUILD_S
 ! A face is named by its axis, its low cell on the cell lattice of the domain (periodic boundaries wrapped) and its gas
 ! part; every list is in that order, so that several meshes give the lists of one. The mesh of a face's low cell builds
 ! its ring and, for a small face, its neighbourhood, with the rings and the sums of shares that other meshes keep, across
-! mesh and periodic boundaries but not into a mesh of other cell sizes. A face is held by the meshes of its two cells; a
+! mesh and periodic boundaries but not into a mesh of other cell sizes nor out of the domain: a face on the domain boundary
+! takes no part, as a wall, an open or a mirror boundary is not a cell. A face is held by the meshes of its two cells; a
 ! neighbourhood goes to every mesh that holds one of its faces, and per stage a mesh reads the explicit velocities and
 ! cell rates it does not hold from their meshes (O3E_REDISTRIBUTE).
 TYPE O3E_SB_TYPE
@@ -5702,13 +5703,16 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ENDDO
 ENDDO
 
-! (1) The ring of every face of the cut-cell region whose low cell is in this mesh (or outside the domain), as pairs of
-! keys (the face, a member; then 1 for a ring built here). A key: axis, low cell (K,J,I) on the lattice, part.
+! (1) The ring of every face of the cut-cell region whose low cell is in this mesh (or in a mesh of other cell sizes), as
+! pairs of keys (the face, a member; then 1 for a ring built here). A key: axis, low cell (K,J,I) on the lattice, part.
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3; ZM => Z(NM)
    ALLOCATE(ZM%BP(F%N),ZM%PR(11,16*O%NB+16)); ZM%BP = 0; ZM%BP(O%FR) = (/(I,I=1,O%NB)/)
    RING_LOOP: DO I=1,O%NB
       P = O%FR(I); AX = F%X1AXIS(P); N = CART(P)
+      IF (F%IWC(P)>0) THEN                                   ! none on the domain boundary
+         IF (M%WALL(F%IWC(P))%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) CYCLE RING_LOOP
+      ENDIF
       IF (N(AX)<1 .AND. OWNER(NM,GC(NM,N))>0) CYCLE RING_LOOP    ! built by the mesh of its low cell
       SK = KEY(AX,N,PART(P))
       CALL PUT(AX,N,PART(P),.TRUE.)
@@ -5963,8 +5967,8 @@ IF (F%FTYPE(PF)==CC_FTYPE_CFGAS) PART = F%SRC_JCF(PF)
 END FUNCTION PART
 
 SUBROUTINE PUT(A,NF,JP,SELF)
-! Adds the pair of the ring's face and part JP of the Cartesian face (A, NF). A face with a cell outside the domain is
-! left out, unless it is the face whose ring this is (SELF).
+! Adds the pair of the ring's face and part JP of the Cartesian face (A, NF). A face with a cell outside the domain or in
+! a mesh of other cell sizes is left out, unless it is the face whose ring this is (SELF).
 INTEGER, INTENT(IN) :: A,NF(3),JP
 LOGICAL, INTENT(IN) :: SELF
 INTEGER :: NH(3)
@@ -6311,8 +6315,8 @@ DO JJ=1,OX%NRN
       ENDDO
    ENDDO
 ENDDO
-! The two cells of each small face: the rate of a cell of this mesh is computed here, else read from its mesh; a ghost
-! cell outside the domain is the face's mesh's.
+! The two cells of each small face: the rate of a cell of this mesh is computed here, else read from its mesh; a cell
+! in a mesh of other cell sizes is the face's mesh's ghost cell.
 ALLOCATE(ZX%LCI(0:MX%IBP1,0:MX%JBP1,0:MX%KBP1),ZX%LCC(3,2*OX%NRN+1)); ZX%LCI = 0; ZX%NLC = 0; OX%NRT = 0
 DO JJ=1,OX%NRN
    A = NINT(EE(1,OX%RNP(JJ))); GL = NINT(EE(4:2:-1,OX%RNP(JJ)))
