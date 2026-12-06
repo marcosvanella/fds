@@ -1670,7 +1670,7 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: BG      !< Place of each face's gravity component in the stage's list
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: BW      !< Weight of the low cell's density at each face; the high cell has the rest
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: R0F     !< Background density at each face, from its two cells (kg/m3)
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: GG      !< Gravity components of the stage by axis and cell index I (m/s2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: GG      !< Gravity (m/s2) and direct force (N/m3) of the stage by axis and index I
    INTEGER :: NRN=0                                 !< Number of neighbourhoods that redistribute the explicit velocity
    INTEGER :: KR(0:4)=0                             !< Last place of each kind of face in the redistributed list
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RIB     !< Faces of the cut-cell region in that list
