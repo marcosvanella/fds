@@ -5544,10 +5544,309 @@ CALL O3E_SHARED_SETUP
 CALL O3E_SEAM_WALLS
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_VISC(NM,C(NM)%NP,C(NM)%BAND)
+   IF (CC_O3E_STAB==1) CALL O3E_BUILD_S(NM)
 ENDDO
 CALL O3E_SEAM_SETUP
 DEALLOCATE(O3E_SW,O3E_XS,O3E_CW)
 END SUBROUTINE CC_O3E_SETUP
+
+
+SUBROUTINE O3E_BUILD_S(NM)
+! Called by CC_O3E_SETUP: the lists that redistribute the explicit velocity of the faces with less mass than a whole
+! face. Such a face has a neighbourhood: itself, the faces of its axis across its two cells and those beside it at cell
+! edges with gas faces all around. A neighbourhood with less mass than four whole faces (three in 2D) also takes the
+! neighbourhoods of its members, weighted by the missing fraction. Each neighbourhood fits a plane through its members'
+! velocities, and a face takes the planes of its neighbourhoods by its shares in them.
+INTEGER, INTENT(IN) :: NM
+TYPE(MESH_TYPE), POINTER :: M
+TYPE(CC_FACE_TYPE), POINTER :: F
+TYPE(CC_O3E_TYPE), POINTER :: O
+INTEGER :: I,J,K,L,P,Q,QQ,QP,R,AX,AP,NR,NID,NN,NE,NOUT,ID,N(3),NQ(3),K4(4),KS(4)
+INTEGER, ALLOCATABLE :: P4(:,:),PS(:),ORD(:),RP(:),RID(:),OWN(:),IDB(:),R1P(:),R1(:),MK(:),NP(:),NM1(:),PT(:),SMALL(:),CNT(:)
+REAL(EB), ALLOCATABLE :: W4(:,:),SS(:,:),RK(:,:),KID(:,:),XM(:,:),MS(:),MW(:),KAP(:),RR(:),FF(:),CS(:),XHN(:,:)
+REAL(EB) :: WS,GS,M1,TH,MNB,MH,XH(3),A3(3,3),PM(3,3),D(3),OMG
+
+M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3
+! The first ring of every face of the cut-cell region, as keys: axis, cell (K,J,I) and part of the Cartesian face.
+ALLOCATE(RK(5,16*O%NB+16),RP(O%NB+1)); NR = 0; NOUT = 0
+RING_LOOP: DO I=1,O%NB
+   P = O%FR(I); AX = F%X1AXIS(P); N = CART(P); RP(I) = NR+1
+   CALL PUT(AX,N,PART(P),.TRUE.)
+   CALL PUT_ALL(AX,N)                                     ! the other parts of its own Cartesian face
+   N(AX) = N(AX)-1; CALL PUT_ALL(AX,N)                    ! across its low cell
+   N(AX) = N(AX)+2; CALL PUT_ALL(AX,N)                    ! across its high cell
+   DO Q=1,4
+      CALL O3E_EDGE(M,P,Q,P4,K4,W4)
+      IF (SIZE(P4,2)==0) CYCLE
+      DO QQ=1,4
+         CALL O3E_SLOT(M,K4,QQ,PS,KS(QQ),WS,GS,SS)
+      ENDDO
+      IF (ANY(KS/=1)) CYCLE                               ! only edges whose four faces all reach the edge
+      QP = Q-1+2*MODULO(Q,2)                              ! the position beside this one
+      DO R=1,SIZE(P4,2)
+         IF (F%FTYPE(P)==CC_FTYPE_CFGAS .AND. P4(Q,R)/=P) CYCLE   ! a cut face: only the stretches it covers
+         IF (P4(QP,R)>0) THEN
+            NQ = CART(P4(QP,R)); CALL PUT(F%X1AXIS(P4(QP,R)),NQ,PART(P4(QP,R)),.FALSE.)
+         ELSE
+            CALL O3E_ARM(K4,QP,AP,NQ); CALL PUT(AP,NQ,0,.FALSE.)
+         ENDIF
+      ENDDO
+   ENDDO
+ENDDO RING_LOOP
+RP(O%NB+1) = NR+1
+IF (NOUT>0 .AND. ANY(M%WALL(1:M%N_EXTERNAL_WALL_CELLS)%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY)) THEN
+   WRITE(LU_ERR,'(A)') 'ERROR: CC_O3E: a cut face is too near a periodic or mesh boundary for the redistribution.'
+   STOP_STATUS = SETUP_STOP; RETURN
+ENDIF
+! One number per distinct face, in the order of the keys.
+CALL KEY_SORT(RK,5,NR,ORD)
+ALLOCATE(RID(NR)); NID = 0
+DO I=1,NR
+   IF (I==1) THEN
+      NID = 1
+   ELSEIF (ANY(RK(:,ORD(I))/=RK(:,ORD(I-1)))) THEN
+      NID = NID+1
+   ENDIF
+   RID(ORD(I)) = NID
+ENDDO
+ALLOCATE(KID(5,NID),IDB(NID),OWN(O%NB),XM(3,NID),MS(NID),MW(NID),KAP(NID),MK(NID),R1P(NID+1),R1(NR),CNT(NID))
+IDB = 0; MK = 0; CNT = 0
+DO I=1,NR
+   KID(:,RID(I)) = RK(:,I)
+ENDDO
+DO I=1,O%NB
+   OWN(I) = RID(RP(I)); IDB(OWN(I)) = I
+ENDDO
+! Each face's centroid, its mass (area times the distance between its two cells' centroids) and a whole face's mass.
+DO ID=1,NID
+   N = NINT(KID(4:2:-1,ID)); CALL MASS(NINT(KID(1,ID)),N,NINT(KID(5,ID)),XM(:,ID),MS(ID),MW(ID))
+   KAP(ID) = MIN(1._EB,MS(ID)/MW(ID))
+ENDDO
+! The first rings by number, each member once, in order.
+DO I=1,O%NB
+   DO K=RP(I),RP(I+1)-1
+      IF (MK(RID(K))==I) CYCLE
+      MK(RID(K)) = I; CNT(OWN(I)) = CNT(OWN(I))+1
+   ENDDO
+ENDDO
+R1P(1) = 1
+DO ID=1,NID
+   R1P(ID+1) = R1P(ID)+CNT(ID)
+ENDDO
+MK = 0
+DO I=1,O%NB
+   L = R1P(OWN(I))
+   DO K=RP(I),RP(I+1)-1
+      IF (MK(RID(K))==I) CYCLE
+      MK(RID(K)) = I; R1(L) = RID(K); L = L+1
+   ENDDO
+   CALL SORT_INT(R1(R1P(OWN(I)):L-1))
+ENDDO
+! The neighbourhoods of the faces with less than a whole face's mass: members, and the shares they take from each.
+SMALL = PACK((/(ID,ID=1,NID)/),IDB>0 .AND. KAP<1._EB-TWENTY_EPSILON_EB)
+NN = SIZE(SMALL)
+ALLOCATE(NP(NN+1)); NP(1) = 1; MK = 0
+NE = 0
+DO J=1,NN
+   ID = SMALL(J); NE = NE+R1P(ID+1)-R1P(ID)
+   DO K=R1P(ID),R1P(ID+1)-1
+      NE = NE+R1P(R1(K)+1)-R1P(R1(K))
+   ENDDO
+ENDDO
+ALLOCATE(NM1(NE),RR(NE),FF(NE),CS(NID)); CS = 1._EB
+NBR_LOOP: DO J=1,NN
+   ID = SMALL(J); L = NP(J)
+   M1 = SUM(MS(R1(R1P(ID):R1P(ID+1)-1)))
+   TH = MAX(0._EB,1._EB-M1/(REAL(MERGE(3,4,TWO_D),EB)*MW(ID)))
+   DO K=R1P(ID),R1P(ID+1)-1
+      MK(R1(K)) = J; NM1(L) = R1(K); FF(L) = 1._EB; L = L+1
+   ENDDO
+   IF (TH>0._EB) THEN
+      DO K=R1P(ID),R1P(ID+1)-1
+         DO Q=R1P(R1(K)),R1P(R1(K)+1)-1
+            IF (MK(R1(Q))==J) CYCLE
+            MK(R1(Q)) = J; NM1(L) = R1(Q); FF(L) = TH; L = L+1
+         ENDDO
+      ENDDO
+   ENDIF
+   NP(J+1) = L
+   CALL SORT_PAIR(NM1(NP(J):L-1),FF(NP(J):L-1))
+   MNB = SUM(FF(NP(J):L-1)*MS(NM1(NP(J):L-1)),MASK=NM1(NP(J):L-1)/=ID)
+   DO K=NP(J),L-1
+      IF (NM1(K)==ID) THEN
+         RR(K) = 1._EB
+      ELSE
+         RR(K) = (1._EB-KAP(ID))*MW(ID)*FF(K)/MNB
+         CS(NM1(K)) = CS(NM1(K))+RR(K)
+      ENDIF
+   ENDDO
+ENDDO NBR_LOOP
+NE = NP(NN+1)-1
+! Places in the redistributed list: faces of the cut-cell region first, then the others by axis.
+ALLOCATE(PT(NID)); PT = 0; MK = 0
+MK(NM1(1:NE)) = 1
+O%KR = 0
+DO I=1,O%NB
+   IF (MK(OWN(I))==0) CYCLE
+   O%KR(1) = O%KR(1)+1; PT(OWN(I)) = O%KR(1)
+ENDDO
+O%KR(2:4) = O%KR(1)
+DO ID=1,NID
+   IF (MK(ID)==0 .OR. IDB(ID)>0) CYCLE
+   AX = NINT(KID(1,ID)); O%KR(AX+1:4) = O%KR(AX+1:4)+1; PT(ID) = O%KR(AX+1)
+ENDDO
+O%NRN = NN
+ALLOCATE(O%RIB(O%KR(1)),O%RIU(O%KR(1)+1:O%KR(4)),O%RIF(O%KR(1)+1:O%KR(4)),O%RNP(NN+1),O%RNM(NE),O%RNG(4,NE), &
+         O%RFP(O%KR(4)+1),O%RFN(NE),O%RFB(4,NE),O%XR(O%KR(4)),O%RC(5,NN),O%RAL(NN))
+O%XR = 0._EB; O%RC = 0._EB; O%RAL = 1._EB
+DO ID=1,NID
+   IF (PT(ID)==0) CYCLE
+   IF (IDB(ID)>0) THEN
+      O%RIB(PT(ID)) = IDB(ID)
+   ELSE
+      O%RIU(PT(ID)) = O3E_FLAT(M,NINT(KID(4:2:-1,ID)),NINT(KID(1,ID)))
+      O%RIF(PT(ID)) = O3E_FLAT(M,NINT(KID(4:2:-1,ID)),0)
+   ENDIF
+ENDDO
+! Per neighbourhood the plane: the weighted mean, and slopes about the members' weighted centroid.
+O%RNP = NP; CNT = 0
+ALLOCATE(XHN(3,NN))
+FIT_LOOP: DO J=1,NN
+   MH = 0._EB; XH = 0._EB
+   DO K=NP(J),NP(J+1)-1
+      OMG = RR(K)/CS(NM1(K))*MS(NM1(K)); MH = MH+OMG; XH = XH+OMG*XM(:,NM1(K))
+   ENDDO
+   XH = XH/MH; XHN(:,J) = XH; A3 = 0._EB
+   DO K=NP(J),NP(J+1)-1
+      D = XM(:,NM1(K))-XH; A3 = A3+RR(K)/CS(NM1(K))*MS(NM1(K))*SPREAD(D,2,3)*SPREAD(D,1,3)
+   ENDDO
+   CALL PINV3(A3,PM)
+   DO K=NP(J),NP(J+1)-1
+      D = XM(:,NM1(K))-XH; OMG = RR(K)/CS(NM1(K))*MS(NM1(K))
+      O%RNM(K) = PT(NM1(K)); O%RNG(:,K) = (/OMG/MH,OMG*MATMUL(PM,D)/)
+      CNT(NM1(K)) = CNT(NM1(K))+1
+   ENDDO
+ENDDO FIT_LOOP
+! Per face its neighbourhoods, with its share in each and the share times its offset from the plane's centre.
+O%RFP(1) = 1
+DO ID=1,NID
+   IF (PT(ID)>0) O%RFP(PT(ID)+1) = CNT(ID)
+ENDDO
+DO I=1,O%KR(4)
+   O%RFP(I+1) = O%RFP(I)+O%RFP(I+1)
+ENDDO
+CNT = 0
+DO J=1,NN
+   DO K=NP(J),NP(J+1)-1
+      ID = NM1(K); L = O%RFP(PT(ID))+CNT(ID); CNT(ID) = CNT(ID)+1
+      O%RFN(L) = J; O%RFB(:,L) = RR(K)/CS(ID)*(/1._EB,XM(:,ID)-XHN(:,J)/)
+   ENDDO
+ENDDO
+
+CONTAINS
+
+FUNCTION CART(PF) RESULT(NK)
+! Cell (low side) of the Cartesian face of face PF.
+INTEGER, INTENT(IN) :: PF
+INTEGER :: NK(3)
+NK = F%IJK_FACE(:,PF)
+IF (F%FTYPE(PF)==CC_FTYPE_CFGAS) NK = M%CUT_FACE(F%SRC_ICF(PF))%IJK(IAXIS:KAXIS)
+END FUNCTION CART
+
+INTEGER FUNCTION PART(PF)
+! Which gas part of its Cartesian face the face PF is; 0 for a face that is not cut.
+INTEGER, INTENT(IN) :: PF
+PART = 0
+IF (F%FTYPE(PF)==CC_FTYPE_CFGAS) PART = F%SRC_JCF(PF)
+END FUNCTION PART
+
+SUBROUTINE PUT(A,NF,JP,SELF)
+! Adds the key of part JP of the Cartesian face (A, NF). A face with a cell outside the mesh is counted and left out,
+! unless it is the face whose ring this is (SELF).
+INTEGER, INTENT(IN) :: A,NF(3),JP
+LOGICAL, INTENT(IN) :: SELF
+INTEGER :: NH(3)
+REAL(EB), ALLOCATABLE :: RK2(:,:)
+NH = NF; NH(A) = NF(A)+1
+IF (.NOT.SELF .AND. (ANY(NF<1) .OR. ANY(NH>(/M%IBAR,M%JBAR,M%KBAR/)))) THEN
+   NOUT = NOUT+1; RETURN
+ENDIF
+IF (NR==SIZE(RK,2)) THEN
+   ALLOCATE(RK2(5,2*NR)); RK2(:,1:NR) = RK; CALL MOVE_ALLOC(RK2,RK)
+ENDIF
+NR = NR+1; RK(:,NR) = REAL((/A,NF(3),NF(2),NF(1),JP/),EB)
+END SUBROUTINE PUT
+
+SUBROUTINE PUT_ALL(A,NF)
+! Adds the keys of all gas parts of the Cartesian face (A, NF).
+INTEGER, INTENT(IN) :: A,NF(3)
+INTEGER :: JP
+IF (ANY(NF<0) .OR. ANY(NF>(/M%IBAR,M%JBAR,M%KBAR/))) RETURN
+SELECT CASE(M%FCVAR(NF(IAXIS),NF(JAXIS),NF(KAXIS),CC_FGSC,A))
+CASE(CC_GASPHASE)
+   CALL PUT(A,NF,0,.FALSE.)
+CASE(CC_CUTCFE)
+   DO JP=1,M%CUT_FACE(M%FCVAR(NF(IAXIS),NF(JAXIS),NF(KAXIS),CC_IDCF,A))%NFACE
+      CALL PUT(A,NF,JP,.FALSE.)
+   ENDDO
+END SELECT
+END SUBROUTINE PUT_ALL
+
+SUBROUTINE MASS(A,NF,JP,XF,MF,MWF)
+! Centroid XF and mass MF of part JP of the Cartesian face (A, NF), and the mass MWF of the whole face between whole cells.
+INTEGER, INTENT(IN) :: A,NF(3),JP
+REAL(EB), INTENT(OUT) :: XF(3),MF,MWF
+INTEGER :: NH(3)
+REAL(EB) :: AF,XL(3),XU(3),DC(3),DN(3)
+NH = NF; NH(A) = NF(A)+1
+DC = (/M%DX(NF(IAXIS)),M%DY(NF(JAXIS)),M%DZ(NF(KAXIS))/)
+XL = (/M%XC(NF(IAXIS)),M%YC(NF(JAXIS)),M%ZC(NF(KAXIS))/); XU = (/M%XC(NH(IAXIS)),M%YC(NH(JAXIS)),M%ZC(NH(KAXIS))/)
+DN = XU-XL
+MWF = PRODUCT(DC)/DC(A)*DN(A)
+XF = XL; XF(A) = XL(A)+0.5_EB*DC(A); AF = PRODUCT(DC)/DC(A)
+IF (JP>0) THEN
+   ASSOCIATE (CF=>M%CUT_FACE(M%FCVAR(NF(IAXIS),NF(JAXIS),NF(KAXIS),CC_IDCF,A)))
+   XF = CF%XYZCEN(IAXIS:KAXIS,JP); AF = CF%AREA(JP)
+   END ASSOCIATE
+ENDIF
+IF (M%CCVAR(NF(IAXIS),NF(JAXIS),NF(KAXIS),CC_CGSC)==CC_CUTCFE) &
+   XL = M%CUT_CELL(M%CCVAR(NF(IAXIS),NF(JAXIS),NF(KAXIS),CC_IDCC))%XYZCEN(IAXIS:KAXIS,1)
+IF (M%CCVAR(NH(IAXIS),NH(JAXIS),NH(KAXIS),CC_CGSC)==CC_CUTCFE) &
+   XU = M%CUT_CELL(M%CCVAR(NH(IAXIS),NH(JAXIS),NH(KAXIS),CC_IDCC))%XYZCEN(IAXIS:KAXIS,1)
+MF = AF*(XU(A)-XL(A))
+END SUBROUTINE MASS
+
+SUBROUTINE SORT_INT(V)
+! Sorts a short list of numbers (insertion).
+INTEGER, INTENT(INOUT) :: V(:)
+INTEGER :: I1,J1,T1
+DO I1=2,SIZE(V)
+   T1 = V(I1); J1 = I1-1
+   DO WHILE (J1>=1)
+      IF (V(J1)<=T1) EXIT
+      V(J1+1) = V(J1); J1 = J1-1
+   ENDDO
+   V(J1+1) = T1
+ENDDO
+END SUBROUTINE SORT_INT
+
+SUBROUTINE SORT_PAIR(V,W)
+! Sorts a short list of numbers V, and W with it (insertion).
+INTEGER, INTENT(INOUT) :: V(:)
+REAL(EB), INTENT(INOUT) :: W(:)
+INTEGER :: I1,J1,T1
+REAL(EB) :: U1
+DO I1=2,SIZE(V)
+   T1 = V(I1); U1 = W(I1); J1 = I1-1
+   DO WHILE (J1>=1)
+      IF (V(J1)<=T1) EXIT
+      V(J1+1) = V(J1); W(J1+1) = W(J1); J1 = J1-1
+   ENDDO
+   V(J1+1) = T1; W(J1+1) = U1
+ENDDO
+END SUBROUTINE SORT_PAIR
+
+END SUBROUTINE O3E_BUILD_S
 
 
 SUBROUTINE O3E_SHARED_SETUP
@@ -18317,16 +18616,18 @@ END SUBROUTINE GET_LINKED_FV
 
 SUBROUTINE CC_O3E_FORCE_B(NM)
 ! Called per stage by GET_LINKED_FV in place of the link means of FN: the force on the faces of the cut-cell region of
-! mesh NM that makes FDS's velocity update give the velocity of CC_O3E_FORCE_A. On a face that takes the implicit step
-! it also scales the pressure gradient, taken from the same stage of the previous step. The force goes into FN of the
-! cut faces and into FVX, FVY, FVZ of the regular faces.
+! mesh NM that makes FDS's velocity update give the velocity of CC_O3E_FORCE_A, after the faces with little mass have
+! shared that velocity with their neighbourhoods. On a face that takes the implicit step it also scales the pressure
+! gradient, taken from the same stage of the previous step. The force goes into FN of the cut faces and into FVX, FVY,
+! FVZ of the regular faces.
 INTEGER, INTENT(IN) :: NM
 TYPE(MESH_TYPE), POINTER :: M
-INTEGER :: I,L,K,NRE
-REAL(EB) :: RDT,DT,DM,RS,DNM,HL(8),HH(8),HX
+INTEGER :: I,J,L,K,NRE,KR(0:4)
+REAL(EB) :: RDT,DT,DM,RS,DNM,HL(8),HH(8),HX,X,S,C(4)
 LOGICAL :: STIFF
-INTEGER, POINTER, CONTIGUOUS :: STF(:),SH(:,:),IXF(:),SXA(:)
-REAL(EB), POINTER, CONTIGUOUS :: UP(:),UH(:),UB(:),FNE(:),DEN(:),RDS(:),H1(:),FN(:),FX(:),FY(:),FZ(:),F(:),KW(:),STR(:)
+INTEGER, POINTER, CONTIGUOUS :: STF(:),SH(:,:),IXF(:),SXA(:),RIB(:),RIU(:),RIF(:),RNP(:),RNM(:),RFP(:),RFN(:)
+REAL(EB), POINTER, CONTIGUOUS :: UP(:),UH(:),UB(:),FNE(:),DEN(:),RDS(:),H1(:),FN(:),FX(:),FY(:),FZ(:),F(:),KW(:),STR(:), &
+                                 U1(:),V1(:),W1(:),U2(:),V2(:),W2(:),XR(:),RNG(:,:),RFB(:,:),RC(:,:),RAL(:)
 REAL(EB), ALLOCATABLE :: PT(:)
 M => MESHES(NM)
 IF (M%FV%O3%NB==0) RETURN
@@ -18355,6 +18656,81 @@ DO K=1,M%FV%O3%NSH
    ENDIF
    PT(K) = (1._EB/DNM-1._EB)*M%FV%O3%SHRD(K)*(HH(8)-HL(8))
 ENDDO
+FX(1:SIZE(M%FVX)) => M%FVX; FY(1:SIZE(M%FVY)) => M%FVY; FZ(1:SIZE(M%FVZ)) => M%FVZ
+REDISTRIBUTE: IF (CC_O3E_STAB==1) THEN
+! The explicit velocity of the faces that share it: from the cut-cell region, and from FDS's force on the other faces.
+KR = M%FV%O3%KR; RIB => M%FV%O3%RIB; RIU => M%FV%O3%RIU; RIF => M%FV%O3%RIF; XR => M%FV%O3%XR
+U1(1:SIZE(M%U)) => M%U; V1(1:SIZE(M%V)) => M%V; W1(1:SIZE(M%W)) => M%W
+U2(1:SIZE(M%US)) => M%US; V2(1:SIZE(M%VS)) => M%VS; W2(1:SIZE(M%WS)) => M%WS
+DO I=1,KR(1)
+   XR(I) = UH(RIB(I))
+ENDDO
+IF (PREDICTOR) THEN
+   DO I=KR(1)+1,KR(2)
+      XR(I) = U1(RIU(I))-DT*FX(RIF(I))
+   ENDDO
+   DO I=KR(2)+1,KR(3)
+      XR(I) = V1(RIU(I))-DT*FY(RIF(I))
+   ENDDO
+   DO I=KR(3)+1,KR(4)
+      XR(I) = W1(RIU(I))-DT*FZ(RIF(I))
+   ENDDO
+ELSE
+   DO I=KR(1)+1,KR(2)
+      XR(I) = 0.5_EB*(U1(RIU(I))+U2(RIU(I))-DT*FX(RIF(I)))
+   ENDDO
+   DO I=KR(2)+1,KR(3)
+      XR(I) = 0.5_EB*(V1(RIU(I))+V2(RIU(I))-DT*FY(RIF(I)))
+   ENDDO
+   DO I=KR(3)+1,KR(4)
+      XR(I) = 0.5_EB*(W1(RIU(I))+W2(RIU(I))-DT*FZ(RIF(I)))
+   ENDDO
+ENDIF
+! Each neighbourhood's plane through its members' explicit velocities, times the neighbourhood's weight.
+RNP => M%FV%O3%RNP; RNM => M%FV%O3%RNM; RNG => M%FV%O3%RNG; RC => M%FV%O3%RC; RAL => M%FV%O3%RAL
+DO J=1,M%FV%O3%NRN
+   C = 0._EB
+   DO K=RNP(J),RNP(J+1)-1
+      C = C+RNG(:,K)*XR(RNM(K))
+   ENDDO
+   RC(1:4,J) = RAL(J)*C; RC(5,J) = RAL(J)
+ENDDO
+! Each face moves towards the planes of its neighbourhoods by its shares in them.
+RFP => M%FV%O3%RFP; RFN => M%FV%O3%RFN; RFB => M%FV%O3%RFB
+DO I=1,KR(4)
+   X = XR(I); S = 0._EB
+   DO K=RFP(I),RFP(I+1)-1
+      J = RFN(K)
+      S = S+RFB(1,K)*(RC(1,J)-RC(5,J)*X)+RFB(2,K)*RC(2,J)+RFB(3,K)*RC(3,J)+RFB(4,K)*RC(4,J)
+   ENDDO
+   XR(I) = X+S
+ENDDO
+DO I=1,KR(1)
+   UH(RIB(I)) = XR(I)
+ENDDO
+! The force that gives the redistributed velocity on the faces outside the cut-cell region.
+IF (PREDICTOR) THEN
+   DO I=KR(1)+1,KR(2)
+      FX(RIF(I)) = (U1(RIU(I))-XR(I))*RDT
+   ENDDO
+   DO I=KR(2)+1,KR(3)
+      FY(RIF(I)) = (V1(RIU(I))-XR(I))*RDT
+   ENDDO
+   DO I=KR(3)+1,KR(4)
+      FZ(RIF(I)) = (W1(RIU(I))-XR(I))*RDT
+   ENDDO
+ELSE
+   DO I=KR(1)+1,KR(2)
+      FX(RIF(I)) = (U1(RIU(I))+U2(RIU(I))-2._EB*XR(I))*RDT
+   ENDDO
+   DO I=KR(2)+1,KR(3)
+      FY(RIF(I)) = (V1(RIU(I))+V2(RIU(I))-2._EB*XR(I))*RDT
+   ENDDO
+   DO I=KR(3)+1,KR(4)
+      FZ(RIF(I)) = (W1(RIU(I))+W2(RIU(I))-2._EB*XR(I))*RDT
+   ENDDO
+ENDIF
+ENDIF REDISTRIBUTE
 IF (PREDICTOR) THEN
    H1(1:SIZE(M%H)) => M%H
    DO I=1,M%FV%O3%NB
@@ -18381,7 +18757,6 @@ DO K=1,M%FV%O3%NSH
    FNE(I) = FNE(I)+PT(K)
 ENDDO
 IXF => M%FV%O3%IXF; FN => M%FV%FACE%FN
-FX(1:SIZE(M%FVX)) => M%FVX; FY(1:SIZE(M%FVY)) => M%FVY; FZ(1:SIZE(M%FVZ)) => M%FVZ
 DO I=M%FV%O3%KP(0)+1,M%FV%O3%KP(1)
    FN(IXF(I)) = FNE(I)
 ENDDO

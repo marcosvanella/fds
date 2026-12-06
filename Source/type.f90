@@ -1667,6 +1667,20 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PPTR    !< Start of each face's list of edge rotational terms
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: IXF     !< Where each face's force is written: cut-face row, or index in FVX, FVY, FVZ
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: FR      !< Row in FV%FACE of each face of the cut-cell region
+   INTEGER :: NRN=0                                 !< Number of neighbourhoods that redistribute the explicit velocity
+   INTEGER :: KR(0:4)=0                             !< Last place of each kind of face in the redistributed list
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RIB     !< Faces of the cut-cell region in that list
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RIU     !< Index in U, V, W of the other faces in that list
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RIF     !< Their index in FVX, FVY, FVZ
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RNP     !< Start of each neighbourhood's list of members
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RNM     !< The members, as places in the redistributed list
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RNG     !< Weights of the members' velocities in the neighbourhood's plane
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RFP     !< Start of each face's list of neighbourhoods
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RFN     !< The neighbourhoods in those lists
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RFB     !< The face's share in each one, and the share times its offset (m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: XR      !< Explicit velocity of the faces in the redistributed list (m/s)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RC      !< Plane of each neighbourhood times its weight, and the weight, per stage
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RAL     !< Weight of each neighbourhood's redistribution, 0 to 1
    INTEGER :: NSH=0                                 !< Number of faces on a mesh interface, from the halves of both meshes
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SHB     !< Their places in the face list
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: SHI     !< Side held here (1 low, 2 high), its cell in H, send and receive slot
