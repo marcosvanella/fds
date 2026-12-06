@@ -8143,6 +8143,11 @@ over all faces and pieces, $A_f$ being the area.
 It plots $\epsilon_1$ against the grid spacing $\Delta x$ for the two schemes with the lines $O(\Delta x)$ and $O(\Delta x^2)$ for reference.
 The spherical Couette flow with $N=42$ is run on $2\times2\times2$ meshes and 8 processes, all other decks on one mesh and one
 process.
+The rigid rotation with $N=21$ is also run on three meshes, cut at $x=-0.45$~m and $x=0.35$~m (\ct{geom_rigid_rotation_3d_N21_3mesh}, three processes).
+At both cuts the inner sphere passes through the cells next to the mesh interface, and linked cut cells form control volumes with cells on both meshes.
+The divergence of such a control volume, the gradient that corrects the heat flux across its skewed faces, and its momentum terms are each assembled from the parts that the two meshes hold.
+The case must reproduce the one-mesh case: two velocity components in a cell of such a control volume at the first cut and three at the second are compared with those of \ct{geom_rigid_rotation_3d_N21} every 0.5~s, with a relative tolerance of $10^{-10}$.
+The observed differences are about $10^{-14}$.
 The sphere walls of the cases 31 and 32 are read from the file \ct{Complex_Geometry/geom_sphere_cavity.bin} (\ct{BINARY_FILE}), a binary \ct{GEOM} file written by FDS from the inverted icosphere.
 
 \begin{figure}[ht]
