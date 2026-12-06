@@ -1685,9 +1685,18 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: XR      !< Explicit velocity of the faces in the redistributed list (m/s)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RC      !< Plane of each neighbourhood times its weight, and the weight, per stage
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RAL     !< Weight of each neighbourhood's redistribution, 0 to 1
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:,:) :: RLF   !< Index in U, V, W of the six faces of the two cells of its small face
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:,:) :: RLC   !< Index of those two cells in arrays shaped like MU and like RHO
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: RLD   !< Their inverse sizes (1/m) and twice the sum of the inverse squares (1/m2)
+   INTEGER :: NXR=0                                 !< Explicit velocities read from other meshes, after KR(4) in XR
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RXL     !< Their slots in the stage exchange, or local (<0)
+   INTEGER :: NCR=0                                 !< Cells whose rate this mesh computes
+   INTEGER :: NRT=0                                 !< Cell rates read from other meshes, after NCR in RT
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RTL     !< Their slots in the stage exchange, or local (<0)
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RLS     !< Places in RT of the two cells of each neighbourhood's small face
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RLF     !< Index in U, V, W of the six faces of each cell whose rate is computed
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RLC     !< Index of that cell in arrays shaped like MU and like RHO
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RLD     !< Its inverse sizes (1/m) and twice the sum of the inverse squares (1/m2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RT      !< Rate of each of those cells, then of those read, per stage (1/s)
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RXS     !< Explicit velocities sent to other meshes: place in XR, slot
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RTS     !< Cell rates sent to other meshes: place in RT, slot
    INTEGER :: NSH=0                                 !< Number of faces on a mesh interface, from the halves of both meshes
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SHB     !< Their places in the face list
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: SHI     !< Side held here (1 low, 2 high), its cell in H, send and receive slot
@@ -1695,11 +1704,7 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: SHRD    !< Inverse distance between their two cells' centroids (1/m)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SHV     !< The half held here, per stage, then the rotational term
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SHR     !< The half of the mesh across, per stage
-   INTEGER :: NUS=0                                 !< Number of explicit velocities sent to other meshes per stage
-   INTEGER :: NUR=0                                 !< Number of explicit velocities read from other meshes per stage
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: UHS     !< Those sent: place in the face list, slot
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: UHRL    !< Those read: slot of the stage exchange, or local (<0)
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: UHR     !< Their values, per stage (m/s)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: SHP     !< Their pressure term of the implicit step, per stage (m/s2)
    REAL(EB) :: FT=1._EB                             !< Wall speed factor of PERIODIC_TEST=37 at the last stage
    INTEGER :: NXC=0                                 !< Control volumes with cells here and on other meshes: the last of 1:NC
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XMP     !< Start of each one's list of its cells on this mesh
