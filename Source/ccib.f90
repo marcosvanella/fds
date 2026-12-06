@@ -290,6 +290,15 @@ TYPE O3E_SHARED_TYPE
    INTEGER, ALLOCATABLE, DIMENSION(:) :: RW           !< Row of each moving wall face of R in the wall velocity lists
 END TYPE O3E_SHARED_TYPE
 TYPE(O3E_SHARED_TYPE), SAVE, ALLOCATABLE, DIMENSION(:), TARGET :: O3E_XS
+!< CC_O3E setup only (O3E_CELL_WALLS): per mesh, the CFACEs of each cut cell of the mesh and of its first guard layer.
+TYPE O3E_CELL_WALL_TYPE
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CA      !< (2,cut cell) area of its CFACEs and their free-slip part (m2)
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MP      !< Start of each cut cell's list of moving CFACEs
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MJ      !< Those CFACEs, as rows of the wall velocity lists
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MA      !< Their areas (m2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MN      !< (:,3) their area vectors (m2)
+END TYPE O3E_CELL_WALL_TYPE
+TYPE(O3E_CELL_WALL_TYPE), SAVE, ALLOCATABLE, DIMENSION(:), TARGET :: O3E_CW
 !< Per mesh, the members of its link groups that it holds, in one global order (axis, x, y, z): M(1)=1-3 (Cartesian
 !< face, axis) or 4 (own cut piece), M(2)=link number, M(3:5)=I,J,K or ICF,JCF, M(6)=1 when this mesh counts the
 !< member in the cross-mesh sum; A=area. XG(IL)=this rank's slot for link IL, 0 when one mesh holds it all.
@@ -5326,6 +5335,153 @@ ENDDO
 END SUBROUTINE O3E_BUILD_CFV
 
 
+SUBROUTINE O3E_CELL_WALLS
+! Called by CC_O3E_SETUP after O3E_BUILD_CFV, for O3E_BUILD_ARMS: the CFACEs of each cut cell of each mesh and of its
+! first guard layer, in the order of the cell's faces: their area and its free-slip part, and the moving ones with area
+! and area vector. A guard cell's come from the mesh that holds the cell (its image across a periodic boundary). Its
+! moving CFACEs take rows after CFV's in the wall velocity lists, whose normal velocity that mesh sends per stage.
+INTEGER, PARAMETER :: NWR=14
+INTEGER :: NM,NO,ICC,I,J,K,L,N,NS,NR,P,NG,NC(3)
+INTEGER, ALLOCATABLE :: DEST(:),SL(:),MJ(:),XWS(:,:)
+REAL(EB) :: X(3),SH(3),LO(3),HI(3)
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:),MA(:),MN(:,:),NJX(:,:),TJX(:,:)
+LOGICAL :: PER(3)
+TYPE(MESH_TYPE), POINTER :: M
+TYPE(CC_O3E_TYPE), POINTER :: O
+TYPE(O3E_CELL_WALL_TYPE), POINTER :: CW
+
+ALLOCATE(O3E_CW(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
+LO = (/XS_MIN,YS_MIN,ZS_MIN/); HI = (/XF_MAX,YF_MAX,ZF_MAX/)
+PER = (/PERIODIC_DOMAIN_X,PERIODIC_DOMAIN_Y,PERIODIC_DOMAIN_Z/)
+N = 0
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   N = N+MESHES(NM)%N_GCCUTCELL_MESH
+ENDDO
+ALLOCATE(SB(6,MAX(1,N)),DEST(MAX(1,N))); NS = 0
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM); O => M%FV%O3; CW => O3E_CW(NM); NG = M%N_CUTCELL_MESH+M%N_GCCUTCELL_MESH
+   ! The mesh's own cut cells.
+   ALLOCATE(SL(SIZE(M%BOUNDARY_PROP1)),CW%CA(2,NG),CW%MP(NG+1),CW%MJ(SIZE(O%CFV)),CW%MA(SIZE(O%CFV)),CW%MN(SIZE(O%CFV),3))
+   SL = 0; SL(O%CFV) = (/(J,J=1,SIZE(O%CFV))/); CW%CA = 0._EB; CW%MP = 0; P = 1
+   DO ICC=1,M%N_CUTCELL_MESH
+      CW%MP(ICC) = P
+      ASSOCIATE (CC=>M%CUT_CELL(ICC))
+      DO J=1,CC%NCELL
+         DO K=2,CC%CCELEM(1,J)+1
+            L = CC%CCELEM(K,J)
+            IF (CC%FACE_LIST(1,L)/=CC_FTYPE_CFINB) CYCLE
+            I = M%CUT_FACE(CC%FACE_LIST(4,L))%CFACE_INDEX(CC%FACE_LIST(5,L))
+            IF (I<1) CYCLE                                   ! a cut face in an OBST has no CFACE
+            CW%CA(1,ICC) = CW%CA(1,ICC)+M%CFACE(I)%AREA
+            IF (O3E_SLIP(M,I)) CW%CA(2,ICC) = CW%CA(2,ICC)+M%CFACE(I)%AREA
+            IF (SL(M%CFACE(I)%B1_INDEX)==0 .OR. M%CFACE(I)%AREA<=0._EB) CYCLE   ! at rest or no area
+            N = M%CUT_FACE(CC%FACE_LIST(4,L))%FC(CC%FACE_LIST(5,L))
+            CW%MJ(P) = SL(M%CFACE(I)%B1_INDEX); CW%MA(P) = M%CFACE(I)%AREA
+            CW%MN(P,:) = M%FV%FACE%AREA(N)*M%FV%FACE%NVEC(:,N); P = P+1
+         ENDDO
+      ENDDO
+      END ASSOCIATE
+   ENDDO
+   CW%MP(M%N_CUTCELL_MESH+1) = P
+   DEALLOCATE(SL)
+   ! A request for the CFACEs of each cut cell of the first guard layer to the mesh that holds the cell.
+   DO ICC=M%N_CUTCELL_MESH+1,NG
+      NC = M%CUT_CELL(ICC)%IJK
+      IF (ANY(NC<0 .OR. NC>(/M%IBP1,M%JBP1,M%KBP1/))) CYCLE
+      X = (/M%XC(NC(IAXIS)),M%YC(NC(JAXIS)),M%ZC(NC(KAXIS))/)
+      SH = MERGE(HI-LO,0._EB,PER .AND. X<LO)-MERGE(HI-LO,0._EB,PER .AND. X>HI); X = X+SH; NO = 0
+      DO J=1,M%N_NEIGHBORING_MESHES
+         ASSOCIATE (MO=>MESHES(M%NEIGHBORING_MESH(J)))
+         IF (ALL(X>=(/MO%XS,MO%YS,MO%ZS/) .AND. X<(/MO%XF,MO%YF,MO%ZF/))) NO = M%NEIGHBORING_MESH(J)
+         END ASSOCIATE
+      ENDDO
+      IF (NO==0) CYCLE                                       ! outside the domain
+      NS = NS+1; SB(:,NS) = (/REAL(NO,EB),X,REAL(NM,EB),REAL(ICC,EB)/); DEST(NS) = PROCESS(NO)
+   ENDDO
+ENDDO
+CALL EXCHANGE(6)
+
+! The mesh that holds each requested cell answers with a record of the cell's two areas and the number of its moving
+! CFACEs, then one per moving CFACE: its place in CFV and mesh, area, area vector, normal and jet.
+N = 0
+DO K=1,NR
+   ICC = OWNER_CELL(K); N = N+1
+   IF (ICC>0) N = N+O3E_CW(NINT(RB(1,K)))%MP(ICC+1)-O3E_CW(NINT(RB(1,K)))%MP(ICC)
+ENDDO
+DEALLOCATE(SB,DEST); ALLOCATE(SB(NWR,MAX(1,N)),DEST(MAX(1,N))); SB = 0._EB; NS = 0
+DO K=1,NR
+   NO = NINT(RB(1,K)); CW => O3E_CW(NO); O => MESHES(NO)%FV%O3; ICC = OWNER_CELL(K); NM = NINT(RB(5,K))
+   NS = NS+1; DEST(NS) = PROCESS(NM); SB(1:2,NS) = RB(5:6,K)
+   IF (ICC<1) CYCLE                                          ! not cut there
+   SB(3:5,NS) = (/CW%CA(:,ICC),REAL(CW%MP(ICC+1)-CW%MP(ICC),EB)/)
+   DO J=CW%MP(ICC),CW%MP(ICC+1)-1
+      NS = NS+1; DEST(NS) = PROCESS(NM)
+      SB(:,NS) = (/RB(5:6,K),REAL(CW%MJ(J),EB),REAL(NO,EB),CW%MA(J),CW%MN(J,:),O%NJ(CW%MJ(J),:),O%TJ(CW%MJ(J),:)/)
+   ENDDO
+ENDDO
+CALL EXCHANGE(NWR)
+
+! Each mesh: the areas of its guard cut cells, and their moving CFACEs as rows after CFV's, in the order of the cells.
+K = 1
+DO WHILE (K<=NR)
+   CW => O3E_CW(NINT(RB(1,K))); ICC = NINT(RB(2,K)); N = NINT(RB(5,K))
+   CW%CA(:,ICC) = RB(3:4,K); CW%MP(ICC+1) = N; K = K+1+N
+ENDDO
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM); O => M%FV%O3; CW => O3E_CW(NM); NG = M%N_CUTCELL_MESH+M%N_GCCUTCELL_MESH
+   DO ICC=M%N_CUTCELL_MESH+1,NG
+      CW%MP(ICC+1) = CW%MP(ICC+1)+CW%MP(ICC)
+   ENDDO
+   L = CW%MP(M%N_CUTCELL_MESH+1)-1; O%NRW = CW%MP(NG+1)-1-L; N = SIZE(O%CFV)
+   ALLOCATE(MJ(L+O%NRW),MA(L+O%NRW),MN(L+O%NRW,3),NJX(N+O%NRW,3),TJX(N+O%NRW,3),XWS(2,O%NRW))
+   MJ(1:L) = CW%MJ(1:L); MA(1:L) = CW%MA(1:L); MN(1:L,:) = CW%MN(1:L,:); MJ(L+1:) = (/(N+J,J=1,O%NRW)/)
+   NJX(1:N,:) = O%NJ; TJX(1:N,:) = O%TJ
+   CALL MOVE_ALLOC(MJ,CW%MJ); CALL MOVE_ALLOC(MA,CW%MA); CALL MOVE_ALLOC(MN,CW%MN)
+   CALL MOVE_ALLOC(NJX,O%NJ); CALL MOVE_ALLOC(TJX,O%TJ); CALL MOVE_ALLOC(XWS,O%XWS)
+   DEALLOCATE(O%UWC); ALLOCATE(O%UWC(0:N+O%NRW,3)); O%UWC = 0._EB
+ENDDO
+K = 1
+DO WHILE (K<=NR)
+   NM = NINT(RB(1,K)); CW => O3E_CW(NM); O => MESHES(NM)%FV%O3; ICC = NINT(RB(2,K)); N = CW%MP(ICC+1)-CW%MP(ICC)
+   DO J=1,N
+      P = CW%MP(ICC)+J-1; L = CW%MJ(P)
+      CW%MA(P) = RB(5,K+J); CW%MN(P,:) = RB(6:8,K+J); O%NJ(L,:) = RB(9:11,K+J); O%TJ(L,:) = RB(12:14,K+J)
+      O%XWS(:,L-SIZE(O%CFV)) = (/NINT(RB(4,K+J)),NINT(RB(3,K+J))/)
+   ENDDO
+   K = K+1+N
+ENDDO
+DEALLOCATE(SB,DEST,RB)
+
+CONTAINS
+
+SUBROUTINE EXCHANGE(NWX)
+! The records SB(1:NWX,1:NS) to the processes DEST; those for this process go after the received ones in RB(:,1:NR).
+INTEGER, INTENT(IN) :: NWX
+INTEGER :: II,NN
+INTEGER, ALLOCATABLE :: IX(:)
+NN = COUNT(DEST(1:NS)/=MY_RANK)
+ALLOCATE(IX(NS))
+IX(1:NN) = PACK((/(II,II=1,NS)/),DEST(1:NS)/=MY_RANK); IX(NN+1:NS) = PACK((/(II,II=1,NS)/),DEST(1:NS)==MY_RANK)
+SB(:,1:NS) = SB(:,IX); DEST(1:NS) = DEST(IX)
+CALL CC_GRID_SEAM_EXCHANGE(NWX,NN,SB,DEST,NR,RB)
+RB = RESHAPE([RB,SB(:,NN+1:NS)],(/NWX,NR+NS-NN/)); NR = NR+NS-NN
+END SUBROUTINE EXCHANGE
+
+INTEGER FUNCTION OWNER_CELL(KR)
+! The cut cell at the point of request KR on its mesh, a mesh of this process; 0 if the cell there is not cut.
+INTEGER, INTENT(IN) :: KR
+INTEGER :: NN(3)
+TYPE(MESH_TYPE), POINTER :: MO
+MO => MESHES(NINT(RB(1,KR))); OWNER_CELL = 0
+IF (.NOT.ALLOCATED(MO%CCVAR)) RETURN
+NN = (/COUNT(MO%X(0:MO%IBAR)<RB(2,KR)),COUNT(MO%Y(0:MO%JBAR)<RB(3,KR)),COUNT(MO%Z(0:MO%KBAR)<RB(4,KR))/)
+IF (MO%CCVAR(NN(IAXIS),NN(JAXIS),NN(KAXIS),CC_CGSC)/=CC_CUTCFE) RETURN
+OWNER_CELL = MO%CCVAR(NN(IAXIS),NN(JAXIS),NN(KAXIS),CC_IDCC)
+END FUNCTION OWNER_CELL
+
+END SUBROUTINE O3E_CELL_WALLS
+
+
 SUBROUTINE CC_O3E_SETUP
 ! Called once at setup with CC_O3E: builds, for each mesh, the lists of the cut-cell momentum terms (FV%O3). First it
 ! marks the cells that are cut or belong to a control volume of several cells, in the mesh and in its first guard
@@ -5377,6 +5533,9 @@ DO N=1,NR
 ENDDO
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_CFV(NM)
+ENDDO
+CALL O3E_CELL_WALLS
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_EDGES(NM,C(NM)%NP,C(NM)%BAND)
    CALL O3E_BUILD_ARMS(NM,C(NM)%BAND)
    CALL O3E_BUILD_ROT(NM)
@@ -5387,7 +5546,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_VISC(NM,C(NM)%NP,C(NM)%BAND)
 ENDDO
 CALL O3E_SEAM_SETUP
-DEALLOCATE(O3E_SW,O3E_XS)
+DEALLOCATE(O3E_SW,O3E_XS,O3E_CW)
 END SUBROUTINE CC_O3E_SETUP
 
 
@@ -5402,7 +5561,7 @@ SUBROUTINE O3E_SHARED_SETUP
 USE MPI_F08
 INTEGER, PARAMETER :: NWG=34   ! record: target mesh, kind, control volume (2), source mesh, then 29 for a gas face
 INTEGER :: NM,IG,IF_,K,L,J,Q,E,S,N,NS,NR,NW,NVM,IERR,KN,KC,NOM,OFF(4),NB(3),KQ(2),NJ
-INTEGER, ALLOCATABLE :: DEST(:),RW(:),SE(:,:),ORD(:),PK(:),PV(:),BE(:),HL(:),SL(:)
+INTEGER, ALLOCATABLE :: DEST(:),RW(:),SE(:,:),ORD(:),PK(:),PV(:),BE(:),HL(:),SL(:),XWS(:,:)
 REAL(EB) :: KY(5),XREF(3),SH(3)
 REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:),KEYS(:,:),VV(:,:),BK(:,:),RK(:,:),OWN(:,:),NJX(:,:),TJX(:,:)
 TYPE(MESH_TYPE), POINTER :: M
@@ -5641,22 +5800,27 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    X%G = X%G(:,1:S); X%GE = X%GE(:,1:S); X%RE = X%RE(:,1:E); X%R = X%R(:,1:NS)
    CALL CSR_PTR(S,PK,X%GP); CALL CSR_PTR(NS,HL,X%RP)
    DEALLOCATE(PK,PV,HL,BE,BK,RK)
-   ! The moving CFACEs of the other meshes: rows after this mesh's in the wall velocity lists, with their normal and jet.
+   ! The moving CFACEs of the other meshes: rows after those in the wall velocity lists (this mesh's, then those of its
+   ! guard cut cells, which keep their row), with their normal and jet.
    ASSOCIATE (O=>M%FV%O3)
-   NJ = SIZE(O%CFV); ALLOCATE(X%RW(NS)); X%RW = 0
+   L = SIZE(O%NJ,1); NJ = L; ALLOCATE(X%RW(NS)); X%RW = 0
    DO J=1,NS
       IF (X%R(13,J)<0.5_EB) CYCLE
+      DO K=1,O%NRW
+         IF (O%XWS(1,K)==NINT(X%R(NW-5,J)) .AND. O%XWS(2,K)==NINT(X%R(NW-6,J))) X%RW(J) = SIZE(O%CFV)+K
+      ENDDO
+      IF (X%RW(J)>0) CYCLE
       NJ = NJ+1; X%RW(J) = NJ
    ENDDO
+   ALLOCATE(NJX(NJ,3),TJX(NJ,3),XWS(2,NJ-SIZE(O%CFV)))
+   NJX(1:L,:) = O%NJ; TJX(1:L,:) = O%TJ; XWS(:,1:O%NRW) = O%XWS
    O%NRW = NJ-SIZE(O%CFV)
-   ALLOCATE(NJX(NJ,3),TJX(NJ,3),O%XWS(2,O%NRW))
-   NJX(1:SIZE(O%CFV),:) = O%NJ; TJX(1:SIZE(O%CFV),:) = O%TJ
    DO J=1,NS
-      IF (X%RW(J)==0) CYCLE
+      IF (X%RW(J)<=L) CYCLE
       NJX(X%RW(J),:) = X%R(9:11,J); TJX(X%RW(J),:) = X%R(NW-9:NW-7,J)
-      O%XWS(:,X%RW(J)-SIZE(O%CFV)) = (/NINT(X%R(NW-5,J)),NINT(X%R(NW-6,J))/)
+      XWS(:,X%RW(J)-SIZE(O%CFV)) = (/NINT(X%R(NW-5,J)),NINT(X%R(NW-6,J))/)
    ENDDO
-   CALL MOVE_ALLOC(NJX,O%NJ); CALL MOVE_ALLOC(TJX,O%TJ)
+   CALL MOVE_ALLOC(NJX,O%NJ); CALL MOVE_ALLOC(TJX,O%TJ); CALL MOVE_ALLOC(XWS,O%XWS)
    DEALLOCATE(O%UWC); ALLOCATE(O%UWC(0:NJ,3)); O%UWC = 0._EB
    END ASSOCIATE
 ENDDO
@@ -6023,43 +6187,23 @@ TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FACE_TYPE), POINTER :: F
 TYPE(CC_O3E_TYPE), POINTER :: O
 TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
-INTEGER :: E,Q,T,AQ,RQ,P,NR,I,J,K,L,ICF,IF_,NJ,NW,N(3),NQ(3),KEY(4),HJ(4),KE(4)
+TYPE(O3E_CELL_WALL_TYPE), POINTER :: CW
+INTEGER :: E,Q,T,AQ,RQ,P,NR,I,L,NJ,N(3),NQ(3),KEY(4),HJ(4),KE(4)
 REAL(EB) :: S(2),XE(3),TE,D,XF(3),X2(3),X(4),XP(4),AT,AS,PH(2),SA(4),SF(4),HW(4),SG
 LOGICAL :: HP(4)
 REAL(EB), ALLOCATABLE :: R(:,:),UW(:),CAT(:),CAS(:)
-INTEGER, ALLOCATABLE :: ORD(:),RN(:),SL(:),WC(:),SQ(:),RE(:),RS(:)
+INTEGER, ALLOCATABLE :: ORD(:),RN(:),WC(:),SQ(:),RE(:),RS(:)
 
 M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3; ED => M%FV%EDGE
 ALLOCATE(R(4,O%NB+8*ED%N),UW(O%NB+8*ED%N),SQ(O%NB+8*ED%N),ED%ENB(ED%N,4),ED%WA(ED%N,4),ED%RD(ED%N,2),ED%RDP(ED%N,2))
 ED%ENB = 0; ED%WA = 0._EB; NR = 0
-! The CFACE area of each cut cell and its free-slip part; the cut cells with CFACEs that blow or suck, with those CFACEs.
-ALLOCATE(SL(SIZE(M%BOUNDARY_PROP1)),CAT(0:M%N_CUTCELL_MESH),CAS(0:M%N_CUTCELL_MESH),WC(0:M%N_CUTCELL_MESH), &
-         O%WCC(M%N_CUTCELL_MESH),O%WCP(M%N_CUTCELL_MESH+1),O%WCJ(SIZE(O%CFV)),O%WCA(SIZE(O%CFV)),O%WCN(SIZE(O%CFV),3))
-SL = 0; SL(O%CFV) = (/(J,J=1,SIZE(O%CFV))/); CAT = 0._EB; CAS = 0._EB; WC = 0; NW = 0; O%WCP(1) = 1
-DO I=1,M%N_CUTCELL_MESH
-   P = O%WCP(NW+1)
-   ASSOCIATE (CC=>M%CUT_CELL(I))
-   DO J=1,CC%NCELL
-      DO K=2,CC%CCELEM(1,J)+1
-         L = CC%CCELEM(K,J)
-         IF (CC%FACE_LIST(1,L)/=CC_FTYPE_CFINB) CYCLE
-         ICF = M%CUT_FACE(CC%FACE_LIST(4,L))%CFACE_INDEX(CC%FACE_LIST(5,L))
-         IF (ICF<1) CYCLE                                ! a cut face in an OBST has no CFACE
-         CAT(I) = CAT(I)+M%CFACE(ICF)%AREA
-         IF (O3E_SLIP(M,ICF)) CAS(I) = CAS(I)+M%CFACE(ICF)%AREA
-         IF (SL(M%CFACE(ICF)%B1_INDEX)==0 .OR. M%CFACE(ICF)%AREA<=0._EB) CYCLE   ! at rest or no area
-         IF_ = M%CUT_FACE(CC%FACE_LIST(4,L))%FC(CC%FACE_LIST(5,L))
-         O%WCJ(P) = SL(M%CFACE(ICF)%B1_INDEX); O%WCA(P) = M%CFACE(ICF)%AREA; O%WCN(P,:) = F%AREA(IF_)*F%NVEC(:,IF_)
-         P = P+1
-      ENDDO
-   ENDDO
-   END ASSOCIATE
-   IF (P==O%WCP(NW+1)) CYCLE
-   NW = NW+1; O%WCC(NW) = I; O%WCP(NW+1) = P; WC(I) = NW
-ENDDO
-O%NWC = NW; O%WCC = O%WCC(1:NW); O%WCP = O%WCP(1:NW+1)
-O%WCJ = O%WCJ(1:O%WCP(NW+1)-1); O%WCA = O%WCA(1:O%WCP(NW+1)-1); O%WCN = O%WCN(1:O%WCP(NW+1)-1,:)
-ALLOCATE(O%SW(NW,6))
+! The CFACE area of each cut cell, of the mesh and of its guard layer, and its free-slip part; the cut cells with CFACEs
+! that blow or suck, with those CFACEs (O3E_CELL_WALLS).
+CW => O3E_CW(NM); L = SIZE(CW%CA,2)
+ALLOCATE(CAT(0:L),CAS(0:L),WC(0:L)); CAT(0) = 0._EB; CAS(0) = 0._EB; CAT(1:L) = CW%CA(1,:); CAS(1:L) = CW%CA(2,:)
+O%WCC = PACK((/(I,I=1,L)/),CW%MP(2:L+1)>CW%MP(1:L)); O%NWC = SIZE(O%WCC); WC = 0; WC(O%WCC) = (/(I,I=1,O%NWC)/)
+O%WCP = [CW%MP(O%WCC),CW%MP(L+1)]; O%WCJ = CW%MJ; O%WCA = CW%MA; O%WCN = CW%MN
+ALLOCATE(O%SW(O%NWC,6))
 DO P=1,F%N_INT
    IF (BAND(P)) CALL ADD_ROW(P,F%X1AXIS(P),F%IJK_FACE(:,P),I)
 ENDDO
@@ -6235,8 +6379,9 @@ END FUNCTION CENTROID
 
 SUBROUTINE WALL_ROW(E,Q)
 ! The wall seen by the missing face in position Q around edge E: the area mean over the CFACEs of the face's two cells,
-! filled up to the area of the Cartesian face with the mean over the four cells around the edge. Returns the larger of
-! the two areas, its free-slip part, and the cut cells and weights of the mean of the wall velocity.
+! filled up to the area of the Cartesian face with the mean over the four cells around the edge (a guard-layer cell's
+! CFACEs as its mesh has them). Returns the larger of the two areas, its free-slip part, and the cut cells and weights of
+! the mean of the wall velocity.
 INTEGER, INTENT(IN) :: E,Q
 INTEGER :: A,RA,LL,NC(3),NL(3),EC(4),KR(4)
 REAL(EB) :: AO,AA,G,DXC(3)
@@ -6248,7 +6393,6 @@ DO LL=1,4
    IF (LL>2) NL(RA) = 2*ED%IJK(RA,E)+1-NC(RA)            ! the other side of the edge
    EC(LL) = 0
    IF (M%CCVAR(NL(IAXIS),NL(JAXIS),NL(KAXIS),CC_CGSC)==CC_CUTCFE) EC(LL) = M%CCVAR(NL(IAXIS),NL(JAXIS),NL(KAXIS),CC_IDCC)
-   IF (EC(LL)>M%N_CUTCELL_MESH) EC(LL) = 0             ! a guard-layer cut cell: its CFACEs belong to the other mesh
 ENDDO
 DXC = (/M%DX(NC(IAXIS)),M%DY(NC(JAXIS)),M%DZ(NC(KAXIS))/)
 AO = CAT(EC(1))+CAT(EC(2)); AA = SUM(CAT(EC))
@@ -6456,7 +6600,7 @@ I = 6*NC+SIZE(X%FR)+SIZE(X%G,2); IF (ALLOCATED(M%FV%CV%FACE_LIST)) I = I+SIZE(M%
 ALLOCATE(PP(NC+1),PR(I),PX(I),PD(I),PO(I),PM(I),PAR(I),PE(4,I),VR(0:NC),AS(0:NC,3,0:1),UW(3,NC),TWO(0:NC,3),QP(NC+1), &
          QJ(I),WI(0:M%N_CUTCELL_MESH),WAX(O%NWC,3))
 VR(0) = 1._EB; AS = 1._EB; AS(1:NC,:,:) = 0._EB; UW = 0._EB; J = 0; NQ = 0
-WI = 0; WI(O%WCC) = (/(L,L=1,O%NWC)/)
+WI = 0; WI(PACK(O%WCC,O%WCC<=M%N_CUTCELL_MESH)) = PACK((/(L,L=1,O%NWC)/),O%WCC<=M%N_CUTCELL_MESH)   ! this mesh's cut cells
 DO L=1,O%NWC
    WAX(L,:) = ANY(O%WCN(O%WCP(L):O%WCP(L+1)-1,:)/=0._EB,DIM=1)
 ENDDO
@@ -18005,12 +18149,7 @@ VED => M%FV%O3%VED; VW => M%FV%O3%VW; LH => M%FV%O3%LH; PPTR => M%FV%O3%PPTR
 WK => M%FV%O3%WK; WKU => M%FV%O3%WKU; KIN => M%FV%O3%KIN; BIN => M%FV%O3%BIN; KW => M%FV%O3%KW
 WPB => M%FV%O3%WPB; WPA => M%FV%O3%WPA; WPTR => M%FV%O3%WPTR; WCF => M%FV%O3%WCF; WS => M%FV%O3%WS
 WKE => M%FV%O3%WKE; WQE => M%FV%O3%WQE; NJ => M%FV%O3%NJ; WIN => M%FV%O3%WIN
-! Moving walls: the inflow speed, and the wall terms that depend on the wall velocity. A moving CFACE of another mesh
-! takes its wall velocity from the normal velocity sent.
-DO J=1,M%FV%O3%NRW
-   L = SIZE(M%FV%O3%CFV)+J; S = GV(M%FV%O3%XWG(J))
-   UWC(L,:) = S*NJ(L,:)+MAX(S,0._EB)*M%FV%O3%TJ(L,:)
-ENDDO
+! Moving walls: the inflow speed, and the wall terms that depend on the wall velocity.
 DO J=1,SIZE(WIN)
    WIN(J) = MAX(NJ(J,IAXIS)*UWC(J,IAXIS)+NJ(J,JAXIS)*UWC(J,JAXIS)+NJ(J,KAXIS)*UWC(J,KAXIS),0._EB)
 ENDDO
@@ -18257,10 +18396,11 @@ END SUBROUTINE CC_O3E_FORCE_B
 SUBROUTINE CC_O3E_WALL_VELOCITY(NM)
 ! Called per stage by CC_O3E_FORCE_A: the wall velocity of the CFACEs of mesh NM that blow or suck, from the normal
 ! velocity FDS has set (ramps and HVAC included) at the stage's time level; a blowing jet also gets its tangential part.
+! Then that of the moving CFACEs of other meshes read here, from the normal velocity their meshes sent (O3E_GUARD_FILL).
 INTEGER, INTENT(IN) :: NM
-INTEGER :: I
-INTEGER, POINTER, CONTIGUOUS :: CFV(:)
-REAL(EB), POINTER, CONTIGUOUS :: NJ(:,:),TJ(:,:),UWC(:,:)
+INTEGER :: I,N
+INTEGER, POINTER, CONTIGUOUS :: CFV(:),XWG(:)
+REAL(EB), POINTER, CONTIGUOUS :: NJ(:,:),TJ(:,:),UWC(:,:),GV(:)
 REAL(EB), POINTER :: UN(:)
 REAL(EB) :: W
 CFV => MESHES(NM)%FV%O3%CFV; NJ => MESHES(NM)%FV%O3%NJ; TJ => MESHES(NM)%FV%O3%TJ; UWC => MESHES(NM)%FV%O3%UWC
@@ -18271,6 +18411,11 @@ ELSE
 ENDIF
 DO I=1,SIZE(CFV)
    W = -UN(CFV(I))
+   UWC(I,:) = W*NJ(I,:)+MAX(W,0._EB)*TJ(I,:)
+ENDDO
+N = SIZE(CFV); XWG => MESHES(NM)%FV%O3%XWG; GV => MESHES(NM)%FV%EDGE%GUARD_VAL
+DO I=N+1,N+MESHES(NM)%FV%O3%NRW
+   W = GV(XWG(I-N))
    UWC(I,:) = W*NJ(I,:)+MAX(W,0._EB)*TJ(I,:)
 ENDDO
 END SUBROUTINE CC_O3E_WALL_VELOCITY

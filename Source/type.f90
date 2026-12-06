@@ -1638,7 +1638,7 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WKE     !< Their wall-law weights
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WQE     !< Their inflow weights
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WIN     !< Inflow speed of each moving CFACE, per stage (m/s)
-   INTEGER :: NRW=0                                 !< Moving CFACEs of other meshes in the CVs here: rows after CFV's
+   INTEGER :: NRW=0                                 !< Moving CFACEs of other meshes read here: rows after CFV's
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: XWS     !< (2,1:NRW) their mesh and place in its CFV
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XWG     !< (1:NRW) the guard value of their normal velocity
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XWP     !< (1:NXC+1) start of each shared CV's list of its moving CFACEs here
