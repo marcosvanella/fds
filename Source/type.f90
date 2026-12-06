@@ -1685,6 +1685,9 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: XR      !< Explicit velocity of the faces in the redistributed list (m/s)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RC      !< Plane of each neighbourhood times its weight, and the weight, per stage
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RAL     !< Weight of each neighbourhood's redistribution, 0 to 1
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:,:) :: RLF   !< Index in U, V, W of the six faces of the two cells of its small face
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:,:) :: RLC   !< Index of those two cells in arrays shaped like MU and like RHO
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: RLD   !< Their inverse sizes (1/m) and twice the sum of the inverse squares (1/m2)
    INTEGER :: NSH=0                                 !< Number of faces on a mesh interface, from the halves of both meshes
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SHB     !< Their places in the face list
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: SHI     !< Side held here (1 low, 2 high), its cell in H, send and receive slot

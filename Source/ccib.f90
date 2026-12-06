@@ -5796,8 +5796,24 @@ DO ID=1,NID
 ENDDO
 O%NRN = NN
 ALLOCATE(O%RIB(O%KR(1)),O%RIU(O%KR(1)+1:O%KR(4)),O%RIF(O%KR(1)+1:O%KR(4)),O%RNP(NN+1),O%RNM(NE),O%RNG(4,NE), &
-         O%RFP(O%KR(4)+1),O%RFN(NE),O%RFB(4,NE),O%XR(O%KR(4)),O%RC(5,NN),O%RAL(NN))
+         O%RFP(O%KR(4)+1),O%RFN(NE),O%RFB(4,NE),O%XR(O%KR(4)),O%RC(5,NN),O%RAL(NN),O%RLF(6,2,NN),O%RLC(2,2,NN), &
+         O%RLD(4,2,NN))
 O%XR = 0._EB; O%RC = 0._EB; O%RAL = 1._EB
+! For each neighbourhood's weight: the faces, sizes and places of the two cells of its small face.
+DO J=1,NN
+   AX = NINT(KID(1,SMALL(J))); N = NINT(KID(4:2:-1,SMALL(J)))
+   DO Q=1,2
+      NQ = N; NQ(AX) = N(AX)+Q-1
+      D = 1._EB/(/M%DX(NQ(IAXIS)),M%DY(NQ(JAXIS)),M%DZ(NQ(KAXIS))/)
+      IF (TWO_D) D(JAXIS) = 0._EB
+      O%RLD(:,Q,J) = (/D,2._EB*SUM(D**2)/)
+      O%RLC(:,Q,J) = (/O3E_FLAT(M,NQ,0),O3E_FLAT(M,NQ,-1)/)
+      DO L=1,3                                           ! a ghost cell has one face along an axis: it is taken twice
+         K4(1:3) = NQ; K4(L) = MAX(NQ(L)-1,0); O%RLF(2*L-1,Q,J) = O3E_FLAT(M,K4(1:3),L)
+         K4(L) = MIN(NQ(L),MERGE(M%IBAR,MERGE(M%JBAR,M%KBAR,L==JAXIS),L==IAXIS)); O%RLF(2*L,Q,J) = O3E_FLAT(M,K4(1:3),L)
+      ENDDO
+   ENDDO
+ENDDO
 DO ID=1,NID
    IF (PT(ID)==0) CYCLE
    IF (IDB(ID)>0) THEN
@@ -18733,12 +18749,13 @@ SUBROUTINE CC_O3E_FORCE_B(NM)
 INTEGER, INTENT(IN) :: NM
 TYPE(MESH_TYPE), POINTER :: M
 INTEGER :: I,J,L,K,NRE,KR(0:4)
-REAL(EB) :: RDT,DT,DM,RS,DNM,HL(8),HH(8),HX,X,S,C(4)
+REAL(EB) :: RDT,DT,DM,RS,DNM,HL(8),HH(8),HX,X,S,C(4),A
 LOGICAL :: STIFF
-INTEGER, POINTER, CONTIGUOUS :: STF(:),SH(:,:),IXF(:),SXA(:),RIB(:),RIU(:),RIF(:),RNP(:),RNM(:),RFP(:),RFN(:),BG(:)
+INTEGER, POINTER, CONTIGUOUS :: STF(:),SH(:,:),IXF(:),SXA(:),RIB(:),RIU(:),RIF(:),RNP(:),RNM(:),RFP(:),RFN(:),BG(:), &
+                                RLF(:,:,:),RLC(:,:,:)
 REAL(EB), POINTER, CONTIGUOUS :: UP(:),UH(:),UB(:),FNE(:),DEN(:),RDS(:),H1(:),FN(:),FX(:),FY(:),FZ(:),F(:),KW(:),STR(:), &
                                  U1(:),V1(:),W1(:),U2(:),V2(:),W2(:),XR(:),RNG(:,:),RFB(:,:),RC(:,:),RAL(:),BW(:),GG(:,:), &
-                                 R0F(:)
+                                 R0F(:),UA(:),VA(:),WA(:),MU1(:),RH1(:),RLD(:,:,:)
 REAL(EB), ALLOCATABLE :: PT(:)
 M => MESHES(NM)
 IF (M%FV%O3%NB==0) RETURN
@@ -18800,8 +18817,24 @@ ELSE
       XR(I) = 0.5_EB*(W1(RIU(I))+W2(RIU(I))-DT*FZ(RIF(I)))
    ENDDO
 ENDIF
-! Each neighbourhood's plane through its members' explicit velocities, times the neighbourhood's weight.
+! Each neighbourhood's weight: the larger of the convective and the viscous rate of its small face's two cells, from
+! the stage's velocities, times the time step; at most one.
 RNP => M%FV%O3%RNP; RNM => M%FV%O3%RNM; RNG => M%FV%O3%RNG; RC => M%FV%O3%RC; RAL => M%FV%O3%RAL
+RLF => M%FV%O3%RLF; RLC => M%FV%O3%RLC; RLD => M%FV%O3%RLD; MU1(1:SIZE(M%MU)) => M%MU
+IF (PREDICTOR) THEN
+   UA => U1; VA => V1; WA => W1; RH1(1:SIZE(M%RHO)) => M%RHO
+ELSE
+   UA => U2; VA => V2; WA => W2; RH1(1:SIZE(M%RHOS)) => M%RHOS
+ENDIF
+DO J=1,M%FV%O3%NRN
+   A = 0._EB
+   DO L=1,2
+      A = MAX(A,MAX(ABS(UA(RLF(1,L,J))),ABS(UA(RLF(2,L,J))))*RLD(1,L,J)+MAX(ABS(VA(RLF(3,L,J))),ABS(VA(RLF(4,L,J))))*RLD(2,L,J) &
+                +MAX(ABS(WA(RLF(5,L,J))),ABS(WA(RLF(6,L,J))))*RLD(3,L,J),RLD(4,L,J)*MU1(RLC(1,L,J))/RH1(RLC(2,L,J)))
+   ENDDO
+   RAL(J) = MIN(1._EB,DT*A)
+ENDDO
+! Each neighbourhood's plane through its members' explicit velocities, times the neighbourhood's weight.
 DO J=1,M%FV%O3%NRN
    C = 0._EB
    DO K=RNP(J),RNP(J+1)-1
