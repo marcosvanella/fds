@@ -1475,6 +1475,8 @@ TYPE CC_CV_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: ZZ, ZZS
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: M_DOT_PPP
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: U_DOT_DEL_RHO_Z_VOL
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: UVW_INB   !< (IAXIS:KAXIS,1:N) guard piece wall velocity from its owner, U_NORMAL.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: UVW_INB_S !< (IAXIS:KAXIS,1:N) the same from U_NORMAL_S.
    ! CV -> FACE incidence (CSR): faces bounding CV ICV are FACE_LIST(FACE_PTR(ICV):FACE_PTR(ICV+1)-1).
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: FACE_PTR    !< (1:N+1) CSR offsets into FACE_LIST.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: FACE_LIST   !< (1:sum incident faces) FACE indices bounding each CV.

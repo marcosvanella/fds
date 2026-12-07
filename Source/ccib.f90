@@ -998,11 +998,12 @@ SUBROUTINE CC_SET_MOMENTUM_FACE_LISTS(NM)
 ! Face sets the momentum routines visit every call, fixed once the cut cells and the scalar unknowns are set:
 ! GRAV_FACE, the regular faces with both cells gas and one of them in a scalar CV, by axis, for the gravity correction
 ! in CC_VELOCITY_FLUX; INB_ZF, the solid Cartesian faces of the in-boundary cut cells, and INB_SF, those with a solid
-! cell behind, by cut face (INB_CF, INB_PTR), for CUTFACE_VELOCITIES; the cut faces by status and position (CF_GAS,
-! CF_INB, CF_GSV, CF_PRJ; see MESH_TYPE) for the momentum and projection walks.
+! cell behind, by cut face (INB_CF, INB_PTR), for CUTFACE_VELOCITIES, and INB_GF, those of the guard cut pieces; the cut
+! faces by status and position (CF_GAS, CF_INB, CF_GSV, CF_PRJ; see MESH_TYPE) for the momentum and projection walks.
 INTEGER, INTENT(IN) :: NM
 TYPE(MESH_TYPE), POINTER :: M
-INTEGER :: I,J,K,AX,SGN,ICF,IPASS,N,NC,NS,NZ,IJK(IAXIS:KAXIS),IJKC(IAXIS:KAXIS),LO(IAXIS:KAXIS),HI(IAXIS:KAXIS)
+INTEGER :: I,J,K,AX,SGN,ICF,IPASS,N,NC,NS,NZ,IJK(IAXIS:KAXIS),IJKC(IAXIS:KAXIS),LO(IAXIS:KAXIS),HI(IAXIS:KAXIS),ICC,IG
+INTEGER :: IJKB(IAXIS:KAXIS)
 INTEGER, ALLOCATABLE, DIMENSION(:) :: CFL,PTR
 INTEGER, ALLOCATABLE, DIMENSION(:,:) :: SF,ZF
 LOGICAL, ALLOCATABLE, DIMENSION(:) :: GSV,PRJ
@@ -1051,6 +1052,26 @@ DO ICF=1,M%N_CUTFACE_MESH
 ENDDO
 M%INB_CF = CFL(1:NC); M%INB_PTR = PTR(1:NC+1); M%INB_SF = SF(:,1:NS); M%INB_ZF = ZF(:,1:NZ)
 DEALLOCATE(CFL,PTR,SF,ZF)
+! The same faces of the guard cut pieces in the velocity arrays, with the GCELL of the piece (the first of its cell).
+ALLOCATE(ZF(5,6*M%N_GCCUTCELL_MESH))
+NZ = 0; HI = (/M%IBP1,M%JBP1,M%KBP1/)
+DO ICC=M%N_CUTCELL_MESH+1,M%N_CUTCELL_MESH+M%N_GCCUTCELL_MESH
+   IJKC = M%CUT_CELL(ICC)%IJK(IAXIS:KAXIS)
+   IF (ANY(IJKC<0) .OR. ANY(IJKC>HI) .OR. .NOT.ALLOCATED(M%CUT_CELL(ICC)%IG)) CYCLE
+   IG = M%CUT_CELL(ICC)%IG(1); IF (IG<1) CYCLE
+   DO AX=IAXIS,KAXIS
+      DO SGN=-1,1,2
+         IJK = IJKC; IF (SGN<0) IJK(AX) = IJK(AX)-1
+         IF (IJK(AX)<0 .OR. IJK(AX)==HI(AX)) CYCLE      ! Faces of the velocity arrays the flux reads.
+         IF (M%FCVAR(IJK(IAXIS),IJK(JAXIS),IJK(KAXIS),CC_FGSC,AX)/=CC_SOLID) CYCLE
+         IJKB = IJKC; IJKB(AX) = IJKB(AX)+SGN               ! The cell behind it.
+         IF (M%CCVAR(IJKB(IAXIS),IJKB(JAXIS),IJKB(KAXIS),CC_CGSC)/=CC_SOLID) CYCLE
+         NZ = NZ+1; ZF(:,NZ) = (/IJK,AX,IG/)
+      ENDDO
+   ENDDO
+ENDDO
+M%INB_GF = ZF(:,1:NZ)
+DEALLOCATE(ZF)
 ! Cut faces by status and position, in index order.
 NC = M%N_CUTFACE_MESH+M%N_GCCUTFACE_MESH
 ALLOCATE(GSV(NC),PRJ(NC))
@@ -2190,6 +2211,17 @@ CUTFACES_IF : IF (CUTFACES) THEN ! USE CUT_FACE(ICF)%VEL_CF (published from FV%F
          END SELECT
       ENDDO
    ENDDO
+   ! The same for the guard cut pieces, with the wall velocity of their owner mesh (FILL_GUARD_INB_VELOCITY):
+   DO L=1,SIZE(MESHES(NM)%INB_GF,2)
+      I = MESHES(NM)%INB_GF(1,L); J = MESHES(NM)%INB_GF(2,L); K = MESHES(NM)%INB_GF(3,L)
+      X1AXIS = MESHES(NM)%INB_GF(4,L); N = MESHES(NM)%INB_GF(5,L)
+      VELN(X1AXIS) = PREDFCT*MESHES(NM)%FV%CV%UVW_INB(X1AXIS,N)+(1._EB-PREDFCT)*MESHES(NM)%FV%CV%UVW_INB_S(X1AXIS,N)
+      SELECT CASE(X1AXIS)
+      CASE(IAXIS); UU(I,J,K) = VELN(IAXIS)
+      CASE(JAXIS); VV(I,J,K) = VELN(JAXIS)
+      CASE(KAXIS); WW(I,J,K) = VELN(KAXIS)
+      END SELECT
+   ENDDO
 
    ! Solid faces of the in-boundary cut cells carry the wall's velocity at their centres (head: zero)
    IF (PERIODIC_TEST>=31 .AND. PERIODIC_TEST<=37) THEN
@@ -2217,10 +2249,18 @@ ELSE CUTFACES_IF ! USE CUT_FACE(ICF)%VEL_CRT
       END SELECT
    ENDDO
 
-   ! Solid faces of the in-boundary cut cells to zero (INB_ZF, set once):
+   ! Solid faces of the in-boundary cut cells to zero (INB_ZF, set once), and those of the guard cut pieces (INB_GF):
    DO L=1,SIZE(MESHES(NM)%INB_ZF,2)
       I = MESHES(NM)%INB_ZF(1,L); J = MESHES(NM)%INB_ZF(2,L); K = MESHES(NM)%INB_ZF(3,L)
       SELECT CASE(MESHES(NM)%INB_ZF(4,L))
+      CASE(IAXIS); UU(I,J,K) = 0._EB
+      CASE(JAXIS); VV(I,J,K) = 0._EB
+      CASE(KAXIS); WW(I,J,K) = 0._EB
+      END SELECT
+   ENDDO
+   DO L=1,SIZE(MESHES(NM)%INB_GF,2)
+      I = MESHES(NM)%INB_GF(1,L); J = MESHES(NM)%INB_GF(2,L); K = MESHES(NM)%INB_GF(3,L)
+      SELECT CASE(MESHES(NM)%INB_GF(4,L))
       CASE(IAXIS); UU(I,J,K) = 0._EB
       CASE(JAXIS); VV(I,J,K) = 0._EB
       CASE(KAXIS); WW(I,J,K) = 0._EB
@@ -5322,6 +5362,64 @@ ENDDO
 END SUBROUTINE PUT_ROWS
 
 END SUBROUTINE FILL_GUARD_ROWS
+
+
+! -------------------------- FILL_GUARD_INB_VELOCITY --------------------------------
+
+SUBROUTINE FILL_GUARD_INB_VELOCITY
+
+! The wall velocity that CUTFACE_VELOCITIES lays on the solid faces of the in-boundary cut cell of each guard source
+! (CC_SET_GUARD_ROWS), from U_NORMAL (columns 1:3) and U_NORMAL_S (4:6), goes to its guard pieces (a gas cell source
+! has none). Sent with the velocities at the end of each stage, when both are those the next stage reads.
+
+INTEGER :: NM,NR,L,IG,C,ICF,JCF,ICFA,IJK(IAXIS:KAXIS)
+REAL(EB) :: AREA
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
+TYPE(MESH_TYPE), POINTER :: M
+TYPE(CFACE_TYPE), POINTER :: CFA
+TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
+TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
+
+ALLOCATE(SB(6,MAX(1,GD_NS))); SB = 0._EB
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM)
+   DO L=GD_PC(NM),GD_PC(NM+1)-1
+      IG = GD_SC(1,L); C = GD_SC(2,L)
+      IJK = M%CUT_CELL(M%FV%GCELL%ICC(IG))%IJK(IAXIS:KAXIS)
+      ICF = M%CCVAR(IJK(IAXIS),IJK(JAXIS),IJK(KAXIS),CC_IDCF)
+      IF (ICF<1) CYCLE
+      AREA = 0._EB
+      DO JCF=1,M%CUT_FACE(ICF)%NFACE
+         ICFA = M%CUT_FACE(ICF)%CFACE_INDEX(JCF); IF (ICFA<1) CYCLE
+         CFA => M%CFACE(ICFA)
+         BC => M%BOUNDARY_COORD(CFA%BC_INDEX)
+         B1 => M%BOUNDARY_PROP1(CFA%B1_INDEX)
+         AREA = AREA+CFA%AREA
+         SB(1:3,C) = SB(1:3,C) - B1%U_NORMAL*CFA%AREA*BC%NVEC(IAXIS:KAXIS)
+         SB(4:6,C) = SB(4:6,C) - B1%U_NORMAL_S*CFA%AREA*BC%NVEC(IAXIS:KAXIS)
+      ENDDO
+      SB(:,C) = SB(:,C)/(AREA+TWENTY_EPSILON_EB)
+   ENDDO
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(6,GD_NREM,SB,GD_SDEST,NR,RB,PATTERN=GD_PAT)
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM)
+   CALL PUT_VELOCITY(RB,GD_DR,GD_PDR); CALL PUT_VELOCITY(SB,GD_DL,GD_PDL)
+ENDDO
+
+CONTAINS
+
+SUBROUTINE PUT_VELOCITY(BUF,D,P)
+REAL(EB), INTENT(IN) :: BUF(:,:)
+INTEGER, INTENT(IN) :: D(:,:),P(LOWER_MESH_INDEX:)
+INTEGER :: L,IG,C
+DO L=P(NM),P(NM+1)-1
+   IG = D(1,L); C = D(2,L)
+   M%FV%CV%UVW_INB(IAXIS:KAXIS,IG) = BUF(1:3,C); M%FV%CV%UVW_INB_S(IAXIS:KAXIS,IG) = BUF(4:6,C)
+ENDDO
+END SUBROUTINE PUT_VELOCITY
+
+END SUBROUTINE FILL_GUARD_INB_VELOCITY
 
 
 ! ---------------------------- CC_SET_SKEW_ROWS -------------------------------------
@@ -10825,6 +10923,7 @@ IF(CODE==1 .OR. CODE==4) THEN
    CALL FILL_GUARD_ROWS(CODE)
    IF (CC_O3E) CALL O3E_GUARD_FILL(CODE)
 ELSEIF(CODE==3 .OR. CODE==6) THEN
+   CALL FILL_GUARD_INB_VELOCITY
    CALL CC_H_INTERP
    CALL CC_RHO0W_INTERP
 ENDIF

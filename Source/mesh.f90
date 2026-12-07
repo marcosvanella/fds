@@ -284,6 +284,7 @@ TYPE MESH_TYPE
    INTEGER, ALLOCATABLE, DIMENSION(:) :: CF_GSV_NOM !< (1:SIZE(CF_GSV)) mesh whose cut-face halo holds that guard face; 0: none.
    INTEGER, ALLOCATABLE, DIMENSION(:) :: CF_GSV_ROW !< (1:FV%FACE%N) row in that halo of each piece of such a guard face.
    INTEGER, ALLOCATABLE, DIMENSION(:,:) :: INB_SF,INB_ZF !< (I,J,K,axis): those faces by INB_PTR; all solid faces.
+   INTEGER, ALLOCATABLE, DIMENSION(:,:) :: INB_GF !< (I,J,K,axis,GCELL): solid faces of guard cut pieces, cell behind solid.
    INTEGER :: CFL_NSLOT=0 !< Scalar CV rows with a member here (linked-cell CFL check), as slots in global row order.
    INTEGER, ALLOCATABLE, DIMENSION(:) :: CFL_SROW !< Global row of each slot (setup only).
    INTEGER, ALLOCATABLE, DIMENSION(:,:) :: CFL_REG,CFL_CUT !< (I,J,K,slot) and (ICC,JCC,slot) of the CV members.
