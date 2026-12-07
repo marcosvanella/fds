@@ -6130,7 +6130,9 @@ SUBROUTINE O3E_BUILD_S
 ! mesh and periodic boundaries but not into a mesh of other cell sizes nor out of the domain: a face on the domain boundary
 ! takes no part, as a wall, an open or a mirror boundary is not a cell. A face is held by the meshes of its two cells; a
 ! neighbourhood goes to every mesh that holds one of its faces, and per stage a mesh reads the explicit velocities and
-! cell rates it does not hold from their meshes (O3E_REDISTRIBUTE).
+! cell rates it does not hold from their meshes (O3E_REDISTRIBUTE). A neighbourhood spans six cells along its axis, so
+! two meshes that hold its faces can be four cells apart: each mesh works with the meshes of its cell sizes up to
+! REACH cells away, neighbours of FDS's or not (NEIGHBOR_SEPARATION_DISTANCE can be shorter).
 TYPE O3E_SB_TYPE
    INTEGER :: OFF(3)=0,NP=0,NID=0,NN=0,NE=0,NLC=0
    INTEGER, ALLOCATABLE :: CM(:),COF(:,:),CBA(:,:),BP(:),R1P(:),R1(:),NPT(:),NM1(:),SMALL(:),MPL(:),LCC(:,:),LCI(:,:,:)
@@ -6143,26 +6145,37 @@ TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FACE_TYPE), POINTER :: F
 TYPE(CC_O3E_TYPE), POINTER :: O
 INTEGER :: NM,NO,I,J,K,L,P,Q,QQ,QP,R,AX,AP,NR,NS,NT,NQS,ID,JD,NN,NE,NG(3),N(3),NQ(3),K4(4),KS(4),G(3),GH(3)
-INTEGER, ALLOCATABLE :: P4(:,:),PS(:),ORD(:),MK(:),IT(:,:),HM(:)
+INTEGER, PARAMETER :: REACH=4
+INTEGER, ALLOCATABLE :: P4(:,:),PS(:),ORD(:),MK(:),IT(:,:),HM(:),OPR(:)
 REAL(EB), ALLOCATABLE :: W4(:,:),SS(:,:),SBF(:,:),RBF(:,:),EK(:,:),QB(:,:)
 REAL(EB) :: WS,GS,M1,TH,MNB,MH,XH(3),XC(3),A3(3,3),PM(3,3),D(3),OMG,SK(5),D0(3),PL(3)
 LOGICAL :: PER(3)
 
 PER = (/PERIODIC_DOMAIN_X,PERIODIC_DOMAIN_Y,PERIODIC_DOMAIN_Z/); PL = (/XF_MAX-XS_MIN,YF_MAX-YS_MIN,ZF_MAX-ZS_MIN/)
 ALLOCATE(Z(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
-! The lattice: each mesh's offset on it, and the meshes with its cell sizes that can hold the cells next to it.
+! The lattice: each mesh's offset on it, and the meshes with its cell sizes up to REACH cells away; then their processes,
+! the peers of the exchanges here (each mesh is within reach of the meshes within its reach).
 CALL MESH_CELLS(LOWER_MESH_INDEX,D0); NG = NINT((/XF_MAX-XS_MIN,YF_MAX-YS_MIN,ZF_MAX-ZS_MIN/)/D0)
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); ZM => Z(NM); CALL MESH_CELLS(NM,D0)
    ZM%OFF = NINT((/M%XS-XS_MIN,M%YS-YS_MIN,M%ZS-ZS_MIN/)/D0)
    ALLOCATE(ZM%CM(0),ZM%COF(3,0),ZM%CBA(3,0))
-   DO J=1,M%N_NEIGHBORING_MESHES
-      NO = M%NEIGHBORING_MESH(J); CALL MESH_CELLS(NO,D)
+   DO NO=1,NMESHES
+      CALL MESH_CELLS(NO,D)
       IF (ANY(NINT(D/D0)/=1) .OR. ANY(NINT(D0/D)/=1)) CYCLE
+      G = NINT((/MESHES(NO)%XS-XS_MIN,MESHES(NO)%YS-YS_MIN,MESHES(NO)%ZS-ZS_MIN/)/D0)
+      GH = (/MESHES(NO)%IBAR,MESHES(NO)%JBAR,MESHES(NO)%KBAR/)
+      IF (.NOT.IN_REACH(ZM%OFF,(/M%IBAR,M%JBAR,M%KBAR/),G,GH,NINT(PL/D0))) CYCLE
       ZM%CM = [ZM%CM,NO]
-      ZM%COF = RESHAPE([ZM%COF,NINT((/MESHES(NO)%XS-XS_MIN,MESHES(NO)%YS-YS_MIN,MESHES(NO)%ZS-ZS_MIN/)/D0)], &
-                       (/3,SIZE(ZM%CM)/))
-      ZM%CBA = RESHAPE([ZM%CBA,MESHES(NO)%IBAR,MESHES(NO)%JBAR,MESHES(NO)%KBAR],(/3,SIZE(ZM%CM)/))
+      ZM%COF = RESHAPE([ZM%COF,G],(/3,SIZE(ZM%CM)/))
+      ZM%CBA = RESHAPE([ZM%CBA,GH],(/3,SIZE(ZM%CM)/))
+   ENDDO
+ENDDO
+ALLOCATE(OPR(0))
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   DO J=1,SIZE(Z(NM)%CM)
+      I = PROCESS(Z(NM)%CM(J))
+      IF (I/=MY_RANK .AND. .NOT.ANY(OPR==I)) OPR = [OPR,I]
    ENDDO
 ENDDO
 
@@ -6369,7 +6382,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
 ENDDO
 DEALLOCATE(RBF)
 CALL TRAFFIC
-DEALLOCATE(Z,IT,SBF)
+DEALLOCATE(Z,IT,SBF,OPR)
 
 CONTAINS
 
@@ -6395,8 +6408,25 @@ INTEGER :: GO(3)
 GO = WRAP(NC+Z(NX)%OFF)
 END FUNCTION GC
 
+LOGICAL FUNCTION IN_REACH(OA,NA,OB,NB,NL)
+! Whether two blocks of cells of the lattice (offsets OA and OB, NA and NB cells per axis) are at most REACH cells apart
+! along each axis, across periodic boundaries (NL cells along the domain).
+INTEGER, INTENT(IN) :: OA(3),NA(3),OB(3),NB(3),NL(3)
+INTEGER :: AA,GP,SH
+IN_REACH = .TRUE.
+DO AA=IAXIS,KAXIS
+   GP = MAX(0,OB(AA)-OA(AA)-NA(AA),OA(AA)-OB(AA)-NB(AA))
+   IF (PER(AA)) THEN
+      DO SH=-NL(AA),NL(AA),2*NL(AA)
+         GP = MIN(GP,MAX(0,OB(AA)+SH-OA(AA)-NA(AA),OA(AA)-OB(AA)-SH-NB(AA)))
+      ENDDO
+   ENDIF
+   IF (GP>REACH) IN_REACH = .FALSE.
+ENDDO
+END FUNCTION IN_REACH
+
 INTEGER FUNCTION OWNER(NX,GI)
-! The mesh, of mesh NX and those next to it with its cell sizes, that has cell GI of the lattice; 0 if none.
+! The mesh, of mesh NX and the meshes of its cell sizes within its reach, that has cell GI of the lattice; 0 if none.
 INTEGER, INTENT(IN) :: NX,GI(:)
 INTEGER :: JJ
 OWNER = 0
@@ -6636,7 +6666,7 @@ END SUBROUTINE SORT_PAIR
 
 SUBROUTINE XCHG(NW,NB,B,NRX,RX)
 ! The records B(:,1:NB), each for the mesh B(1,:): those for meshes of other processes go through
-! CC_GRID_SEAM_EXCHANGE. RX(:,1:NRX): the records for meshes of this process, received ones first.
+! CC_GRID_SEAM_EXCHANGE, among the peers OPR. RX(:,1:NRX): the records for meshes of this process, received ones first.
 INTEGER, INTENT(IN) :: NW,NB
 REAL(EB), INTENT(IN) :: B(:,:)
 INTEGER, INTENT(OUT) :: NRX
@@ -6649,7 +6679,7 @@ DO II=1,NB
    IF (PROCESS(NINT(B(1,II)))==MY_RANK) CYCLE
    NX = NX+1; BX(:,NX) = B(1:NW,II); DX(NX) = PROCESS(NINT(B(1,II)))
 ENDDO
-CALL CC_GRID_SEAM_EXCHANGE(NW,NX,BX,DX,NRX,R0)
+CALL CC_GRID_SEAM_EXCHANGE(NW,NX,BX,DX,NRX,R0,PEERS=OPR)
 ALLOCATE(RX(NW,MAX(1,NRX+NB-NX))); RX(:,1:NRX) = R0(:,1:NRX)
 DO II=1,NB
    IF (PROCESS(NINT(B(1,II)))/=MY_RANK) CYCLE
@@ -6847,7 +6877,7 @@ DO II=1,NQS
       KK = KK+1; DQ(KK) = IT(4,II); BQ(:,KK) = SBF(:,II)
    ENDIF
 ENDDO
-CALL CC_GRID_SEAM_EXCHANGE(9,KK,BQ,DQ,NRR,RQ)
+CALL CC_GRID_SEAM_EXCHANGE(9,KK,BQ,DQ,NRR,RQ,PEERS=OPR)
 ALLOCATE(SRC(3,NRR+NLQ),O3R_SDEST(NRR))
 DO II=1,NRR+NLQ
    IF (II<=NRR) THEN
