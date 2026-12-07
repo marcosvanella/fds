@@ -17573,17 +17573,16 @@ SUBROUTINE GET_FV_L2_DIFFUSIVE_VECTOR(NM,N)
 ! Assemble the scalar diffusion row from canonical FV faces. ADD_FV_L2_SCALAR_RHS no-ops IUNK<1
 ! (boundary / unnumbered). Regular implicit halo outside the FV map stays on the Cartesian path.
 INTEGER, INTENT(IN) :: NM,N
-INTEGER :: IF_,AX,IUNK,OWN_NM,NBR_NM,IW
+INTEGER :: IF_,AX,IUNK,IW
 REAL(EB) :: ORIENT,AREA,ZF
 TYPE(CC_FV_TYPE), POINTER :: FV
 
 FV=>MESHES(NM)%FV
 DO IF_=1,FV%FACE%N_INT
    IF (FV%FACE%ROLE(IF_)/=CC_FACE_ROLE_EXTERNAL) CYCLE
-   OWN_NM=FV%FACE%OWNER_CV_NM(IF_); NBR_NM=FV%FACE%NBR_CV_NM(IF_)
-   ! A remote face is added by the lower of its meshes, a remote RC face by the mesh of its cut side (on the other
-   ! it is an RGGAS row with no regular-face source, whose flux is zero).
-   IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. FV%FACE%FTYPE(IF_)/=CC_FTYPE_RCGAS .AND. NM/=MIN(OWN_NM,NBR_NM)) CYCLE
+   ! A remote face is added by the lower of the two meshes that hold it, a remote RC face by the mesh of its cut side
+   ! (on the other it is an RGGAS row with no regular-face source, whose flux is zero).
+   IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. FV%FACE%FTYPE(IF_)/=CC_FTYPE_RCGAS .AND. NM>FV%FACE%PARTNER_NM(IF_)) CYCLE
    IW = FV%FACE%IWC(IF_)
    IF (IW>0) THEN
       IF (WALL(IW)%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
@@ -26960,7 +26959,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       IF (FV%FACE%FTYPE(IF_)==CC_FTYPE_RGGAS) CYCLE
       OWN_NM = FV%FACE%OWNER_CV_NM(IF_); NBR_NM = FV%FACE%NBR_CV_NM(IF_); NBR_CV = FV%FACE%NBR_CV(IF_)
       IF (NBR_NM<1 .OR. NBR_CV<1) CYCLE
-      IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. NM/=MIN(OWN_NM,NBR_NM)) CYCLE
+      IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. NM>FV%FACE%PARTNER_NM(IF_)) CYCLE   ! once, by the lower holder
       IROW = FV%FACE%UNKH_OWN(IF_); ICOL = FV%FACE%UNKH_NBR(IF_)
       IF (MIN(IROW,ICOL)<1 .OR. IROW==ICOL) CYCLE
       IZ = FV%FACE%ZONE_OWN(IF_); JZ = FV%FACE%ZONE_NBR(IF_)
@@ -27214,7 +27213,7 @@ END SUBROUTINE BEGIN_FV_L2_THERMODYNAMIC_ROWS
 SUBROUTINE CC_FV_ADD_DIFFUSION_FACE(NM,IF_)
 ! One finished diffusion face, added where the flux was computed.
 INTEGER, INTENT(IN) :: NM,IF_
-INTEGER :: AX,IW,IREG,IS,OWN_NM,NBR_NM
+INTEGER :: AX,IW,IREG,IS
 REAL(EB) :: ORIENT,AREA,HF
 REAL(EB) :: ZF(1:N_TOTAL_SCALARS)
 TYPE(MESH_TYPE), POINTER :: M
@@ -27225,12 +27224,10 @@ M=>MESHES(NM)
 FV=>M%FV
 IF (IF_>FV%FACE%N_INT) RETURN
 IF (FV%FACE%ROLE(IF_)/=CC_FACE_ROLE_EXTERNAL) RETURN
-OWN_NM=FV%FACE%OWNER_CV_NM(IF_)
-NBR_NM=FV%FACE%NBR_CV_NM(IF_)
-! A remote face is added by the lower of its meshes, a remote RC face by the mesh of its cut side (on the other it is
-! an RGGAS row with no regular-face source, which computes nothing).
+! A remote face is added by the lower of the two meshes that hold it, a remote RC face by the mesh of its cut side (on
+! the other it is an RGGAS row with no regular-face source, which computes nothing).
 IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. FV%FACE%FTYPE(IF_)/=CC_FTYPE_RCGAS) THEN
-   IF (NM/=MIN(OWN_NM,NBR_NM)) RETURN
+   IF (NM>FV%FACE%PARTNER_NM(IF_)) RETURN
 ENDIF
 SELECT CASE(FV%FACE%FTYPE(IF_))
 CASE(CC_FTYPE_RGGAS)
@@ -27333,18 +27330,18 @@ SUBROUTINE CC_FV_ADD_ADVECTIVE_FACE(NM,IF_,FLUX)
 ! One finished explicit advective face, added where the flux was computed.
 INTEGER, INTENT(IN) :: NM,IF_
 REAL(EB), INTENT(IN) :: FLUX
-INTEGER :: IUNK,OWN_NM,NBR_NM,NBR_CV
+INTEGER :: IUNK,NBR_NM,NBR_CV
 REAL(EB) :: ORIENT,AF,ADV_RHS
 TYPE(CC_FV_TYPE), POINTER :: FV
 
 IF (IF_<1) RETURN
 FV=>MESHES(NM)%FV
 IF (FV%FACE%ROLE(IF_)/=CC_FACE_ROLE_EXTERNAL) RETURN
-OWN_NM=FV%FACE%OWNER_CV_NM(IF_)
 NBR_NM=FV%FACE%NBR_CV_NM(IF_)
 NBR_CV=FV%FACE%NBR_CV(IF_)
+! A remote face is added by the lower of the two meshes that hold it.
 IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE) THEN
-   IF (NM/=MIN(OWN_NM,NBR_NM)) RETURN
+   IF (NM>FV%FACE%PARTNER_NM(IF_)) RETURN
 ENDIF
 ORIENT=FV%FACE%NVEC(FV%FACE%X1AXIS(IF_),IF_)
 AF=FV%FACE%FLUX_AREA(IF_)
