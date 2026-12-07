@@ -17531,7 +17531,9 @@ FV=>MESHES(NM)%FV
 DO IF_=1,FV%FACE%N_INT
    IF (FV%FACE%ROLE(IF_)/=CC_FACE_ROLE_EXTERNAL) CYCLE
    OWN_NM=FV%FACE%OWNER_CV_NM(IF_); NBR_NM=FV%FACE%NBR_CV_NM(IF_)
-   IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. NM/=MIN(OWN_NM,NBR_NM)) CYCLE
+   ! A remote face is added by the lower of its meshes, a remote RC face by the mesh of its cut side (on the other
+   ! it is an RGGAS row with no regular-face source, whose flux is zero).
+   IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. FV%FACE%FTYPE(IF_)/=CC_FTYPE_RCGAS .AND. NM/=MIN(OWN_NM,NBR_NM)) CYCLE
    IW = FV%FACE%IWC(IF_)
    IF (IW>0) THEN
       IF (WALL(IW)%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
@@ -27172,7 +27174,9 @@ IF (IF_>FV%FACE%N_INT) RETURN
 IF (FV%FACE%ROLE(IF_)/=CC_FACE_ROLE_EXTERNAL) RETURN
 OWN_NM=FV%FACE%OWNER_CV_NM(IF_)
 NBR_NM=FV%FACE%NBR_CV_NM(IF_)
-IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE) THEN
+! A remote face is added by the lower of its meshes, a remote RC face by the mesh of its cut side (on the other it is
+! an RGGAS row with no regular-face source, which computes nothing).
+IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. FV%FACE%FTYPE(IF_)/=CC_FTYPE_RCGAS) THEN
    IF (NM/=MIN(OWN_NM,NBR_NM)) RETURN
 ENDIF
 SELECT CASE(FV%FACE%FTYPE(IF_))
