@@ -8148,7 +8148,7 @@ At both cuts the inner sphere passes through the cells next to the mesh interfac
 The divergence of such a control volume, the gradient that corrects the heat flux across its skewed faces, and its momentum terms are each assembled from the parts that the two meshes hold.
 The case must reproduce the one-mesh case: two velocity components in a cell of such a control volume at the first cut and three at the second are compared with those of \ct{geom_rigid_rotation_3d_N21} every 0.5~s, with a relative tolerance of $10^{-10}$.
 The observed differences are about $10^{-14}$.
-The sphere walls of the cases 31 and 32 are read from the file \ct{Complex_Geometry/geom_sphere_cavity.bin} (\ct{BINARY_FILE}), a binary \ct{GEOM} file written by FDS from the inverted icosphere.
+The sphere walls of the cases 31 and 32 are read from the file \ct{geom_sphere_cavity.bingeom} in the folder \ct{Case_Studies/Concentric_Spheres} of the \ct{cad} repository (\ct{BINARY_FILE}), a binary \ct{GEOM} file of the inverted icosphere written by the script \ct{make_sphere_cavity.py} in that folder.
 
 \begin{figure}[ht]
 \begin{center}

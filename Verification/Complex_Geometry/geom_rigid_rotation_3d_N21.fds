@@ -14,7 +14,7 @@
 &SURF ID='OUT', COLOR='BLUE' /
 
 &GEOM ID='INNER', SURF_ID='IN', SPHERE_ORIGIN=0.013,0.027,-0.019, SPHERE_RADIUS=0.5, N_LEVELS=3 /
-&GEOM ID='OUTER', SURF_ID='OUT', BINARY_FILE='geom_sphere_cavity.bin' /
+&GEOM ID='OUTER', SURF_ID='OUT', BINARY_FILE='../../../cad/Case_Studies/Concentric_Spheres/geom_sphere_cavity.bingeom' /
 
 # Velocities in a cell of a control volume that has cells on two meshes in the three-mesh case (A, next to the mesh
 # interface at x=-0.45 m; B, next to the one at x=0.35 m), compared between the two cases.
