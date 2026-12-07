@@ -281,6 +281,8 @@ TYPE MESH_TYPE
    INTEGER, ALLOCATABLE, DIMENSION(:) :: CF_GSV,CF_PRJ !< Gas cut faces in 0:IBP1 (guard ones from CF_GSV_G); those the
                                                         !< projection updates (inside, FCVAR names them).
    INTEGER :: CF_GSV_G=1
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: CF_GSV_NOM !< (1:SIZE(CF_GSV)) mesh whose cut-face halo holds that guard face; 0: none.
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: CF_GSV_ROW !< (1:FV%FACE%N) row in that halo of each piece of such a guard face.
    INTEGER, ALLOCATABLE, DIMENSION(:,:) :: INB_SF,INB_ZF !< (I,J,K,axis): those faces by INB_PTR; all solid faces.
    INTEGER :: CFL_NSLOT=0 !< Scalar CV rows with a member here (linked-cell CFL check), as slots in global row order.
    INTEGER, ALLOCATABLE, DIMENSION(:) :: CFL_SROW !< Global row of each slot (setup only).

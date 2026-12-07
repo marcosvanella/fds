@@ -4882,8 +4882,9 @@ SUBROUTINE CC_SET_CF_HALO_LISTS
 ! Pair (NM receives, NOM sends): the interface planes are those of the cells of NOM that abut NM (IIO_R..IOR_R, which
 ! the sender holds as IIO_S..IOR_S), each a box of face indices on NOM's grid. On them, in the order plane, K, J, I,
 ! piece: every gas cut-face piece of NOM (FCVAR CC_IDCF>0, pieces 1..NFACE) and every face normal to the plane (its
-! linked velocity, else its velocity). The sender walks its own geometry, the receiver its copy MESHES(NOM): the same
-! set in the same order; the sender's piece count and position checksum are checked once against the receiver's.
+! linked velocity, else its velocity). Then the pieces only of the faces of two or more pieces of the other two axes
+! of those cells. The sender walks its own geometry, the receiver its copy MESHES(NOM): the same set in the same order;
+! the sender's piece count and position checksum are checked once against the receiver's.
 
 USE MPI_F08
 INTEGER :: NM,NOM,NS,NR,N,NLNK,ICHK,IERR
@@ -4947,25 +4948,90 @@ DO N=1,NR
    STOP_STATUS = SETUP_STOP
 ENDDO
 DEALLOCATE(CHK_S,CHK_R,REQ)
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   CALL CF_GUARD_PIECE_ROWS(NM)
+ENDDO
 
 CONTAINS
+
+SUBROUTINE CF_GUARD_PIECE_ROWS(NM)
+! Of each piece of a gas cut face of two or more pieces of the first guard layer, not normal to the interface, across
+! a conforming interface: the row in the halo of the same piece of the mesh across (the same polygon, of the nearest
+! centroid). A single piece takes its Cartesian velocity (VEL_CART/ALPHA_CF in CC_VELOCITY_BC).
+INTEGER, INTENT(IN) :: NM
+INTEGER :: LCF,ICF,ICO,AX,G,A,IW,IOR,JCF,Q,NG,IJK(IAXIS:KAXIS),IC(IAXIS:KAXIS),NB(IAXIS:KAXIS),NH(IAXIS:KAXIS)
+REAL(EB), ALLOCATABLE :: DC(:,:)
+TYPE(MESH_TYPE), POINTER :: M
+TYPE(CC_CUTFACE_TYPE), POINTER :: CA,CB
+M => MESHES(NM)
+ALLOCATE(M%CF_GSV_NOM(SIZE(M%CF_GSV)),M%CF_GSV_ROW(M%FV%FACE%N)); M%CF_GSV_NOM = 0; M%CF_GSV_ROW = 0
+NB = (/M%IBAR,M%JBAR,M%KBAR/)
+GUARD_FACE_LOOP: DO LCF=M%CF_GSV_G,SIZE(M%CF_GSV)
+   ICF = M%CF_GSV(LCF); CA => M%CUT_FACE(ICF)
+   IF (CA%NFACE<2) CYCLE GUARD_FACE_LOOP
+   IJK = CA%IJK(IAXIS:KAXIS); AX = CA%IJK(KAXIS+1)
+   NG = 0; G = 0
+   DO A=IAXIS,KAXIS
+      IF (A==AX .OR. (IJK(A)>=1 .AND. IJK(A)<=NB(A))) CYCLE
+      NG = NG+1; G = A
+   ENDDO
+   IF (NG/=1) CYCLE GUARD_FACE_LOOP
+   IC = IJK; IC(AX) = MAX(IC(AX),1)                       ! the guard cell of which the face is the high or low face
+   IOR = -G; IF (IC(G)>NB(G)) IOR = G                     ! the WALL_INDEX slot of the side of the guard cell
+   IC(G) = MIN(MAX(IC(G),1),NB(G))                        ! the cell of this mesh beside it
+   IW = M%CELL(M%CELL_INDEX(IC(IAXIS),IC(JAXIS),IC(KAXIS)))%WALL_INDEX(IOR)
+   IF (IW<1 .OR. IW>M%N_EXTERNAL_WALL_CELLS) CYCLE GUARD_FACE_LOOP
+   IF (M%WALL(IW)%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) CYCLE GUARD_FACE_LOOP
+   IF (.NOT.CC_GRID_WALL_CONFORMS(NM,IW)) CYCLE GUARD_FACE_LOOP
+   ASSOCIATE (EWC=>M%EXTERNAL_WALL(IW))
+   IF (.NOT.ALLOCATED(M%OMESH(EWC%NOM)%CFHALO_ROW0)) CYCLE GUARD_FACE_LOOP
+   NH = (/EWC%IIO_MIN,EWC%JJO_MIN,EWC%KKO_MIN/)
+   IF (IJK(AX)==0) NH(AX) = NH(AX)-1                      ! the low face of the cell across
+   ICO = MESHES(EWC%NOM)%FCVAR(NH(IAXIS),NH(JAXIS),NH(KAXIS),CC_IDCF,AX)
+   IF (ICO<1) CYCLE GUARD_FACE_LOOP
+   IF (M%OMESH(EWC%NOM)%CFHALO_ROW0(ICO)<1) CYCLE GUARD_FACE_LOOP
+   CB => MESHES(EWC%NOM)%CUT_FACE(ICO)
+   IF (CB%NFACE/=CA%NFACE) CYCLE GUARD_FACE_LOOP
+   M%CF_GSV_NOM(LCF) = EWC%NOM
+   ALLOCATE(DC(IAXIS:KAXIS,CB%NFACE))
+   DO JCF=1,CA%NFACE
+      DC = CB%XYZCEN(IAXIS:KAXIS,1:CB%NFACE)-SPREAD(CA%XYZCEN(IAXIS:KAXIS,JCF),2,CB%NFACE)
+      Q = MINLOC(SUM(DC**2,DIM=1),DIM=1)
+      M%CF_GSV_ROW(CA%FC(JCF)) = M%OMESH(EWC%NOM)%CFHALO_ROW0(ICO)+Q-1
+   ENDDO
+   DEALLOCATE(DC)
+   END ASSOCIATE
+ENDDO GUARD_FACE_LOOP
+END SUBROUTINE CF_GUARD_PIECE_ROWS
 
 SUBROUTINE CF_HALO_PLANES(IIO,JJO,KKO,IOR,PLANE)
 ! One plane per wall orientation IOR of the abutting cells, in the order -3..3: the box of the faces between those
 ! cells and the other mesh. PLANE(0,:) normal axis, (IAXIS:KAXIS,:) low and (3+IAXIS:3+KAXIS,:) high face indices.
+! Then, per orientation and per other axis A, the box of the faces of axis A of those cells, for the pieces only of
+! their faces of two or more pieces: PLANE(0,:) = -A.
 INTEGER, INTENT(IN) :: IIO(:),JJO(:),KKO(:),IOR(:)
 INTEGER, ALLOCATABLE, INTENT(OUT) :: PLANE(:,:)
-INTEGER :: LO(IAXIS:KAXIS,-3:3),HI(IAXIS:KAXIS,-3:3),IJK(IAXIS:KAXIS),N,ID
+INTEGER :: LO(IAXIS:KAXIS,-3:3),HI(IAXIS:KAXIS,-3:3),IJK(IAXIS:KAXIS),N,ID,A
 LO = HUGE(1); HI = -HUGE(1)
 DO N=1,SIZE(IOR)
    IJK = (/IIO(N),JJO(N),KKO(N)/)
-   IF (IOR(N)<0) IJK(-IOR(N)) = IJK(-IOR(N))-1
    LO(:,IOR(N)) = MIN(LO(:,IOR(N)),IJK); HI(:,IOR(N)) = MAX(HI(:,IOR(N)),IJK)
 ENDDO
-ALLOCATE(PLANE(0:6,COUNT(HI(IAXIS,:)>=LO(IAXIS,:)))); N = 0
+ALLOCATE(PLANE(0:6,3*COUNT(HI(IAXIS,:)>=LO(IAXIS,:)))); N = 0
 DO ID=-3,3
    IF (HI(IAXIS,ID)<LO(IAXIS,ID)) CYCLE
    N = N+1; PLANE(0,N) = ABS(ID); PLANE(IAXIS:KAXIS,N) = LO(:,ID); PLANE(3+IAXIS:3+KAXIS,N) = HI(:,ID)
+   IF (ID<0) THEN                                         ! the low faces of those cells
+      PLANE(-ID,N) = LO(-ID,ID)-1; PLANE(3-ID,N) = HI(-ID,ID)-1
+   ENDIF
+ENDDO
+DO ID=-3,3
+   IF (HI(IAXIS,ID)<LO(IAXIS,ID)) CYCLE
+   DO A=IAXIS,KAXIS
+      IF (A==ABS(ID)) CYCLE
+      N = N+1; PLANE(0,N) = -A; PLANE(IAXIS:KAXIS,N) = LO(:,ID); PLANE(3+IAXIS:3+KAXIS,N) = HI(:,ID)
+      PLANE(A,N) = LO(A,ID)-1
+   ENDDO
 ENDDO
 END SUBROUTINE CF_HALO_PLANES
 
@@ -4982,12 +5048,15 @@ TYPE(MESH_TYPE), POINTER :: MM
 MM => MESHES(MW)
 NCF = 0; NPF = 0; NLNK = 0; ICHK = 0
 DO IP=1,SIZE(PLANE,DIM=2)
-   AX = PLANE(0,IP)
+   AX = ABS(PLANE(0,IP))
    DO K=PLANE(KAXIS,IP),PLANE(3+KAXIS,IP)
       DO J=PLANE(JAXIS,IP),PLANE(3+JAXIS,IP)
          DO I=PLANE(IAXIS,IP),PLANE(3+IAXIS,IP)
-            NPF = NPF+1
+            IF (PLANE(0,IP)>0) NPF = NPF+1
             ICF = MM%FCVAR(I,J,K,CC_IDCF,AX)
+            IF (ICF>0 .AND. PLANE(0,IP)<0) THEN
+               IF (MM%CUT_FACE(ICF)%NFACE<2) ICF = 0          ! a single piece takes its Cartesian velocity
+            ENDIF
             IF (ICF>0) THEN
                NF = MM%CUT_FACE(ICF)%NFACE
                V = (/AX,I,J,K,NF/)
@@ -4998,7 +5067,7 @@ DO IP=1,SIZE(PLANE,DIM=2)
                IF (PRESENT(FC)) FC(NCF+1:NCF+NF) = MM%CUT_FACE(ICF)%FC(1:NF)
                NCF = NCF+NF
             ENDIF
-            IF (.NOT.SENDER) CYCLE
+            IF (.NOT.SENDER .OR. PLANE(0,IP)<0) CYCLE
             IL = CC_FV_UNKF_REG(MW,I,J,K,AX)
             IRC = MM%FCVAR(I,J,K,CC_IDRC,AX)
             IF (IL<1 .AND. IRC>0) IL = CC_FV_UNKF_RC(MW,IRC)
@@ -10420,6 +10489,7 @@ SENDING_MESH_LOOP_2: DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          ENDIF
          LL = 2*N
          DO IP=1,SIZE(M3%CF_PLANE_S,DIM=2)
+            IF (M3%CF_PLANE_S(0,IP)<0) CYCLE
             SELECT CASE(M3%CF_PLANE_S(0,IP)); CASE(IAXIS); XP => UP; CASE(JAXIS); XP => VP; CASE(KAXIS); XP => WP; END SELECT
             DO K=M3%CF_PLANE_S(KAXIS,IP),M3%CF_PLANE_S(3+KAXIS,IP)
                DO J=M3%CF_PLANE_S(JAXIS,IP),M3%CF_PLANE_S(3+JAXIS,IP)
@@ -10699,6 +10769,7 @@ RECV_MESH_LOOP: DO NOM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          M2%CFHALO_VEL_LNK = M2%REAL_RECV_PKG112(N+1:2*N)
          LL = 2*N
          DO IP=1,SIZE(M2%CF_PLANE_R,DIM=2)
+            IF (M2%CF_PLANE_R(0,IP)<0) CYCLE
             SELECT CASE(M2%CF_PLANE_R(0,IP))
             CASE(IAXIS); XP => M2%U_LNK
             CASE(JAXIS); XP => M2%V_LNK
@@ -18396,7 +18467,7 @@ LOGICAL, INTENT(IN) :: APPLY_TO_ESTIMATED_VARIABLES, DO_IBEDGES
 LOGICAL, INTENT(IN), OPTIONAL :: USE_OM_VEL_CF
 
 ! Local Variables:
-INTEGER :: IEDGE,EP,INPE,VIND
+INTEGER :: IEDGE,EP,INPE,VIND,NOM
 INTEGER :: I,J,K,II,JJ,KK,ICF,LCF,JCF,IF_,IE,IEC,I_SGN,ICD,ICD_SGN,IIF,JJF,KKF,FAXIS,ICDO,ICDO_SGN,IS
 REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: UVW_EP
 REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: DUVW_EP
@@ -18434,7 +18505,8 @@ ALLOCATE(DUVW_EP(IAXIS:KAXIS,IAXIS:KAXIS,0:INT_N_EXT_PTS,0:0))
 
 ! Ghost cut-face velocities:
 ! This is done for cut-faces that live in the first layer of ghost-cells, needed in VELOCITY_FLUX.
-! Note approximation from cartesian face velocities which have been filled in MESH_EXCHANGE before CC_END_STEP.
+! From the cartesian face velocities which have been filled in MESH_EXCHANGE before CC_END_STEP; the pieces of a face
+! of two or more pieces beside a conforming interface take those of the pieces across (cut-face halo).
 CUTFACE_LOOP : DO LCF=MESHES(NM)%CF_GSV_G,SIZE(MESHES(NM)%CF_GSV)
    ICF=MESHES(NM)%CF_GSV(LCF); CF => CUT_FACE(ICF)
    I = CF%IJK(IAXIS); J = CF%IJK(JAXIS); K = CF%IJK(KAXIS)
@@ -18449,12 +18521,15 @@ CUTFACE_LOOP : DO LCF=MESHES(NM)%CF_GSV_G,SIZE(MESHES(NM)%CF_GSV)
       CF%VEL_CRT= VEL_CART; CF%VEL_CF = VEL_CART/CF%ALPHA_CF
    ENDIF
    ! Assign same VEL_CF to all cut-face segments (VELS predictor / VEL corrector).
+   NOM = MESHES(NM)%CF_GSV_NOM(LCF)
    DO JCF=1,CF%NFACE
       IF_=CF%FC(JCF)
       IF (APPLY_TO_ESTIMATED_VARIABLES) THEN
          MESHES(NM)%FV%FACE%VELS(IF_)=CF%VEL_CF
+         IF (NOM>0) MESHES(NM)%FV%FACE%VELS(IF_)=MESHES(NM)%OMESH(NOM)%CFHALO_VELS(MESHES(NM)%CF_GSV_ROW(IF_))
       ELSE
          MESHES(NM)%FV%FACE%VEL(IF_)=CF%VEL_CF
+         IF (NOM>0) MESHES(NM)%FV%FACE%VEL(IF_)=MESHES(NM)%OMESH(NOM)%CFHALO_VEL(MESHES(NM)%CF_GSV_ROW(IF_))
       ENDIF
    ENDDO
 ENDDO CUTFACE_LOOP
