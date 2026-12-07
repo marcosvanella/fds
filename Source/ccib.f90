@@ -8582,10 +8582,10 @@ SUBROUTINE O3E_SEAM_SETUP
 ! every mesh adds them in one order. (3) The shear stresses at edges of other meshes that those control volumes read
 ! (O3E_BUILD_VISC), sent per stage by the mesh of the edge in the order of the requests.
 INTEGER, PARAMETER :: NWQ=9
-INTEGER :: NM,NOM,I,K,L,N,NS,NR,NL,KD,AX,LF,IJK(3),NB(3),SK,SX,J,Q,IW
+INTEGER :: NM,NOM,I,K,L,N,NS,NR,NL,KD,AX,LF,IJK(3),NB(3),SK,SX,J,Q,IW,ICF,ICO,NH(3)
 INTEGER, ALLOCATABLE :: DEST(:),IT(:,:),LC(:,:),SR(:,:),CNT(:),SLOT(:)
 REAL(EB) :: XQ(3),XK(3)
-REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:),DC(:,:)
 LOGICAL, ALLOCATABLE :: MK(:)
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
@@ -8832,6 +8832,34 @@ DO K=1,NR
    M%FV%O3%FMW(IW) = M%FV%O3%FMW(IW)+0.5_EB
 ENDDO
 DEALLOCATE(SB,DEST,RB)
+
+! (2d) The piece across each cut piece of a face on a mesh interface, as its place in this mesh's cut-face halo of the
+! mesh across: the same polygon, of the nearest centroid in the plane of the face. CC_MATCH_VELOCITY_FLUX and
+! CC_MATCH_VELOCITY average each piece with it.
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM)
+   ALLOCATE(M%FV%O3%CFP(M%FV%FACE%N)); M%FV%O3%CFP = 0
+   DO IW=1,M%N_EXTERNAL_WALL_CELLS
+      IF (.NOT.CC_GRID_WALL_CONFORMS(NM,IW)) CYCLE
+      ASSOCIATE (EWC=>M%EXTERNAL_WALL(IW),BC=>M%BOUNDARY_COORD(M%WALL(IW)%BC_INDEX))
+      AX = ABS(BC%IOR); IJK = (/BC%II,BC%JJ,BC%KK/); NH = (/EWC%IIO_MIN,EWC%JJO_MIN,EWC%KKO_MIN/)
+      IF (BC%IOR<0) THEN                                  ! the face on the high side of this mesh
+         IJK(AX) = IJK(AX)-1; NH(AX) = NH(AX)-1
+      ENDIF
+      ICF = M%FCVAR(IJK(1),IJK(2),IJK(3),CC_IDCF,AX); ICO = MESHES(EWC%NOM)%FCVAR(NH(1),NH(2),NH(3),CC_IDCF,AX)
+      IF (ICF>0 .AND. ICO>0) THEN
+         ASSOCIATE (FA=>M%CUT_FACE(ICF),FB=>MESHES(EWC%NOM)%CUT_FACE(ICO))
+         DO J=1,FA%NFACE
+            IF (FA%FC(J)<1) CYCLE                         ! a piece without a FACE row
+            DC = FB%XYZCEN(IAXIS:KAXIS,1:FB%NFACE)-SPREAD(FA%XYZCEN(IAXIS:KAXIS,J),2,FB%NFACE); DC(AX,:) = 0._EB
+            Q = MINLOC(SUM(DC**2,DIM=1),DIM=1)
+            M%FV%O3%CFP(FA%FC(J)) = M%OMESH(EWC%NOM)%CFHALO_ROW0(ICO)+Q-1
+         ENDDO
+         END ASSOCIATE
+      ENDIF
+      END ASSOCIATE
+   ENDDO
+ENDDO
 
 ! (3) The shear stresses at edges of other meshes, then the H of the cell across of each stiff face on a mesh
 ! interface (by the face's row there). IT(:,request) = mesh, place in STR, owner process (-1: this one).
@@ -10776,7 +10804,7 @@ INTEGER, INTENT(IN) :: NM
 
 ! Local Variables:
 INTEGER  :: NOM,II,JJ,KK,IOR,IW,IIO,JJO,KKO,ICF,JCF,ICFO,JCFO,IF_,IROW
-REAL(EB) :: T_NOW,DA_OTHER,FN_OTHER,WO
+REAL(EB) :: T_NOW,DA_OTHER,FN_OTHER,WO,FO
 TYPE (OMESH_TYPE), POINTER :: OM
 TYPE (MESH_TYPE), POINTER :: M2
 TYPE (CC_CUTFACE_TYPE), POINTER :: CFO
@@ -10987,7 +11015,11 @@ EXTERNAL_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
       CF => CUT_FACE(ICF)
       DO JCF=1,CF%NFACE
          IF_=MESHES(NM)%CUT_FACE(ICF)%FC(JCF)
-         FV%FACE%FN(IF_)=0.5_EB*(FV%FACE%FN(IF_)+FN_OTHER/DA_OTHER)
+         FO = FN_OTHER/DA_OTHER
+         IF (CC_O3E) THEN                                     ! per piece: the piece across
+            IF (FV%O3%CFP(IF_)>0) FO = OM%CFHALO_FN(FV%O3%CFP(IF_))
+         ENDIF
+         FV%FACE%FN(IF_)=0.5_EB*(FV%FACE%FN(IF_)+FO)
       ENDDO
       CF%FV = CC_FV_CUTFACE_MOM_AREA(NM,ICF,CC_FV_MOM_FN)/SUM(CF%AREA(1:CF%NFACE))
 
@@ -11012,8 +11044,8 @@ INTEGER, INTENT(IN) :: NM
 LOGICAL, INTENT(IN) :: APPLY_TO_ESTIMATED_VARIABLES,DO_U_GHOST
 
 ! Local Variables:
-INTEGER  :: NOM,II,JJ,KK,IOR,IW,IIO,JJO,KKO,ICF,JCF,IF_,ICFO,JCFO,IROW !,I,J,K,X1AXIS
-REAL(EB) :: T_NOW,DA_OTHER,VEL_OTHER,VEL_LNK_OTHER,PRFCT,NOM_CELLS
+INTEGER  :: NOM,II,JJ,KK,IOR,IW,IIO,JJO,KKO,ICF,JCF,IF_,ICFO,JCFO,IROW,IR !,I,J,K,X1AXIS
+REAL(EB) :: T_NOW,DA_OTHER,VEL_OTHER,VEL_LNK_OTHER,PRFCT,NOM_CELLS,VO
 REAL(EB) :: AU,AU1,AV,AV1,AW,AW1
 REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,VV,WW,OM_UU,OM_VV,OM_WW
 TYPE (OMESH_TYPE), POINTER :: OM
@@ -11084,7 +11116,7 @@ EXTERNAL_WALL_LOOP: DO IW=1,MESHES(NM)%N_EXTERNAL_WALL_CELLS
                      VEL_OTHER     = VEL_OTHER + &
                                      (PRFCT*OM%CFHALO_VELS(IROW)+(1._EB-PRFCT)*OM%CFHALO_VEL(IROW))*CFO%AREA(JCFO)
                      VEL_LNK_OTHER = VEL_LNK_OTHER + OM%CFHALO_VEL_LNK(IROW)*CFO%AREA(JCFO)
-                     IF (EWC%AREA_RATIO>0.9_EB) THEN ! Flux match OMESH cut-face vel.
+                     IF (EWC%AREA_RATIO>0.9_EB .AND. .NOT.CC_O3E) THEN ! Flux match OMESH cut-face vel. (CC_O3E: below)
                         IF(ICF>0) THEN
                            IF(APPLY_TO_ESTIMATED_VARIABLES) THEN
                               OM%CFHALO_VELS(IROW) = 0.5_EB*(OM%CFHALO_VELS(IROW)+CC_FV_CUTFACE_MOM(NM,ICF,JCF,CC_FV_MOM_VELS))
@@ -11148,7 +11180,7 @@ EXTERNAL_WALL_LOOP: DO IW=1,MESHES(NM)%N_EXTERNAL_WALL_CELLS
                      VEL_OTHER     = VEL_OTHER + &
                                      (PRFCT*OM%CFHALO_VELS(IROW)+(1._EB-PRFCT)*OM%CFHALO_VEL(IROW))*CFO%AREA(JCFO)
                      VEL_LNK_OTHER = VEL_LNK_OTHER + OM%CFHALO_VEL_LNK(IROW)*CFO%AREA(JCFO)
-                     IF (EWC%AREA_RATIO>0.9_EB) THEN ! Flux match OMESH cut-face vel.
+                     IF (EWC%AREA_RATIO>0.9_EB .AND. .NOT.CC_O3E) THEN ! Flux match OMESH cut-face vel. (CC_O3E: below)
                         IF(ICF>0) THEN
                            IF(APPLY_TO_ESTIMATED_VARIABLES) THEN
                               OM%CFHALO_VELS(IROW) = 0.5_EB*(OM%CFHALO_VELS(IROW)+CC_FV_CUTFACE_MOM(NM,ICF,JCF,CC_FV_MOM_VELS))
@@ -11211,7 +11243,7 @@ EXTERNAL_WALL_LOOP: DO IW=1,MESHES(NM)%N_EXTERNAL_WALL_CELLS
                      VEL_OTHER     = VEL_OTHER + &
                                      (PRFCT*OM%CFHALO_VELS(IROW)+(1._EB-PRFCT)*OM%CFHALO_VEL(IROW))*CFO%AREA(JCFO)
                      VEL_LNK_OTHER = VEL_LNK_OTHER + OM%CFHALO_VEL_LNK(IROW)*CFO%AREA(JCFO)
-                     IF (EWC%AREA_RATIO>0.9_EB) THEN ! Flux match OMESH cut-face vel.
+                     IF (EWC%AREA_RATIO>0.9_EB .AND. .NOT.CC_O3E) THEN ! Flux match OMESH cut-face vel. (CC_O3E: below)
                         IF(ICF>0) THEN
                            IF(APPLY_TO_ESTIMATED_VARIABLES) THEN
                               OM%CFHALO_VELS(IROW) = 0.5_EB*(OM%CFHALO_VELS(IROW)+CC_FV_CUTFACE_MOM(NM,ICF,JCF,CC_FV_MOM_VELS))
@@ -11275,7 +11307,7 @@ EXTERNAL_WALL_LOOP: DO IW=1,MESHES(NM)%N_EXTERNAL_WALL_CELLS
                      VEL_OTHER     = VEL_OTHER + &
                                      (PRFCT*OM%CFHALO_VELS(IROW)+(1._EB-PRFCT)*OM%CFHALO_VEL(IROW))*CFO%AREA(JCFO)
                      VEL_LNK_OTHER = VEL_LNK_OTHER + OM%CFHALO_VEL_LNK(IROW)*CFO%AREA(JCFO)
-                     IF (EWC%AREA_RATIO>0.9_EB) THEN ! Flux match OMESH cut-face vel.
+                     IF (EWC%AREA_RATIO>0.9_EB .AND. .NOT.CC_O3E) THEN ! Flux match OMESH cut-face vel. (CC_O3E: below)
                         IF(ICF>0) THEN
                            IF(APPLY_TO_ESTIMATED_VARIABLES) THEN
                               OM%CFHALO_VELS(IROW) = 0.5_EB*(OM%CFHALO_VELS(IROW)+CC_FV_CUTFACE_MOM(NM,ICF,JCF,CC_FV_MOM_VELS))
@@ -11338,7 +11370,7 @@ EXTERNAL_WALL_LOOP: DO IW=1,MESHES(NM)%N_EXTERNAL_WALL_CELLS
                      VEL_OTHER     = VEL_OTHER + &
                                      (PRFCT*OM%CFHALO_VELS(IROW)+(1._EB-PRFCT)*OM%CFHALO_VEL(IROW))*CFO%AREA(JCFO)
                      VEL_LNK_OTHER = VEL_LNK_OTHER + OM%CFHALO_VEL_LNK(IROW)*CFO%AREA(JCFO)
-                     IF (EWC%AREA_RATIO>0.9_EB) THEN ! Flux match OMESH cut-face vel.
+                     IF (EWC%AREA_RATIO>0.9_EB .AND. .NOT.CC_O3E) THEN ! Flux match OMESH cut-face vel. (CC_O3E: below)
                         IF(ICF>0) THEN
                            IF(APPLY_TO_ESTIMATED_VARIABLES) THEN
                               OM%CFHALO_VELS(IROW) = 0.5_EB*(OM%CFHALO_VELS(IROW)+CC_FV_CUTFACE_MOM(NM,ICF,JCF,CC_FV_MOM_VELS))
@@ -11401,7 +11433,7 @@ EXTERNAL_WALL_LOOP: DO IW=1,MESHES(NM)%N_EXTERNAL_WALL_CELLS
                      VEL_OTHER     = VEL_OTHER + &
                                      (PRFCT*OM%CFHALO_VELS(IROW)+(1._EB-PRFCT)*OM%CFHALO_VEL(IROW))*CFO%AREA(JCFO)
                      VEL_LNK_OTHER = VEL_LNK_OTHER + OM%CFHALO_VEL_LNK(IROW)*CFO%AREA(JCFO)
-                     IF (EWC%AREA_RATIO>0.9_EB) THEN ! Flux match OMESH cut-face vel.
+                     IF (EWC%AREA_RATIO>0.9_EB .AND. .NOT.CC_O3E) THEN ! Flux match OMESH cut-face vel. (CC_O3E: below)
                         IF(ICF>0) THEN
                            IF(APPLY_TO_ESTIMATED_VARIABLES) THEN
                               OM%CFHALO_VELS(IROW) = 0.5_EB*(OM%CFHALO_VELS(IROW)+CC_FV_CUTFACE_MOM(NM,ICF,JCF,CC_FV_MOM_VELS))
@@ -11450,17 +11482,26 @@ EXTERNAL_WALL_LOOP: DO IW=1,MESHES(NM)%N_EXTERNAL_WALL_CELLS
    ! VEL_OTHER is averaged, so assumes single cut-face per Cartesian face, single pressure zone per Cut-Cell.
    IF(ICF>0) THEN
       CF => CUT_FACE(ICF)
+      ! With CC_O3E each piece with the piece across, whose halo copy takes the mean.
       IF (APPLY_TO_ESTIMATED_VARIABLES) THEN
          DO JCF=1,CF%NFACE
             IF_=MESHES(NM)%CUT_FACE(ICF)%FC(JCF)
+            VO = VEL_OTHER/DA_OTHER; IR = 0
+            IF (CC_O3E) IR = FV%O3%CFP(IF_)
+            IF (IR>0) VO = OM%CFHALO_VELS(IR)
             FV%FACE%VEL_SAVE(IF_)=FV%FACE%VELS(IF_)
-            FV%FACE%VELS(IF_)=0.5_EB*(FV%FACE%VELS(IF_)+VEL_OTHER/DA_OTHER)
+            FV%FACE%VELS(IF_)=0.5_EB*(FV%FACE%VELS(IF_)+VO)
+            IF (IR>0) OM%CFHALO_VELS(IR) = FV%FACE%VELS(IF_)
          ENDDO
       ELSE
          DO JCF=1,CF%NFACE
             IF_=MESHES(NM)%CUT_FACE(ICF)%FC(JCF)
+            VO = VEL_OTHER/DA_OTHER; IR = 0
+            IF (CC_O3E) IR = FV%O3%CFP(IF_)
+            IF (IR>0) VO = OM%CFHALO_VEL(IR)
             FV%FACE%VEL_SAVE(IF_)=FV%FACE%VEL(IF_)
-            FV%FACE%VEL(IF_)=0.5_EB*(FV%FACE%VEL(IF_)+VEL_OTHER/DA_OTHER)
+            FV%FACE%VEL(IF_)=0.5_EB*(FV%FACE%VEL(IF_)+VO)
+            IF (IR>0) OM%CFHALO_VEL(IR) = FV%FACE%VEL(IF_)
          ENDDO
       ENDIF
       DO JCF=1,CF%NFACE
