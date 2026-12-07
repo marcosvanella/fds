@@ -8482,6 +8482,19 @@ The second case cuts the domain into eight meshes at $x=0$, $y=0$ and $z=0$, one
 Temperatures, tracer mass fractions and velocities at four points near the block, the convective heat flow into the heated face, the volume means of temperature and tracer mass fraction and the kinetic energy are compared with those of the one-mesh case every 0.05~s from $t=0.05$~s, with a relative tolerance of $10^{-10}$; the observed differences are below $3 \times 10^{-12}$.
 The total and tracer masses of the mass files are compared the same way; on one mesh and on eight they change by less than $5 \times 10^{-14}$ of their initial values.
 
+\subsection{Side Jet on a Turned Block Turning from Blowing to Suction, across Mesh Interfaces}
+\label{geom_wall_jet_reversal}
+
+A jet on a face of a \ct{GEOM} block blows, stops and sucks, next to cut cells that are slivers and lie on and beside three mesh interfaces.
+In the cases \ct{geom_wall_jet_reversal_N16_1mesh} and \ct{geom_wall_jet_reversal_N16_8mesh} a block 0.28~m by 0.40~m by 0.20~m, its edges turned 6 to 8 degrees from the grid lines, sits at the corner where the planes $x=0$, $y=0$ and $z=0$ meet, in a cube 0.8~m on a side with open sides, on a grid of 5~cm cells.
+The background gas has the molecular weight of air; the jets leave the faces at an angle.
+The top face blows tracer gas (molecular weight 44, mass fraction 0.3) at 70~$^\circ$C, the bottom face sucks, and a side face near $x=0$ blows background gas at a velocity that rises to 0.06~m/s at 0.2~s and falls linearly to a suction of 0.06~m/s at 0.6~s.
+Each cut cell carries its own species and energy, and a redistribution of the increments of its small cells keeps the update stable.
+The time step is fixed at 0.01~s and the cases run for 1~s.
+The second case cuts the domain into eight meshes at $x=0$, $y=0$ and $z=0$, one per process.
+Temperatures, tracer mass fractions and velocities at points near the block, the volume means of temperature and tracer mass fraction, the largest speed, and the total and tracer masses of the mass files are compared with those of the one-mesh case every 0.01~s from $t=0.05$~s, with a relative tolerance of $10^{-10}$; the observed differences are below $5 \times 10^{-12}$.
+The tracer mass of the eight-mesh case, with the mass fractions clipped to the interval from 0 to 1, is compared with the unclipped (lumped) one: a negative tracer density anywhere makes them differ.
+
 \subsection{Turned Blocks at the Walls of a Box, on Thin Meshes}
 \label{sec:geom_turned_blocks_walls}
 
