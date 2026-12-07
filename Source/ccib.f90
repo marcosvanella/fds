@@ -19458,7 +19458,7 @@ PRFCT = 0._EB; IF(APPLY_TO_ESTIMATED_VARIABLES) PRFCT=1._EB
 WHERE(FCVAR(0:IBAR,1:JBAR,1:KBAR,CC_FGSC,IAXIS)==CC_SOLID) FVX(0:IBAR,1:JBAR,1:KBAR) = 0._EB
 WHERE(FCVAR(1:IBAR,0:JBAR,1:KBAR,CC_FGSC,JAXIS)==CC_SOLID) FVY(1:IBAR,0:JBAR,1:KBAR) = 0._EB
 WHERE(FCVAR(1:IBAR,1:JBAR,0:KBAR,CC_FGSC,KAXIS)==CC_SOLID) FVZ(1:IBAR,1:JBAR,0:KBAR) = 0._EB
-IF (CC_O3E) THEN                     ! the cut-cell region's own force replaces head's corrections and copy below
+IF (CC_O3E) THEN                     ! the cut-cell region's own force replaces the gravity corrections and FN copy below
    CALL CC_O3E_FORCE_A(NM,DT,GX,GY,GZ,FB)
    T_USED(14) = T_USED(14) + CURRENT_TIME() - TNOW
    RETURN
@@ -19645,10 +19645,10 @@ END SUBROUTINE CC_VELOCITY_FLUX
 
 
 SUBROUTINE CC_O3E_FORCE_A(NM,DT,GX,GY,GZ,FB)
-! Called per stage by CC_VELOCITY_FLUX after FVX, FVY, FVZ are copied to FN: the force of the cut-cell momentum on the
-! faces of the cut-cell region of mesh NM (rotational, viscous and wall terms, gravity with the components GX, GY, GZ of
-! the stage, and the direct force FB per axis), and the velocity it gives without the pressure term, implicit on the
-! faces whose wall term is stiff.
+! Called per stage by CC_VELOCITY_FLUX in place of its gravity corrections and its copy of FVX, FVY, FVZ to FN (FN is
+! set later, by CC_O3E_FORCE_B): the force of the cut-cell momentum on the faces of the cut-cell region of mesh NM
+! (rotational, viscous and wall terms, gravity with the components GX, GY, GZ of the stage, and the direct force FB per
+! axis), and the velocity it gives without the pressure term, implicit on the faces whose wall term is stiff.
 INTEGER, INTENT(IN) :: NM
 TYPE(MESH_TYPE), POINTER :: M
 REAL(EB), INTENT(IN) :: DT,GX(0:IBAR_MAX),GY(0:IBAR_MAX),GZ(0:IBAR_MAX),FB(3)
