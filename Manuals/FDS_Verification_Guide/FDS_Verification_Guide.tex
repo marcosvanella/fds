@@ -8470,6 +8470,18 @@ The tracer mass fraction at eight points near the block and its volume mean are 
 The diffusion must also keep the mass fractions non-negative: the tracer mass of the mass file computed from the mass fractions clipped to the interval from 0 to 1 is compared with the mass computed from the unclipped values, with a relative tolerance of $10^{-10}$, and the two are equal.
 The tracer mass changes by less than $5 \times 10^{-15}$ of its initial value on one mesh and on eight.
 
+\subsection{Warm Tracer Rising around a Heated Turned Block across Mesh Interfaces}
+\label{geom_warm_tracer_rise}
+
+A cloud of warm tracer gas spreads and rises around a \ct{GEOM} block whose cut cells lie on and next to three mesh interfaces, so that heat and species cross the interfaces through cut cells.
+In the cases \ct{geom_warm_tracer_rise_N16_1mesh} and \ct{geom_warm_tracer_rise_N16_8mesh} a block 0.34~m by 0.26~m by 0.13~m, its edges turned 13 to 27 degrees from the grid lines, sits across the planes $x=0$, $y=0$ and $z=0$ in a closed cube 0.8~m on a side, on a grid of 5~cm cells, with gravity.
+The top face of the block is held at 70~$^\circ$C, the other walls at the ambient temperature of 20~$^\circ$C.
+At the start, a cube 0.25~m on a side that holds part of the top of the block contains tracer gas of molecular weight 44 at a mass fraction of 0.3 and a temperature of 60~$^\circ$C; the rest of the domain is air.
+The time step is fixed at 0.01~s and the cases run for 1~s.
+The second case cuts the domain into eight meshes at $x=0$, $y=0$ and $z=0$, one per process.
+Temperatures, tracer mass fractions and velocities at four points near the block, the convective heat flow into the heated face, the volume means of temperature and tracer mass fraction and the kinetic energy are compared with those of the one-mesh case every 0.05~s from $t=0.05$~s, with a relative tolerance of $10^{-10}$; the observed differences are below $3 \times 10^{-12}$.
+The total and tracer masses of the mass files are compared the same way; on one mesh and on eight they change by less than $5 \times 10^{-14}$ of their initial values.
+
 \newpage
 
 \section{Geometry Tests Involving Heat and Mass Transfer}
