@@ -1,20 +1,26 @@
 &HEAD CHID='geom_couette_3d_N42_ref', TITLE='Complex Geometry: exact flow 32, spherical Couette (Stokes) flow between concentric GEOM spheres, inner sphere turning, N=42, reference with the previous cut-cell momentum.' /
 
-# PERIODIC_TEST=32: initial velocity and wall velocity from the exact solution; the face velocities and their exact values are
+# PERIODIC_TEST=32: the gas starts at rest, the walls move as in the exact solution; the face velocities and their exact values are
 # written to geom_couette_3d_N42_ref_mms_m1_s<step>.csv at MMS_TIMER (see Utilities/Python/scripts/geom_exact_flows_error.py).
+# The exact solution is for spheres of radius 0.5 m and 1 m. FDS builds the inner sphere (N_LEVELS=3) and the cavity from flat
+# facets, and their volumes are 0.99131 and 0.99782 of those of the spheres, which puts the walls at the wrong mean radii. The inner
+# radius is therefore scaled to 0.501456 m (by 1.002912) and the vertices of the cavity by 1.000728, so that the polyhedra have
+# the volumes of the spheres (geom_sphere_cavity_volume.bingeom).
+# VISCOSITY is dynamic: nu = 0.5 m2/s, a Reynolds number Omega*R1*(R2-R1)/nu of 0.1. At this Reynolds number the flow is the
+# Stokes flow of the exact solution, and it is steady at T_END, two viscous times (R2-R1)**2/nu = 0.5 s.
 &MESH IJK=21,21,21, XB=-1.05,0.,-1.05,0.,-1.05,0., MULT_ID='MESH' /
 &MULT ID='MESH', DX=1.05, DY=1.05, DZ=1.05, I_UPPER=1, J_UPPER=1, K_UPPER=1 /
-&TIME T_END=40 /
+&TIME T_END=1 /
 &MISC PERIODIC_TEST=32, SIMULATION_MODE='DNS', NOISE=.FALSE., STRATIFICATION=.FALSE., GVEC=0.,0.,0., TMPA=20. /
 &PRES SOLVER='UGLMAT' /
 &RADI RADIATION=.FALSE. /
-&DUMP MMS_TIMER=39.999, NFRAMES=10, DIAGNOSTICS_INTERVAL=1000 /
+&DUMP MMS_TIMER=0.999, NFRAMES=10, DIAGNOSTICS_INTERVAL=1000 /
 
-&SPEC ID='GAS', BACKGROUND=.TRUE., MW=28.97, VISCOSITY=0.00602158108 /
+&SPEC ID='GAS', BACKGROUND=.TRUE., MW=28.97, VISCOSITY=0.602158108 /
 &SURF ID='IN',  COLOR='RED' /
 &SURF ID='OUT', COLOR='BLUE' /
 
-&GEOM ID='INNER', SURF_ID='IN', SPHERE_ORIGIN=0.013,0.027,-0.019, SPHERE_RADIUS=0.5, N_LEVELS=3 /
-&GEOM ID='OUTER', SURF_ID='OUT', BINARY_FILE='../../../cad/Case_Studies/Concentric_Spheres/geom_sphere_cavity.bingeom' /
+&GEOM ID='INNER', SURF_ID='IN', SPHERE_ORIGIN=0.013,0.027,-0.019, SPHERE_RADIUS=0.501456, N_LEVELS=3 /
+&GEOM ID='OUTER', SURF_ID='OUT', BINARY_FILE='../../../cad/Case_Studies/Concentric_Spheres/geom_sphere_cavity_volume.bingeom' /
 
 &TAIL /

@@ -8099,8 +8099,11 @@ For \ct{PERIODIC_TEST=37} a body force per unit mass $\dot\Omega\,\mathbf{a}\tim
 Eq.~\eqref{eq:exact37} is a solution (the walls follow the rotation).
 The azimuthal flows of the cylinders, Eqs.~\eqref{eq:exact33} and \eqref{eq:exact37}, and the channel and uniform flows are exact
 solutions of the Navier--Stokes equations at any viscosity.
-Equation~\eqref{eq:exact32} is the exact solution of the Stokes problem; at the viscosity of the decks the difference to the
-Navier--Stokes solution is not quantified here.
+Equation~\eqref{eq:exact32} is the exact solution of the Stokes problem.
+The decks of case 32 have the kinematic viscosity $\nu=0.5$~m$^2$/s (\ct{VISCOSITY=0.602158108}~kg/(m\,s)), which gives a Reynolds number $\Omega R_1(R_2-R_1)/\nu$ of 0.1,
+so that the convective terms are small and the flow of the deck is the Stokes flow.
+The flow is steady at $T_{END}=1$~s, two viscous times $(R_2-R_1)^2/\nu=0.5$~s: the error of Eq.~\eqref{eq:exact32}
+at $t=0.8$~s and at $t=1$~s agree to three digits for all grids.
 Equation~\eqref{eq:exact34} is an exact steady solution: the end walls blow and suck the parabolic profile, and the pressure
 gradient that holds it is set by the pressure solver.
 
@@ -8116,7 +8119,7 @@ used to normalize the error. Decks: \ct{Complex_Geometry/geom_<name>_N<N>.fds} a
 \ct{PERIODIC_TEST} & \ct{<name>} & Geometry & $N$ & $\nu$ (m$^2$/s) & $T_{END}$ (s) & $U_w$ (m/s) \\
 \midrule
 31 & \ct{rigid_rotation_3d}      & spheres  & 21, 42     & 0.005   & 10  & 0.1 \\
-32 & \ct{couette_3d}   & spheres  & 21, 42     & 0.005   & 40  & 0.1 \\
+32 & \ct{couette_3d}   & spheres  & 21, 42     & 0.5     & 1   & 0.1 \\
 33 & \ct{couette_2d}    & annulus  & 24, 48, 96 & 0.001   & 100 & 0.2 \\
 34 & \ct{poiseuille_2d_30deg} & channel  & 4, 8, 16   & 1.5E-5  & 6   & 1 \\
 35 & \ct{uniform_flow_2d}    & annulus  & 24, 48, 96 & 0.01    & 20  & 0.2 \\
@@ -8148,7 +8151,20 @@ At both cuts the inner sphere passes through the cells next to the mesh interfac
 The divergence of such a control volume, the gradient that corrects the heat flux across its skewed faces, and its momentum terms are each assembled from the parts that the two meshes hold.
 The case must reproduce the one-mesh case: two velocity components in a cell of such a control volume at the first cut and three at the second are compared with those of \ct{geom_rigid_rotation_3d_N21} every 0.5~s, with a relative tolerance of $10^{-10}$.
 The observed differences are about $10^{-14}$.
-The sphere walls of the cases 31 and 32 are read from the file \ct{geom_sphere_cavity.bingeom} in the folder \ct{Case_Studies/Concentric_Spheres} of the \ct{cad} repository (\ct{BINARY_FILE}), a binary \ct{GEOM} file of the inverted icosphere written by the script \ct{make_sphere_cavity.py} in that folder.
+The sphere walls of the cases 31 and 32 are read from files in the folder \ct{Case_Studies/Concentric_Spheres} of the \ct{cad} repository (\ct{BINARY_FILE}), binary \ct{GEOM} files of the inverted icosphere written by the script \ct{make_sphere_cavity.py} in that folder:
+\ct{geom_sphere_cavity.bingeom} for case 31 and \ct{geom_sphere_cavity_volume.bingeom} for case 32.
+
+A polyhedron of flat facets has less volume than the sphere whose vertices it joins.
+In the decks of case 32 the inner sphere (\ct{N_LEVELS=3}, 1280 facets) has 0.99131 of the volume of the sphere of radius $R_1$ and the cavity
+(5120 facets) has 0.99782 of the volume of the sphere of radius $R_2$.
+The inner sphere turns as a rigid body, so the flow between the polyhedra is, to first order, the flow between two spheres of the radii that give
+the polyhedra their volumes, and the torque on the inner sphere changes by $3R_2^3/(R_2^3-R_1^3)=3.4$ times the relative change of $R_1$.
+Facets inscribed in the spheres would therefore leave an error of first order, which does not fall with the grid spacing, in the comparison with Eq.~\eqref{eq:exact32}.
+The decks of case 32 scale the polyhedra to the volumes of the spheres instead: the radius of the inner sphere is 0.501456~m ($R_1$ times 1.002912),
+and \ct{geom_sphere_cavity_volume.bingeom} holds the facets of the cavity with their vertices moved out from the center by the factor 1.000728.
+The volume scaling adds no facet.
+With these decks the $L_1$ error of the per-piece scheme is $1.8\times10^{-3}$ at $N=21$ and $5.0\times10^{-4}$ at $N=42$, an order of 1.8,
+and the error of the reference scheme is $1.7\times10^{-2}$ and $9.0\times10^{-3}$, an order of 0.9.
 
 \begin{figure}[ht]
 \begin{center}
@@ -8158,7 +8174,7 @@ The sphere walls of the cases 31 and 32 are read from the file \ct{geom_sphere_c
 \end{tabular*}
 \end{center}
 \caption[Exact flows between spheres, \ct{PERIODIC_TEST}=31, 32]{Error of the normal face velocity between two \ct{GEOM} spheres as a function of grid spacing.
-(Left) rigid rotation, \ct{PERIODIC_TEST=31}, $t=10$ s. (Right) spherical Couette flow, \ct{PERIODIC_TEST=32}, $t=40$ s.}
+(Left) rigid rotation, \ct{PERIODIC_TEST=31}, $t=10$ s. (Right) spherical Couette flow, \ct{PERIODIC_TEST=32}, $t=1$ s.}
 \label{fig:geom_exact_flows_spheres}
 \end{figure}
 
