@@ -28386,7 +28386,8 @@ IF (AX/=KAXIS .AND. (KK<1 .OR. KK>M%KBAR)) L2_FACE_IS_GUARD = .TRUE.
 END FUNCTION L2_FACE_IS_GUARD
 
 LOGICAL FUNCTION L2_NBR_SKIP(AX,IDX,II,JJ,KK)
-! Out of 1:BAR is skipped, except the first conforming interpolated guard at L2.
+! Out of 1:BAR is skipped, except the first conforming interpolated guard at L2. The boundary is that of the cell beside
+! face II,JJ,KK in the mesh: index 0 on the face's own axis is the low plane of the mesh, the cell beside it is 1.
 INTEGER, INTENT(IN) :: AX,IDX,II,JJ,KK
 INTEGER :: ILO,IHI,IC,IW,IOR
 L2_NBR_SKIP = .TRUE.
@@ -28405,15 +28406,12 @@ IF (IDX>=ILO .AND. IDX<=IHI) THEN
    RETURN
 ENDIF
 IF (IDX/=0 .AND. IDX/=IHI+1) RETURN
-IF (II<1 .OR. II>M%IBAR) RETURN
-IF (JJ<1 .OR. JJ>M%JBAR) RETURN
-IF (KK<1 .OR. KK>M%KBAR) RETURN
 IF (IDX==0) THEN
    IOR = -AX
 ELSE
    IOR = AX
 ENDIF
-IC = M%CELL_INDEX(II,JJ,KK)
+IC = M%CELL_INDEX(MAX(II,1),MAX(JJ,1),MAX(KK,1))
 IF (IC<1) RETURN
 IW = M%CELL(IC)%WALL_INDEX(IOR)
 IF (IW<1) RETURN
