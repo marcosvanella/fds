@@ -28344,6 +28344,10 @@ REAL(EB), ALLOCATABLE,DIMENSION(:)   :: FACE_AREA,FACEARAUX
 INTEGER, PARAMETER :: NFR=11
 INTEGER, ALLOCATABLE, DIMENSION(:,:) :: GI
 REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: GR,REC
+TYPE GUARD_HELD_TYPE
+   LOGICAL, ALLOCATABLE :: H(:,:,:,:)   !< Faces of the first guard layer that another mesh holds (I,J,K,axis)
+END TYPE GUARD_HELD_TYPE
+TYPE(GUARD_HELD_TYPE), ALLOCATABLE :: GH(:)
 
 SIZE_FACE = 20; ALLOCATE(FACE_LIST(4,SIZE_FACE),FACE_AREA(SIZE_FACE),REC(NFR,64))
 NREC = 0
@@ -28418,6 +28422,9 @@ MESH_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
 ENDDO MESH_LOOP
 
 ! 2. Link small faces. Each mesh walks its own pieces and records; every process applies all records the same way.
+! A regular face of the guard layer is a target only if a mesh holds it: the cut-cell region of the mesh across does not
+! reach across a periodic boundary, so it can stop short of a face next to this mesh's cut cells.
+CALL GUARD_FACES_HELD
 CALL L2G_BUILD
 DO ILINK=1,N_LINK_ATTMP_F
    IF (ALL(GI(7,1:GN)>0 .OR. GI(1,1:GN)/=CC_FTYPE_CFGAS)) EXIT
@@ -28431,6 +28438,7 @@ DO ILINK=1,N_LINK_ATTMP_F
    ENDDO
    CALL L2G_APPLY(.FALSE.)
 ENDDO
+DEALLOCATE(GH)
 NREC = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM)
@@ -28574,6 +28582,93 @@ IF (ABS(M%EXTERNAL_WALL(IW)%AREA_RATIO-1._EB)>1.E-10_EB) RETURN
 L2_NBR_SKIP = .FALSE.
 END FUNCTION L2_NBR_SKIP
 
+LOGICAL FUNCTION REGULAR_TARGET()
+! Whether the face IIO,JJO,KKO of axis X1AXIS is a regular gas face that a mesh holds: one in mesh NM, or one of its
+! guard layer that another mesh holds.
+REGULAR_TARGET = M%FCVAR(IIO,JJO,KKO,CC_FGSC,X1AXIS)==CC_GASPHASE
+IF (REGULAR_TARGET .AND. L2_FACE_IS_GUARD(X1AXIS,IIO,JJO,KKO)) REGULAR_TARGET = GH(NM)%H(IIO,JJO,KKO,X1AXIS)
+END FUNCTION REGULAR_TARGET
+
+SUBROUTINE GUARD_FACES_HELD
+! GH(NM)%H: the faces of the first guard layer of mesh NM, across a mesh face whose cells match one to one, that a mesh
+! holds as a regular FACE row or an RC face. In a first pass each mesh sends those among the faces of its cells next to
+! the other mesh. A face on the plane of the mesh face, beyond an edge of the other mesh, can be held by a third mesh,
+! which only the mesh across knows after the first pass: it sends them in a second pass.
+INTEGER :: AX,A0,S,NS,NR,N,PASS,NC(3),NG(3),NF(3),NT(3),NB(3)
+INTEGER, ALLOCATABLE :: DEST(:)
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)               ! a record: mesh across, face (I,J,K), axis, process
+TYPE(EXTERNAL_WALL_TYPE), POINTER :: EW
+TYPE(BOUNDARY_COORD_TYPE), POINTER :: BCW
+ALLOCATE(GH(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM)
+   ALLOCATE(GH(NM)%H(0:M%IBP1,0:M%JBP1,0:M%KBP1,IAXIS:KAXIS)); GH(NM)%H = .FALSE.
+ENDDO
+ALLOCATE(SB(6,64))
+DO PASS=1,2
+   NS = 0
+   DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+      M => MESHES(NM)
+      IF (.NOT.ALLOCATED(M%FV%FACE%FTYPE) .OR. .NOT.ALLOCATED(M%FCVAR)) CYCLE     ! no FACE rows
+      DO IW=1,M%N_EXTERNAL_WALL_CELLS
+         IF (M%WALL(IW)%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) CYCLE
+         IF (.NOT.CC_GRID_WALL_CONFORMS(NM,IW)) CYCLE
+         EW => M%EXTERNAL_WALL(IW); BCW => M%BOUNDARY_COORD(M%WALL(IW)%BC_INDEX); A0 = ABS(BCW%IOR)
+         NC = (/BCW%IIG,BCW%JJG,BCW%KKG/)
+         NG = (/EW%IIO_MIN,EW%JJO_MIN,EW%KKO_MIN/); NG(A0) = NG(A0)+SIGN(1,BCW%IOR)
+         NB = (/MESHES(EW%NOM)%IBAR,MESHES(EW%NOM)%JBAR,MESHES(EW%NOM)%KBAR/)
+         DO AX=IAXIS,KAXIS
+            IF (AX==A0) CYCLE
+            IF (PASS==1) THEN
+               DO S=0,1                                   ! the low and high face of axis AX of the cell
+                  NF = NC; NF(AX) = NC(AX)-1+S; NT = NG; NT(AX) = NG(AX)-1+S
+                  IF (FACE_HELD(NF,AX)) CALL GUARD_FACE_SEND(EW%NOM,NT,AX,NS,SB)
+               ENDDO
+            ELSE
+               DO S=-1,1,2                                ! the face of axis A0 on the plane, beyond an edge
+                  IF (NG(AX)+S>=1 .AND. NG(AX)+S<=NB(AX)) CYCLE
+                  NF = NC; NF(AX) = NC(AX)+S; NF(A0) = NC(A0)-MERGE(1,0,BCW%IOR>0)
+                  NT = NG; NT(AX) = NG(AX)+S; NT(A0) = NG(A0)-MERGE(1,0,BCW%IOR>0)
+                  IF (FACE_HELD(NF,A0)) CALL GUARD_FACE_SEND(EW%NOM,NT,A0,NS,SB)
+               ENDDO
+            ENDIF
+         ENDDO
+      ENDDO
+   ENDDO
+   DEST = NINT(SB(6,1:NS))
+   CALL CC_GRID_SEAM_EXCHANGE(5,NS,SB,DEST,NR,RB)
+   DO N=1,NR
+      NF = NINT(RB(2:4,N)); GH(NINT(RB(1,N)))%H(NF(IAXIS),NF(JAXIS),NF(KAXIS),NINT(RB(5,N))) = .TRUE.
+   ENDDO
+ENDDO
+END SUBROUTINE GUARD_FACES_HELD
+
+LOGICAL FUNCTION FACE_HELD(NH,AH)
+! Whether mesh NM holds its face NH of axis AH as L2G_HELD counts it (a regular FACE row or an RC face), or, for a face
+! of its guard layer, a mesh across does (GH after the first pass of GUARD_FACES_HELD).
+INTEGER, INTENT(IN) :: NH(3),AH
+INTEGER :: IRC
+IF (L2_FACE_IS_GUARD(AH,NH(IAXIS),NH(JAXIS),NH(KAXIS))) THEN
+   FACE_HELD = GH(NM)%H(NH(IAXIS),NH(JAXIS),NH(KAXIS),AH)
+ELSE
+   IRC = M%FCVAR(NH(IAXIS),NH(JAXIS),NH(KAXIS),CC_IDRC,AH)
+   FACE_HELD = M%FCVAR(NH(IAXIS),NH(JAXIS),NH(KAXIS),CC_FROW,AH)>0 .OR. (IRC>0 .AND. IRC<=M%CC_NRCFACE_Z)
+ENDIF
+END FUNCTION FACE_HELD
+
+SUBROUTINE GUARD_FACE_SEND(NO,NT,AT,NS,SB)
+! Face NT of axis AT of the guard layer of mesh NO is held: marked here if mesh NO is on this process, else a record.
+INTEGER, INTENT(IN) :: NO,NT(3),AT
+INTEGER, INTENT(INOUT) :: NS
+REAL(EB), ALLOCATABLE, INTENT(INOUT) :: SB(:,:)
+IF (PROCESS(NO)==MY_RANK) THEN
+   GH(NO)%H(NT(IAXIS),NT(JAXIS),NT(KAXIS),AT) = .TRUE.
+ELSE
+   IF (NS==SIZE(SB,2)) CALL LGROW(SB)
+   NS = NS+1; SB(:,NS) = REAL((/NO,NT,AT,PROCESS(NO)/),EB)
+ENDIF
+END SUBROUTINE GUARD_FACE_SEND
+
 SUBROUTINE LINK_FACES_TO_NEIGHBORS
 
 
@@ -28634,7 +28729,7 @@ ICF_LOOP_3 : DO ICF=1,M%N_CUTFACE_MESH
                   COUNT=COUNT+1
                   FACE_LIST(1:4,COUNT) = (/ CC_FTYPE_RCGAS,IIO,JJO,KKO/)
                   FACE_AREA(COUNT)     = ACRT
-               ELSEIF(M%FCVAR(IIO,JJO,KKO,CC_CGSC,X1AXIS)==CC_GASPHASE) THEN ! Regular face.
+               ELSEIF(REGULAR_TARGET()) THEN ! Regular face.
                   COUNT=COUNT+1
                   FACE_LIST(1:4,COUNT) = (/ CC_FTYPE_RGGAS,IIO,JJO,KKO/)
                   FACE_AREA(COUNT)     = ACRT
@@ -28698,7 +28793,7 @@ ICF_LOOP_3 : DO ICF=1,M%N_CUTFACE_MESH
                   COUNT=COUNT+1
                   FACE_LIST(1:4,COUNT) = (/ CC_FTYPE_RCGAS,IIO,JJO,KKO/)
                   FACE_AREA(COUNT)     = ACRT
-               ELSEIF(M%FCVAR(IIO,JJO,KKO,CC_CGSC,X1AXIS)==CC_GASPHASE) THEN ! Regular face.
+               ELSEIF(REGULAR_TARGET()) THEN ! Regular face.
                   COUNT=COUNT+1
                   FACE_LIST(1:4,COUNT) = (/ CC_FTYPE_RGGAS,IIO,JJO,KKO/)
                   FACE_AREA(COUNT)     = ACRT
@@ -28761,7 +28856,7 @@ ICF_LOOP_3 : DO ICF=1,M%N_CUTFACE_MESH
                   COUNT=COUNT+1
                   FACE_LIST(1:4,COUNT) = (/ CC_FTYPE_RCGAS,IIO,JJO,KKO/)
                   FACE_AREA(COUNT)     = ACRT
-               ELSEIF(M%FCVAR(IIO,JJO,KKO,CC_CGSC,X1AXIS)==CC_GASPHASE) THEN ! Regular face.
+               ELSEIF(REGULAR_TARGET()) THEN ! Regular face.
                   COUNT=COUNT+1
                   FACE_LIST(1:4,COUNT) = (/ CC_FTYPE_RGGAS,IIO,JJO,KKO/)
                   FACE_AREA(COUNT)     = ACRT
