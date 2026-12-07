@@ -8429,6 +8429,20 @@ The profile must equal its mirror image, $u(y)=u(-y)$ and $u(z)=u(-z)$, in each 
 The wall area, the drag, the mean velocity and the profiles of the two-mesh case are compared with those of the one-mesh case, and the profiles are compared with their mirror images in both cases, with a relative tolerance of $10^{-6}$.
 The observed differences are zero at the precision of the output files.
 
+\subsection{Jets from a Turned Block Beside Mesh Interfaces}
+\label{sec:geom_turned_block_jets}
+
+The surfaces of a \ct{GEOM} can blow a jet in a direction other than their normal, given by \ct{UVW} on \ct{SURF}, with the cut-cell momentum scheme of \ct{CC_O3E}.
+The tangential part of the jet enters the momentum of the cut cells next to the surface, and where these cells lie on a mesh interface, the meshes on both sides must see the same jet.
+In the cases \ct{geom_turned_block_jets_N16_1mesh} and \ct{geom_turned_block_jets_N16_8mesh} a block 0.28~m by 0.40~m by 0.20~m, turned by a few degrees about each axis, sits in a cube 0.8~m on a side with open boundaries and gravity, on a grid of 5~cm cells.
+Its $+x$ face lies about a quarter of a cell below the plane $x=0$ and its top about a quarter of a cell below $z=0$, and both cross these planes where the block is turned.
+The top blows at 0.08~m/s along a direction 35\unit{\degree} from its normal, the $+x$ face blows at 0.06~m/s along a direction 30\unit{\degree} from its normal and then sucks (its velocity changes sign at $t=0.4$~s), and the bottom sucks at 0.05~m/s; the other faces are walls at rest.
+The gas has the molecular weight of air and a viscosity of 0.004~kg/(m\,s), so the flow is laminar.
+The second case cuts the domain into eight meshes at $x=0$, $y=0$ and $z=0$, one per process.
+The small cut cells next to the planes $x=0$ and $z=0$ join cells across them, so that six of the eight meshes each hold cells of 8 to 28 control volumes that have cells on other meshes too, and the cut cells of the first layer beyond each interface carry the jets of the other mesh.
+Twelve velocity components in cells of such control volumes, the shear and pressure forces on the jetting faces, and the mass flows of the top and the bottom are compared with those of the one-mesh case every 0.05~s from $t=0.1$~s, with a relative tolerance of $10^{-10}$.
+The observed differences are below $10^{-11}$.
+
 \newpage
 
 \section{Geometry Tests Involving Heat and Mass Transfer}

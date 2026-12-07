@@ -1,0 +1,92 @@
+&HEAD CHID='geom_turned_block_jets_N16_8mesh', TITLE='Complex Geometry: jets along SURF UVW from a turned GEOM block beside mesh interfaces, eight meshes.' /
+
+# A GEOM block, turned a few degrees, with its +x face about a quarter cell below the mesh interface x=0 and its top a
+# quarter cell below z=0. Its small cut cells there join cells across the interfaces, so in the eight-mesh case control
+# volumes hold cells on two or more meshes. The top blows along UVW, 35 degrees from its
+# normal; the +x face blows along UVW, 30 degrees from its normal, and then sucks (RAMP_V changes sign at t=0.4 s); the
+# bottom sucks. The tangential part of each jet enters the momentum of the cut cells on the other meshes too, and the
+# eight-mesh case must reproduce the one-mesh case.
+# The domain of geom_turned_block_jets_N16_1mesh cut at x=0, y=0 and z=0 into eight meshes, one per process.
+
+&MESH IJK=8,8,8, XB=-0.4,0,-0.4,0,-0.4,0, MPI_PROCESS=0 /
+&MESH IJK=8,8,8, XB=0,0.4,-0.4,0,-0.4,0, MPI_PROCESS=1 /
+&MESH IJK=8,8,8, XB=-0.4,0,0,0.4,-0.4,0, MPI_PROCESS=2 /
+&MESH IJK=8,8,8, XB=0,0.4,0,0.4,-0.4,0, MPI_PROCESS=3 /
+&MESH IJK=8,8,8, XB=-0.4,0,-0.4,0,0,0.4, MPI_PROCESS=4 /
+&MESH IJK=8,8,8, XB=0,0.4,-0.4,0,0,0.4, MPI_PROCESS=5 /
+&MESH IJK=8,8,8, XB=-0.4,0,0,0.4,0,0.4, MPI_PROCESS=6 /
+&MESH IJK=8,8,8, XB=0,0.4,0,0.4,0,0.4, MPI_PROCESS=7 /
+
+&TIME T_END=1., DT=0.01, LOCK_TIME_STEP=.TRUE. /
+&DUMP DT_DEVC=0.05, DT_HRR=0.05, SIG_FIGS=16, SIG_FIGS_EXP=3 /
+&MISC SIMULATION_MODE='DNS', NOISE=.FALSE., STRATIFICATION=.FALSE., TMPA=20., CC_O3E=.TRUE. /
+&PRES SOLVER='UGLMAT' /
+&RADI RADIATION=.FALSE. /
+
+&SPEC ID='GAS', BACKGROUND=.TRUE., MW=28.97, VISCOSITY=0.004 /
+
+&SURF ID='WALL', COLOR='GRAY' /
+&SURF ID='JET_TOP', VEL=-0.08, UVW=0.520852718335,-0.040383068612,0.852690831177, RAMP_V='RT', COLOR='RED' /
+&RAMP ID='RT', T=0., F=0. /
+&RAMP ID='RT', T=0.2, F=1. /
+&SURF ID='JET_SIDE', VEL=-0.06, UVW=0.808445685730,0.328254976804,0.488532745503, RAMP_V='RS', COLOR='ORANGE' /
+&RAMP ID='RS', T=0., F=0. /
+&RAMP ID='RS', T=0.2, F=1. /
+&RAMP ID='RS', T=0.6, F=-1. /
+&RAMP ID='RS', T=2., F=-1. /
+&SURF ID='SUCK_BOT', VEL=0.05, UVW=0.014676912047,0.518289500105,-0.855079284239, RAMP_V='RB', COLOR='BLUE' /
+&RAMP ID='RB', T=0., F=0. /
+&RAMP ID='RB', T=0.3, F=1. /
+
+&GEOM ID='BLOCK', SURF_ID='WALL','JET_SIDE','SUCK_BOT','JET_TOP',
+      VERTS=-0.266339096076,-0.182174761691,-0.242830602763,
+            0.011915948929,-0.157830599684,-0.223298790114,
+            -0.303915930066,0.213866014300,-0.201121067889,
+            -0.025660885060,0.238210176307,-0.181589255240,
+            -0.278339114940,-0.204210176307,-0.044410744760,
+            -0.000084069934,-0.179866014300,-0.024878932111,
+            -0.315915948929,0.191830599684,-0.002701209886,
+            -0.037660903924,0.216174761691,0.016830602763,
+      FACES=1,5,7,1,
+            1,7,3,1,
+            2,4,8,2,
+            2,8,6,2,
+            1,2,6,1,
+            1,6,5,1,
+            3,7,8,1,
+            3,8,4,1,
+            1,3,4,3,
+            1,4,2,3,
+            5,6,8,4,
+            5,8,7,4 /
+
+&VENT MB='XMIN', SURF_ID='OPEN' /
+&VENT MB='XMAX', SURF_ID='OPEN' /
+&VENT MB='YMIN', SURF_ID='OPEN' /
+&VENT MB='YMAX', SURF_ID='OPEN' /
+&VENT MB='ZMIN', SURF_ID='OPEN' /
+&VENT MB='ZMAX', SURF_ID='OPEN' /
+
+# Velocities in cells of control volumes with cells on two meshes in the eight-mesh case (off cell centres).
+&DEVC ID='U_A', XYZ=-0.0120,0.0870,-0.0130, QUANTITY='U-VELOCITY' /
+&DEVC ID='V_A', XYZ=-0.0120,0.0870,-0.0130, QUANTITY='V-VELOCITY' /
+&DEVC ID='W_A', XYZ=-0.0120,0.0870,-0.0130, QUANTITY='W-VELOCITY' /
+&DEVC ID='U_C', XYZ=0.0120,0.1370,0.0130, QUANTITY='U-VELOCITY' /
+&DEVC ID='V_C', XYZ=0.0120,0.1370,0.0130, QUANTITY='V-VELOCITY' /
+&DEVC ID='W_C', XYZ=0.0120,0.1370,0.0130, QUANTITY='W-VELOCITY' /
+&DEVC ID='U_D', XYZ=-0.0630,-0.0120,0.0130, QUANTITY='U-VELOCITY' /
+&DEVC ID='V_D', XYZ=-0.0630,-0.0120,0.0130, QUANTITY='V-VELOCITY' /
+&DEVC ID='W_D', XYZ=-0.0630,-0.0120,0.0130, QUANTITY='W-VELOCITY' /
+&DEVC ID='U_E', XYZ=0.0370,0.0120,-0.0620, QUANTITY='U-VELOCITY' /
+&DEVC ID='V_E', XYZ=0.0370,0.0120,-0.0620, QUANTITY='V-VELOCITY' /
+&DEVC ID='W_E', XYZ=0.0370,0.0120,-0.0620, QUANTITY='W-VELOCITY' /
+
+# Forces and mass flows of the jetting faces.
+&DEVC ID='FV_X_SIDE', XB=-0.4,0.4,-0.4,0.4,-0.4,0.4, QUANTITY='VISCOUS STRESS WALL', SURF_ID='JET_SIDE', SPATIAL_STATISTIC='SURFACE INTEGRAL', FORCE_DIRECTION=1.,0.,0. /
+&DEVC ID='FV_Y_TOP', XB=-0.4,0.4,-0.4,0.4,-0.4,0.4, QUANTITY='VISCOUS STRESS WALL', SURF_ID='JET_TOP', SPATIAL_STATISTIC='SURFACE INTEGRAL', FORCE_DIRECTION=0.,1.,0. /
+&DEVC ID='FP_Z_TOP', XB=-0.4,0.4,-0.4,0.4,-0.4,0.4, QUANTITY='WALL PRESSURE', SURF_ID='JET_TOP', SPATIAL_STATISTIC='SURFACE INTEGRAL', FORCE_DIRECTION=0.,0.,1. /
+&DEVC ID='MF_JET_TOP', XB=-0.4,0.4,-0.4,0.4,-0.4,0.4, QUANTITY='MASS FLUX WALL', SURF_ID='JET_TOP', SPATIAL_STATISTIC='SURFACE INTEGRAL' /
+&DEVC ID='MF_JET_SIDE', XB=-0.4,0.4,-0.4,0.4,-0.4,0.4, QUANTITY='MASS FLUX WALL', SURF_ID='JET_SIDE', SPATIAL_STATISTIC='SURFACE INTEGRAL' /
+&DEVC ID='MF_SUCK_BOT', XB=-0.4,0.4,-0.4,0.4,-0.4,0.4, QUANTITY='MASS FLUX WALL', SURF_ID='SUCK_BOT', SPATIAL_STATISTIC='SURFACE INTEGRAL' /
+
+&TAIL /
