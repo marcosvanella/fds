@@ -707,6 +707,7 @@ LOGICAL  :: GET_CUTCELLS_VERBOSE=.FALSE.
 LOGICAL  :: CC_CV_H_PER_MEMBER=.TRUE.
 LOGICAL  :: CC_O3E=.FALSE.   ! per-piece cut-cell momentum
 INTEGER  :: CC_O3E_STAB=1    ! 1: state redistribution; 2: linking; 0: none (verification only)
+INTEGER  :: CC_SCALAR_STAB=0 ! 1: scalars per cut cell, small cells' increments redistributed (developer)
 INTEGER, PARAMETER :: CC_FACE_ROLE_EXTERNAL=0, CC_FACE_ROLE_INTERNAL=1
 INTEGER, PARAMETER :: CC_FACE_KIND_GAS=0, CC_FACE_KIND_WALL=1, CC_FACE_KIND_EXTERNAL=2, &
                       CC_FACE_KIND_REMOTE=3, CC_FACE_KIND_REFINE=4, CC_FACE_KIND_COUPLING=5

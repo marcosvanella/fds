@@ -269,6 +269,19 @@ LOGICAL, SAVE :: O3S_ON=.FALSE. !< This process sends or reads shear stresses
 INTEGER, SAVE :: O3R_NREM=0,O3R_NS=0
 INTEGER, SAVE, ALLOCATABLE, DIMENSION(:) :: O3R_SDEST
 TYPE(CC_SEAM_PATTERN_TYPE), SAVE :: O3R_PAT !< Traffic of the redistribution
+!< CC_SCALAR_STAB=1 (CC_SET_SCALAR_SRD, SCALAR_SRD_APPLY): state redistribution of the scalar rows' increments. The
+!< neighbourhoods of the small rows of this process: members SR_NM (CSR SR_NP), a row here or NUNKZ_LOCAL+K for the
+!< K-th value read, and their plane weights SR_RW (mean, slopes). The rows here in a neighbourhood: SR_RL, their
+!< neighbourhoods SR_RN (CSR SR_RP), one built here or SR_NN+K for the K-th plane read, and their shares SR_RB.
+INTEGER, SAVE :: SR_NN=0,SR_NRL=0,SR_NXV=0,SR_NXC=0 !< Neighbourhoods built here, rows in one, values and planes read
+INTEGER, SAVE, ALLOCATABLE, DIMENSION(:) :: SR_NP,SR_NM,SR_RL,SR_RP,SR_RN !< The neighbourhoods' and rows' lists
+INTEGER, SAVE, ALLOCATABLE, DIMENSION(:) :: SR_VS,SR_VD,SR_CS,SR_CD !< Values and planes sent: row or plane, process
+REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: SR_RW,SR_RB,SR_C,SR_SB !< Plane weights, shares, planes, send buffer
+REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: SR_ND !< (3,:) each member's offset from its neighbourhood's centroid
+REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:) :: SR_XV,SR_XB !< Increments and densities with those read from others
+REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:) :: SR_Q,SR_DQ,SR_B !< Increments; their parts kept; densities before
+REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:) :: SR_DN,SR_DS !< Each row's divergence as the projection took it (1/s)
+TYPE(CC_SEAM_PATTERN_TYPE), SAVE :: SR_PV,SR_PC !< Traffic of the values and of the planes
 REAL(EB), PARAMETER :: O3E_GR=1._EB-1._EB/SQRT(2._EB) ! gamma of the two-stage Rosenbrock step of CC_O3E
 !< CC_O3E setup only (O3E_SEAM_WALLS): per mesh, for each FACE row on a mesh interface (CSR by row), the CFACEs of the
 !< control volume across: CFACE normal BN, polygon normal PN, vertex count NV and vertices V.
@@ -1422,6 +1435,442 @@ END FUNCTION ROW_MESH
 END SUBROUTINE CC_SET_THERMO_ROWS
 
 
+! --------------------------- CC_SET_SCALAR_SRD -------------------------------------
+
+SUBROUTINE CC_SET_SCALAR_SRD
+! Called once by CC_SET_DATA with CC_SCALAR_STAB=1 (scalars per cut cell): the lists of the state redistribution of
+! the scalar rows' increments (SCALAR_SRD_APPLY). A row with less volume than its cell is small. Its neighbourhood:
+! itself and the rows across its gas faces; if these hold less than DIM+1 whole cells, also the rows across their faces,
+! weighted by the missing fraction. The small row takes from its members, by volume, the fraction of its cell it lacks,
+! and each row is shared out among the neighbourhoods it is in (its own counts once). Per neighbourhood a plane: the
+! mean by shared volume, and a least-squares slope in which a member counts by its shared volume times its own volume
+! fraction; each member's offset from the centroid is kept for the positivity of the species. Rows are named by their
+! global scalar row; values and planes read from other processes travel in the patterns SR_PV and SR_PC.
+INTEGER :: NM,ICV,IF_,G,L,K,P,Q,I,N,NR,NS,NL,R0,NDIM,NN,NE,NT,DN
+INTEGER, ALLOCATABLE :: DEST(:),ORD(:),NP(:),NMB(:),KS(:),MK(:),MX(:),EG(:),ED(:)
+INTEGER, ALLOCATABLE :: DG(:),DP(:),DR(:),DKEY(:)
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:),PR(:,:),NF(:),NRR(:),CS(:),EB4(:,:),KG(:,:),KE(:,:)
+REAL(EB), ALLOCATABLE :: DV(:),DX(:,:),DK(:),DH(:)
+REAL(EB) :: TH,MNB,OM,OS,MH,XH(3),XS(3),XT(3),A3(3,3),PM(3,3),PL(3),W
+LOGICAL :: PER(3)
+TYPE(MESH_TYPE), POINTER :: M
+TYPE(CC_FV_TYPE), POINTER :: FV
+
+PER = (/PERIODIC_DOMAIN_X,PERIODIC_DOMAIN_Y,PERIODIC_DOMAIN_Z/); PL = (/XF_MAX-XS_MIN,YF_MAX-YS_MIN,ZF_MAX-ZS_MIN/)
+NDIM = 3; IF (TWO_D) NDIM = 2
+NL = NUNKZ_LOCAL; R0 = UNKZ_IND(NM_START)
+
+! The rows known here (directory DG, DV, DX, DK, DH): this process's rows 1:NL, then rows read from other processes.
+! Rows across the gas faces (DP, DR, global rows) of this process's rows and of the rows read with them.
+ALLOCATE(DG(NL),DV(NL),DX(3,NL),DK(NL),DH(NL),PR(2,MAX(64,6*NL))); DG = 0; NT = 0
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM); FV => M%FV
+   DO ICV=1,FV%CV%N
+      IF (FV%CV%N_MEMBER(ICV)<1 .OR. FV%CV%OWNER_NM(ICV)/=NM .OR. FV%CV%UNKZ(ICV)<1) CYCLE
+      L = FV%CV%UNKZ(ICV)-R0
+      I = FV%CV%IJK(IAXIS,ICV); K = FV%CV%IJK(KAXIS,ICV)
+      DG(L) = FV%CV%UNKZ(ICV); DV(L) = FV%CV%VOLUME(ICV); DX(:,L) = FV%CV%XBAR_CV(:,ICV)
+      DH(L) = M%DX(I)*M%DY(FV%CV%IJK(JAXIS,ICV))*M%DZ(K); DK(L) = MIN(1._EB,DV(L)/DH(L))
+      DO P=FV%CV%FACE_PTR(ICV),FV%CV%FACE_PTR(ICV+1)-1
+         IF_ = FV%CV%FACE_LIST(P)
+         IF (FV%FACE%ROLE(IF_)==CC_FACE_ROLE_INTERNAL) CYCLE
+         IF (FV%FACE%OWNER_CV_NM(IF_)==NM .AND. FV%FACE%OWNER_CV(IF_)==ICV) THEN
+            G = FV%FACE%UNKZ_NBR(IF_)
+         ELSE
+            G = FV%FACE%UNKZ_OWN(IF_)
+         ENDIF
+         IF (G<1 .OR. G==DG(L)) CYCLE
+         NT = NT+1; IF (NT>SIZE(PR,2)) CALL GROW2(PR)
+         PR(:,NT) = (/REAL(L,EB),REAL(G,EB)/)
+      ENDDO
+   ENDDO
+ENDDO
+IF (ANY(DG==0)) THEN
+   WRITE(LU_ERR,'(A,I0)') 'ERROR: CC_SCALAR_STAB: a scalar row without its control volume on process ',MY_RANK
+   STOP_STATUS = SETUP_STOP; RETURN
+ENDIF
+CALL KEY_SORT(PR,2,NT,ORD)
+ALLOCATE(DP(NL+1),DR(MAX(1,NT))); N = 0; K = 1
+DO L=1,NL
+   DP(L) = N+1
+   DO WHILE (K<=NT)
+      IF (NINT(PR(1,ORD(K)))/=L) EXIT
+      G = NINT(PR(2,ORD(K))); K = K+1
+      IF (N>=DP(L)) THEN
+         IF (DR(N)==G) CYCLE
+      ENDIF
+      N = N+1; DR(N) = G
+   ENDDO
+ENDDO
+DP(NL+1) = N+1; DN = NL
+DEALLOCATE(PR,ORD); ALLOCATE(DKEY(0))
+
+! Rows of other processes across the faces of the small rows, with the rows across their own faces; then those across
+! the faces of the first rings that are light.
+ALLOCATE(PR(1,MAX(1,DP(NL+1)-1))); NT = 0
+DO L=1,NL
+   IF (DK(L)>=1._EB-TWENTY_EPSILON_EB) CYCLE
+   DO P=DP(L),DP(L+1)-1
+      IF (LOOK(DR(P))>0) CYCLE
+      NT = NT+1; PR(1,NT) = REAL(DR(P),EB)
+   ENDDO
+ENDDO
+CALL FETCH(.TRUE.)
+NN = COUNT(DK(1:NL)<1._EB-TWENTY_EPSILON_EB)
+ALLOCATE(KS(MAX(1,NN))); N = 0
+DO L=1,NL
+   IF (DK(L)>=1._EB-TWENTY_EPSILON_EB) CYCLE
+   N = N+1; KS(N) = L
+ENDDO
+DEALLOCATE(PR); ALLOCATE(PR(1,64)); NT = 0
+DO N=1,NN
+   L = KS(N)
+   IF (GROWTH(L)<=0._EB) CYCLE
+   DO P=DP(L),DP(L+1)-1
+      Q = LOOK(DR(P))
+      DO I=DP(Q),DP(Q+1)-1
+         IF (LOOK(DR(I))>0) CYCLE
+         NT = NT+1; IF (NT>SIZE(PR,2)) CALL GROW2(PR)
+         PR(1,NT) = REAL(DR(I),EB)
+      ENDDO
+   ENDDO
+ENDDO
+CALL FETCH(.FALSE.)
+
+! The neighbourhoods: members (directory rows) and their factors, 1 in the first ring and the growth in the second.
+ALLOCATE(MK(DN),NP(NN+1)); MK = 0; NE = 0
+DO N=1,NN
+   L = KS(N); NE = NE+DP(L+1)-DP(L)+1
+   IF (GROWTH(L)<=0._EB) CYCLE
+   DO P=DP(L),DP(L+1)-1
+      Q = LOOK(DR(P)); NE = NE+DP(Q+1)-DP(Q)
+   ENDDO
+ENDDO
+ALLOCATE(NMB(MAX(1,NE)),NF(MAX(1,NE))); NE = 0
+DO N=1,NN
+   L = KS(N); NP(N) = NE+1; TH = GROWTH(L)
+   NE = NE+1; NMB(NE) = L; NF(NE) = 1._EB; MK(L) = N
+   DO P=DP(L),DP(L+1)-1
+      Q = LOOK(DR(P)); NE = NE+1; NMB(NE) = Q; NF(NE) = 1._EB; MK(Q) = N
+   ENDDO
+   IF (TH<=0._EB) CYCLE
+   DO P=DP(L),DP(L+1)-1
+      Q = LOOK(DR(P))
+      DO I=DP(Q),DP(Q+1)-1
+         K = LOOK(DR(I))
+         IF (MK(K)==N) CYCLE
+         NE = NE+1; NMB(NE) = K; NF(NE) = TH; MK(K) = N
+      ENDDO
+   ENDDO
+ENDDO
+NP(NN+1) = NE+1
+
+! What the small row takes from each member: rows of other processes are told, and their process sums the shares of
+! each of its rows and sends the sums back.
+ALLOCATE(NRR(MAX(1,NE)),CS(DN),SB(3,MAX(1,NE)),DEST(MAX(1,NE))); CS = 0._EB; CS(1:NL) = 1._EB; NS = 0
+DO N=1,NN
+   L = KS(N); MNB = 0._EB
+   DO K=NP(N)+1,NP(N+1)-1
+      MNB = MNB+NF(K)*DV(NMB(K))
+   ENDDO
+   NRR(NP(N)) = 1._EB
+   DO K=NP(N)+1,NP(N+1)-1
+      Q = NMB(K); NRR(K) = (1._EB-DK(L))*DH(L)*NF(K)/MNB
+      IF (Q<=NL) THEN
+         CS(Q) = CS(Q)+NRR(K)
+      ELSE
+         NS = NS+1; SB(:,NS) = (/REAL(DG(Q),EB),NRR(K),REAL(MY_RANK,EB)/); DEST(NS) = ROW_RANK(DG(Q))
+      ENDIF
+   ENDDO
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(3,NS,SB,DEST,NR,RB)
+DO K=1,NR
+   L = NINT(RB(1,K))-R0; CS(L) = CS(L)+RB(2,K)
+ENDDO
+DEALLOCATE(SB,DEST); ALLOCATE(SB(2,MAX(1,NR)),DEST(MAX(1,NR)))
+DO K=1,NR
+   SB(:,K) = (/RB(1,K),CS(NINT(RB(1,K))-R0)/); DEST(K) = NINT(RB(3,K))
+ENDDO
+NS = NR; DEALLOCATE(RB)
+CALL CC_GRID_SEAM_EXCHANGE(2,NS,SB,DEST,NR,RB)
+DO K=1,NR
+   CS(LOOK(NINT(RB(1,K)))) = RB(2,K)
+ENDDO
+DEALLOCATE(SB,DEST,RB)
+
+! Per neighbourhood the plane: the member weights of the mean and of the slopes; per member its share and its offset
+! from the neighbourhood's centroid (EB4), for its row (EG, this process's row, or ED, the process of the row).
+ALLOCATE(SR_RW(4,MAX(1,NE)),SR_ND(3,MAX(1,NE)),EB4(4,MAX(1,NE)),EG(MAX(1,NE)),ED(MAX(1,NE)))
+DO N=1,NN
+   L = KS(N); MH = 0._EB; XH = 0._EB; OS = 0._EB; XS = 0._EB
+   DO K=NP(N),NP(N+1)-1
+      Q = NMB(K); OM = NRR(K)/CS(Q)*DV(Q); XT = IMAGE(DX(:,Q),DX(:,L))
+      MH = MH+OM; XH = XH+OM*XT; OS = OS+OM*DK(Q); XS = XS+OM*DK(Q)*XT
+   ENDDO
+   XH = XH/MH; XS = XS/OS; A3 = 0._EB
+   DO K=NP(N),NP(N+1)-1
+      Q = NMB(K); XT = IMAGE(DX(:,Q),DX(:,L))-XS
+      A3 = A3+NRR(K)/CS(Q)*DV(Q)*DK(Q)*SPREAD(XT,2,3)*SPREAD(XT,1,3)
+   ENDDO
+   CALL PINV3(A3,PM)
+   DO K=NP(N),NP(N+1)-1
+      Q = NMB(K); W = NRR(K)/CS(Q); OM = W*DV(Q); XT = IMAGE(DX(:,Q),DX(:,L))
+      SR_RW(:,K) = (/OM/MH,OM*DK(Q)*MATMUL(PM,XT-XS)/)
+      EB4(:,K) = (/W,W*(XT-XH)/); SR_ND(:,K) = XT-XH
+      EG(K) = 0; ED(K) = MY_RANK
+      IF (Q<=NL) THEN
+         EG(K) = Q
+      ELSE
+         ED(K) = ROW_RANK(DG(Q))
+      ENDIF
+   ENDDO
+ENDDO
+
+! Values of rows of other processes read per stage: requests to their processes, which send them in the stage's order.
+MK = 0; NT = 0
+DO K=1,NE
+   IF (NMB(K)<=NL .OR. MK(NMB(K))>0) CYCLE
+   NT = NT+1; MK(NMB(K)) = NT
+ENDDO
+ALLOCATE(SB(2,MAX(1,NT)),DEST(MAX(1,NT)))
+DO Q=NL+1,DN
+   IF (MK(Q)==0) CYCLE
+   SB(:,MK(Q)) = (/REAL(DG(Q),EB),REAL(MY_RANK,EB)/); DEST(MK(Q)) = ROW_RANK(DG(Q))
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(2,NT,SB,DEST,NR,RB)
+DEALLOCATE(SB,DEST); ALLOCATE(SB(1,MAX(1,NR)),SR_VS(NR),SR_VD(NR))
+DO K=1,NR
+   SR_VS(K) = NINT(RB(1,K))-R0; SR_VD(K) = NINT(RB(2,K)); SB(1,K) = RB(1,K)
+ENDDO
+DEALLOCATE(RB)
+CALL CC_GRID_SEAM_EXCHANGE(1,SIZE(SR_VS),SB,SR_VD,SR_NXV,RB,SET_PATTERN=SR_PV)
+ALLOCATE(MX(DN)); MX = 0
+DO K=1,SR_NXV
+   MX(LOOK(NINT(RB(1,K)))) = NL+K
+ENDDO
+DEALLOCATE(SB,RB)
+SR_NN = NN
+ALLOCATE(SR_NP(NN+1),SR_NM(MAX(1,NE)))
+SR_NP = NP
+DO K=1,NE
+   SR_NM(K) = NMB(K); IF (NMB(K)>NL) SR_NM(K) = MX(NMB(K))
+ENDDO
+IF (ANY(SR_NM(1:NE)<1)) THEN
+   WRITE(LU_ERR,'(A,I0)') 'ERROR: CC_SCALAR_STAB: a neighbourhood member not read on process ',MY_RANK
+   STOP_STATUS = SETUP_STOP
+ENDIF
+
+! Planes read by other processes: one record per neighbourhood and process of a member, in the stage's order.
+ALLOCATE(SB(1,MAX(1,NE)),SR_CS(MAX(1,NE)),SR_CD(MAX(1,NE))); NS = 0
+DO N=1,NN
+   DO K=NP(N),NP(N+1)-1
+      IF (ED(K)==MY_RANK) CYCLE
+      IF (ANY(SR_CS(1:NS)==N .AND. SR_CD(1:NS)==ED(K))) CYCLE
+      NS = NS+1; SR_CS(NS) = N; SR_CD(NS) = ED(K); SB(1,NS) = REAL(R0+KS(N),EB)
+   ENDDO
+ENDDO
+SR_CS = SR_CS(1:NS); SR_CD = SR_CD(1:NS)
+CALL CC_GRID_SEAM_EXCHANGE(1,NS,SB,SR_CD,SR_NXC,RB,SET_PATTERN=SR_PC)
+ALLOCATE(KG(1,MAX(1,SR_NXC))); KG(1,1:SR_NXC) = RB(1,1:SR_NXC)
+DEALLOCATE(SB,RB)
+
+! Shares of the members of other processes go to them, with the global row of their neighbourhood.
+ALLOCATE(SB(6,MAX(1,NE)),DEST(MAX(1,NE))); NS = 0
+DO N=1,NN
+   DO K=NP(N),NP(N+1)-1
+      IF (ED(K)==MY_RANK) CYCLE
+      NS = NS+1; SB(:,NS) = (/REAL(DG(NMB(K)),EB),REAL(R0+KS(N),EB),EB4(:,K)/); DEST(NS) = ED(K)
+   ENDDO
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(6,NS,SB,DEST,NR,RB)
+DEALLOCATE(SB,DEST)
+
+! Per row of this process in a neighbourhood: its neighbourhoods (built here, or SR_NN plus the plane read) and its
+! shares, in the order of the neighbourhoods' global rows.
+ALLOCATE(KE(7,MAX(1,COUNT(EG(1:NE)>0)+NR))); NT = 0
+DO N=1,NN
+   DO K=NP(N),NP(N+1)-1
+      IF (EG(K)==0) CYCLE
+      NT = NT+1; KE(:,NT) = (/REAL(EG(K),EB),REAL(R0+KS(N),EB),REAL(N,EB),EB4(:,K)/)
+   ENDDO
+ENDDO
+DO K=1,NR
+   NT = NT+1; KE(:,NT) = (/RB(1,K)-REAL(R0,EB),RB(2,K),0._EB,RB(3:6,K)/)
+   DO I=1,SR_NXC
+      IF (NINT(KG(1,I))==NINT(RB(2,K))) KE(3,NT) = REAL(SR_NN+I,EB)
+   ENDDO
+ENDDO
+CALL KEY_SORT(KE,2,NT,ORD)
+ALLOCATE(SR_RL(MAX(1,NT)),SR_RP(MAX(1,NT)+1),SR_RN(MAX(1,NT)),SR_RB(4,MAX(1,NT))); N = 0
+DO K=1,NT
+   SR_RN(K) = NINT(KE(3,ORD(K))); SR_RB(:,K) = KE(4:7,ORD(K)); L = NINT(KE(1,ORD(K)))
+   IF (N>0) THEN
+      IF (SR_RL(N)==L) CYCLE
+   ENDIF
+   N = N+1; SR_RL(N) = L; SR_RP(N) = K
+ENDDO
+SR_NRL = N; SR_RP(N+1) = NT+1
+IF (ANY(SR_RN(1:NT)<1)) THEN
+   WRITE(LU_ERR,'(A,I0)') 'ERROR: CC_SCALAR_STAB: a neighbourhood plane not read on process ',MY_RANK
+   STOP_STATUS = SETUP_STOP
+ENDIF
+ALLOCATE(SR_XV(NL+SR_NXV),SR_XB(NL+SR_NXV),SR_C(4,SR_NN+SR_NXC),SR_SB(4,MAX(1,SIZE(SR_VS),SIZE(SR_CS))),SR_Q(NL), &
+         SR_DQ(NL),SR_B(NL),SR_DN(NL),SR_DS(NL))
+SR_DN = 0._EB; SR_DS = 0._EB
+
+CONTAINS
+
+SUBROUTINE FETCH(WITH_FACES)
+! Reads the rows PR(1,1:NT) (global; those known here are skipped) from their processes: volume, centroid, fraction,
+! cell volume and, if asked, the rows across their faces; appends them to the rows known here.
+LOGICAL, INTENT(IN) :: WITH_FACES
+INTEGER :: KK,NRQ,NRI,NRP,LL,PP,DN0,NQ,NU
+INTEGER, ALLOCATABLE :: DST(:),OQ(:),DPT(:),DRT(:),CNT(:)
+REAL(EB), ALLOCATABLE :: SBF(:,:),RBF(:,:),SBP(:,:),RBP(:,:)
+! Requests: the distinct rows not known here, to their processes.
+CALL KEY_SORT(PR,1,NT,OQ)
+ALLOCATE(SBF(2,MAX(1,NT)),DST(MAX(1,NT))); NQ = 0
+DO KK=1,NT
+   LL = NINT(PR(1,OQ(KK)))
+   IF (NQ>0) THEN
+      IF (NINT(SBF(1,NQ))==LL) CYCLE
+   ENDIF
+   IF (LOOK(LL)>0) CYCLE
+   NQ = NQ+1; SBF(:,NQ) = (/REAL(LL,EB),REAL(MY_RANK,EB)/); DST(NQ) = ROW_RANK(LL)
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(2,NQ,SBF,DST,NRQ,RBF)
+! Answers: the row, and the rows across its faces as pairs.
+NRP = 0
+DO KK=1,NRQ
+   LL = NINT(RBF(1,KK))-R0
+   IF (WITH_FACES) NRP = NRP+DP(LL+1)-DP(LL)
+ENDDO
+DEALLOCATE(SBF,DST,OQ); ALLOCATE(SBF(7,MAX(1,NRQ)),DST(MAX(1,NRQ)),SBP(2,MAX(1,NRP)),OQ(MAX(1,NRP)))
+NRP = 0
+DO KK=1,NRQ
+   LL = NINT(RBF(1,KK))-R0
+   SBF(:,KK) = (/REAL(DG(LL),EB),DV(LL),DX(:,LL),DK(LL),DH(LL)/); DST(KK) = NINT(RBF(2,KK))
+   IF (.NOT.WITH_FACES) CYCLE
+   DO PP=DP(LL),DP(LL+1)-1
+      NRP = NRP+1; SBP(:,NRP) = (/REAL(DG(LL),EB),REAL(DR(PP),EB)/); OQ(NRP) = DST(KK)
+   ENDDO
+ENDDO
+DEALLOCATE(RBF)
+CALL CC_GRID_SEAM_EXCHANGE(7,NRQ,SBF,DST,NRI,RBF)
+CALL CC_GRID_SEAM_EXCHANGE(2,NRP,SBP,OQ,NU,RBP)
+DN0 = DN
+CALL GROW_DIR(DN+NRI)
+DO KK=1,NRI
+   DN = DN+1
+   DG(DN) = NINT(RBF(1,KK)); DV(DN) = RBF(2,KK); DX(:,DN) = RBF(3:5,KK); DK(DN) = RBF(6,KK); DH(DN) = RBF(7,KK)
+ENDDO
+CALL SORT_KEYS
+! The rows across the faces of the rows just read, in their order of arrival.
+ALLOCATE(CNT(DN0+1:MAX(DN0+1,DN)),DPT(DN+1),DRT(DP(DN0+1)-1+NU)); CNT = 0
+DO KK=1,NU
+   LL = LOOK(NINT(RBP(1,KK))); CNT(LL) = CNT(LL)+1
+ENDDO
+DPT(1:DN0+1) = DP(1:DN0+1); DRT(1:DP(DN0+1)-1) = DR(1:DP(DN0+1)-1)
+DO LL=DN0+1,DN
+   DPT(LL+1) = DPT(LL)+CNT(LL)
+ENDDO
+CNT = 0
+DO KK=1,NU
+   LL = LOOK(NINT(RBP(1,KK)))
+   DRT(DPT(LL)+CNT(LL)) = NINT(RBP(2,KK)); CNT(LL) = CNT(LL)+1
+ENDDO
+CALL MOVE_ALLOC(DPT,DP); CALL MOVE_ALLOC(DRT,DR)
+NT = 0
+END SUBROUTINE FETCH
+
+SUBROUTINE GROW2(A)
+REAL(EB), ALLOCATABLE, INTENT(INOUT) :: A(:,:)
+REAL(EB), ALLOCATABLE :: T(:,:)
+ALLOCATE(T(SIZE(A,1),2*SIZE(A,2))); T(:,1:SIZE(A,2)) = A; CALL MOVE_ALLOC(T,A)
+END SUBROUTINE GROW2
+
+SUBROUTINE GROW_DIR(NNEW)
+! Room for NNEW rows in the directory.
+INTEGER, INTENT(IN) :: NNEW
+INTEGER, ALLOCATABLE :: TI(:)
+REAL(EB), ALLOCATABLE :: TR(:),T3(:,:)
+IF (NNEW<=SIZE(DG)) RETURN
+ALLOCATE(TI(NNEW)); TI(1:SIZE(DG)) = DG; CALL MOVE_ALLOC(TI,DG)
+ALLOCATE(TR(NNEW)); TR(1:SIZE(DV)) = DV; CALL MOVE_ALLOC(TR,DV)
+ALLOCATE(TR(NNEW)); TR(1:SIZE(DK)) = DK; CALL MOVE_ALLOC(TR,DK)
+ALLOCATE(TR(NNEW)); TR(1:SIZE(DH)) = DH; CALL MOVE_ALLOC(TR,DH)
+ALLOCATE(T3(3,NNEW)); T3(:,1:SIZE(DX,2)) = DX; CALL MOVE_ALLOC(T3,DX)
+END SUBROUTINE GROW_DIR
+
+SUBROUTINE SORT_KEYS
+! DKEY: the directory rows above NL in increasing global row.
+REAL(EB), ALLOCATABLE :: R(:,:)
+INTEGER, ALLOCATABLE :: O(:)
+ALLOCATE(R(1,MAX(1,DN-NL))); R(1,1:DN-NL) = REAL(DG(NL+1:DN),EB)
+CALL KEY_SORT(R,1,DN-NL,O)
+DKEY = NL+O(1:DN-NL)
+END SUBROUTINE SORT_KEYS
+
+INTEGER FUNCTION LOOK(GR)
+! Directory row of global row GR, 0 if not known here.
+INTEGER, INTENT(IN) :: GR
+INTEGER :: LO,HI,MI
+LOOK = 0
+IF (GR>R0 .AND. GR<=R0+NL) THEN
+   LOOK = GR-R0; RETURN
+ENDIF
+LO = 1; HI = SIZE(DKEY)
+DO WHILE (LO<=HI)
+   MI = (LO+HI)/2
+   IF (DG(DKEY(MI))==GR) THEN
+      LOOK = DKEY(MI); RETURN
+   ELSEIF (DG(DKEY(MI))<GR) THEN
+      LO = MI+1
+   ELSE
+      HI = MI-1
+   ENDIF
+ENDDO
+END FUNCTION LOOK
+
+REAL(EB) FUNCTION GROWTH(LS)
+! Weight of the second ring of small row LS: the fraction of DIM+1 whole cells its first ring lacks.
+INTEGER, INTENT(IN) :: LS
+INTEGER :: PP
+REAL(EB) :: S1
+S1 = DV(LS)
+DO PP=DP(LS),DP(LS+1)-1
+   S1 = S1+DV(LOOK(DR(PP)))
+ENDDO
+GROWTH = MAX(0._EB,1._EB-S1/(REAL(NDIM+1,EB)*DH(LS)))
+END FUNCTION GROWTH
+
+FUNCTION IMAGE(XF,XR) RESULT(XI)
+! The image of point XF across periodic boundaries nearest to point XR.
+REAL(EB), INTENT(IN) :: XF(3),XR(3)
+REAL(EB) :: XI(3)
+XI = XF-MERGE(PL*NINT((XF-XR)/PL),0._EB,PER)
+END FUNCTION IMAGE
+
+END SUBROUTINE CC_SET_SCALAR_SRD
+
+
+INTEGER FUNCTION ROW_RANK(IROW)
+! Process of the mesh whose scalar rows UNKZ_IND(NM)+1:UNKZ_IND(NM)+NUNKZ_TOT(NM) hold global row IROW.
+INTEGER, INTENT(IN) :: IROW
+INTEGER :: LO,HI,MID
+LO = 1; HI = NMESHES
+DO WHILE (LO<HI)
+   MID = (LO+HI+1)/2
+   IF (UNKZ_IND(MID)<IROW) THEN
+      LO = MID
+   ELSE
+      HI = MID-1
+   ENDIF
+ENDDO
+ROW_RANK = PROCESS(LO)
+END FUNCTION ROW_RANK
+
+
 SUBROUTINE CC_SET_WALL_ROWS
 ! Called once at setup with CC_O3E: lists the CFACEs that bound the scalar control volumes of this process and sets the
 ! wall distance each uses for its heat and mass transfer (B1%RDN): the mean over the control volume's gas, one point per
@@ -1873,7 +2322,7 @@ REAL(EB),INTENT(INOUT) :: UVWMAX,R_DX2,MUTRM
 
 ! Local variables:
 INTEGER :: I,J,K,ICC,JCC,IROW,IMAX,X1AXIS,ILH,IRC,IFC,IFACE,IFC2,IFACE2,ICFA,LOWHIGH,IROW_BEG,IROW_END,IF_,IG,L
-REAL(EB):: MU_TMP,MURDN,AF,VELN,CFLMAX_TMP,VNMAX_TMP,TWOD_FCT,MU_AVG
+REAL(EB):: MU_TMP,MURDN,AF,VELN,CFLMAX_TMP,VNMAX_TMP,TWOD_FCT,MU_AVG,VC
 INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: IJKT
 REAL(EB), ALLOCATABLE, DIMENSION(:)   :: UVWA, MUV, MURA, VOL, DIVG
 INTEGER, PARAMETER :: VN_DXN_METHOD = 2 ! 1: face-based sum, 2: face-based sum + dx/dy/dz in large CVs.
@@ -2021,11 +2470,12 @@ CUTCELL_DO : DO L=1,SIZE(MESHES(NM)%CFL_CUT,2)
          IF (.NOT.CC_O3E) MURA(IROW) = MURA(IROW) + MURDN * AF  ! CC_O3E: the wall terms are point-implicit
       END SELECT
    ENDDO IFC_LOOP
-   ! Divergence:
-   MUV(IROW)  = MUV(IROW)  + MU_TMP * CUT_CELL(ICC)%VOLUME(JCC)
+   ! Divergence. A cut cell whose increments are redistributed takes the rates of its whole cell.
+   VC = CUT_CELL(ICC)%VOLUME(JCC); IF (CC_SCALAR_STAB==1) VC = DX(I)*DY(J)*DZ(K)
+   MUV(IROW)  = MUV(IROW)  + MU_TMP * VC
    IG = CUT_CELL(ICC)%IG(JCC)
    DIVG(IROW) = DIVG(IROW) + ABS(FV%CV%DS(IG)) * CUT_CELL(ICC)%VOLUME(JCC)
-   VOL(IROW)  = VOL(IROW)  + CUT_CELL(ICC)%VOLUME(JCC)
+   VOL(IROW)  = VOL(IROW)  + VC
    IJKT(IAXIS:KAXIS,IROW) = (/ I, J, K /) ! These might rewrite the I,J,K of some IROWs.
 ENDDO CUTCELL_DO
 
@@ -12708,6 +13158,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
 ENDDO
 CALL CC_SET_CFL_ROWS
 CALL CC_SET_THERMO_ROWS
+IF (CC_SCALAR_STAB==1) CALL CC_SET_SCALAR_SRD
 IF (CC_O3E) CALL CC_SET_WALL_ROWS
 CALL CC_SET_CVCHEM_LISTS
 CALL CC_SET_DENSITY_LISTS
@@ -16608,7 +17059,12 @@ SPECIES_LOOP: DO N=1,N_TOTAL_SCALARS
       ENDIF
    ENDIF
 
-   IF (PREDICTOR) THEN
+   IF (CC_SCALAR_STAB==1) THEN
+
+      ! Scalars per cut cell: the small rows' increments redistributed.
+      CALL SCALAR_SRD_STEP(DT)
+
+   ELSEIF (PREDICTOR) THEN
 
       ! Here F_Z: (Adv+Diff)*(rho z)^n + F^n
       ! Advance with Explicit Euler: RZ_Z = RZ_Z - DT*M_MAT_Z^-1*F_Z: where initially
@@ -16641,6 +17097,117 @@ CALL GET_RHOZZ_CC_3D
 
 RETURN
 END SUBROUTINE CC_DENSITY_EXPLICIT
+
+
+! ---------------------------- SCALAR_SRD_STEP -------------------------------------
+
+SUBROUTINE SCALAR_SRD_STEP(DT)
+! CC_SCALAR_STAB=1, called by CC_DENSITY_EXPLICIT per species and stage: the update of RZ_Z. Of each row's increment,
+! the part that carries the row's own value through the divergence of the stage's velocity (SR_DN in the predictor,
+! SR_DS in the corrector, as the projection took them) stays in the row; the rest is redistributed.
+REAL(EB), INTENT(IN) :: DT
+INTEGER :: IROW
+REAL(EB) :: H
+IF (PREDICTOR) THEN
+   H = DT
+   DO IROW=1,NUNKZ_LOCAL
+      SR_DQ(IROW) = -H*RZ_Z(IROW)*SR_DN(IROW)
+   ENDDO
+ELSE
+   H = 0.5_EB*DT
+   DO IROW=1,NUNKZ_LOCAL
+      SR_DQ(IROW) = -H*RZ_ZS(IROW)*SR_DS(IROW)
+   ENDDO
+ENDIF
+DO IROW=1,NUNKZ_LOCAL
+   SR_Q(IROW) = -H*F_Z(IROW)/M_MAT_Z(IROW)-SR_DQ(IROW)
+   SR_B(IROW) = RZ_Z(IROW)+SR_DQ(IROW)
+ENDDO
+CALL SCALAR_SRD_APPLY(SR_Q,SR_B)
+DO IROW=1,NUNKZ_LOCAL
+   RZ_Z(IROW) = RZ_Z(IROW)+SR_DQ(IROW)+SR_Q(IROW)
+ENDDO
+END SUBROUTINE SCALAR_SRD_STEP
+
+
+! --------------------------- SCALAR_SRD_DIVERGENCE ----------------------------------
+
+SUBROUTINE SCALAR_SRD_DIVERGENCE
+! CC_SCALAR_STAB=1, called by FINALIZE_FV_L2_THERMODYNAMIC_ROWS per stage: the divergence of this process's scalar
+! rows, finished, is redistributed as their increments are, and kept for the next stage's update (SCALAR_SRD_STEP).
+INTEGER :: IROW
+DO IROW=1,NUNKZ_LOCAL
+   SR_Q(IROW) = TH_DIV(TH_OSLOT(IROW))
+ENDDO
+CALL SCALAR_SRD_APPLY(SR_Q)
+DO IROW=1,NUNKZ_LOCAL
+   TH_DIV(TH_OSLOT(IROW)) = SR_Q(IROW)
+ENDDO
+IF (PREDICTOR) THEN
+   SR_DS = SR_Q
+ELSE
+   SR_DN = SR_Q
+ENDIF
+END SUBROUTINE SCALAR_SRD_DIVERGENCE
+
+
+! ---------------------------- SCALAR_SRD_APPLY -------------------------------------
+
+SUBROUTINE SCALAR_SRD_APPLY(Q,B)
+! CC_SCALAR_STAB=1: Q, a value per unit volume of each of this process's scalar rows, moves to its state
+! redistribution (lists of CC_SET_SCALAR_SRD); its volume integral is kept to round-off. Called by every process, the
+! same number of times. Values of other processes' rows come in first, then the planes other processes built. With B,
+! the rows' partial densities before the increments Q, a plane's slope is scaled down where it would take a member's
+! density below zero that the plane's mean keeps at or above zero; the mean, and so conservation, is unchanged.
+REAL(EB), INTENT(INOUT) :: Q(:)
+REAL(EB), INTENT(IN), OPTIONAL :: B(:)
+INTEGER :: NL,NW,I,J,K,L,NR
+REAL(EB) :: X,S,PHI,SD,BM
+REAL(EB), ALLOCATABLE :: RB(:,:)
+NL = NUNKZ_LOCAL; NW = 1; IF (PRESENT(B)) NW = 2
+SR_XV(1:NL) = Q(1:NL)
+IF (NW==2) SR_XB(1:NL) = B(1:NL)
+DO K=1,SIZE(SR_VS)
+   SR_SB(1,K) = Q(SR_VS(K))
+   IF (NW==2) SR_SB(2,K) = B(SR_VS(K))
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(NW,SIZE(SR_VS),SR_SB(1:NW,:),SR_VD,NR,RB,PATTERN=SR_PV)
+SR_XV(NL+1:NL+NR) = RB(1,1:NR)
+IF (NW==2) SR_XB(NL+1:NL+NR) = RB(2,1:NR)
+! Each neighbourhood's plane: its mean and slopes.
+DO J=1,SR_NN
+   SR_C(:,J) = 0._EB
+   DO K=SR_NP(J),SR_NP(J+1)-1
+      SR_C(:,J) = SR_C(:,J)+SR_RW(:,K)*SR_XV(SR_NM(K))
+   ENDDO
+ENDDO
+IF (NW==2) THEN
+   DO J=1,SR_NN
+      PHI = 1._EB
+      DO K=SR_NP(J),SR_NP(J+1)-1
+         SD = SR_C(1+IAXIS,J)*SR_ND(IAXIS,K)+SR_C(1+JAXIS,J)*SR_ND(JAXIS,K)+SR_C(1+KAXIS,J)*SR_ND(KAXIS,K)
+         BM = SR_XB(SR_NM(K))+SR_C(1,J)
+         IF (SD<0._EB .AND. BM+SD<0._EB) PHI = MIN(PHI,MAX(0._EB,BM)/(-SD))
+      ENDDO
+      SR_C(1+IAXIS:1+KAXIS,J) = PHI*SR_C(1+IAXIS:1+KAXIS,J)
+   ENDDO
+ENDIF
+DO K=1,SIZE(SR_CS)
+   SR_SB(:,K) = SR_C(:,SR_CS(K))
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(4,SIZE(SR_CS),SR_SB,SR_CD,NR,RB,PATTERN=SR_PC)
+SR_C(:,SR_NN+1:SR_NN+NR) = RB(:,1:NR)
+! Each row moves towards the planes of its neighbourhoods by its shares in them.
+DO I=1,SR_NRL
+   L = SR_RL(I); X = Q(L); S = 0._EB
+   DO K=SR_RP(I),SR_RP(I+1)-1
+      J = SR_RN(K)
+      S = S+SR_RB(1,K)*(SR_C(1,J)-X)+SR_RB(1+IAXIS,K)*SR_C(1+IAXIS,J)+SR_RB(1+JAXIS,K)*SR_C(1+JAXIS,J) &
+           +SR_RB(1+KAXIS,K)*SR_C(1+KAXIS,J)
+   ENDDO
+   Q(L) = X+S
+ENDDO
+END SUBROUTINE SCALAR_SRD_APPLY
 
 ! ---------------------------- GET_M_DOT_PPP_SCALAR_3D ---------------------------
 
@@ -26817,6 +27384,7 @@ DO IS=1,TH_NSLOT
    TH_DIV(IS)=TH_DIV(IS)/TH_VOL(IS)
    TH_RTRM(IS)=TH_RTRM(IS)/TH_VOL(IS)
 ENDDO
+IF (CC_SCALAR_STAB==1) CALL SCALAR_SRD_DIVERGENCE
 
 DEALLOCATE(SB)
 ALLOCATE(SB(4+2*NS,MAX(1,NR)))
