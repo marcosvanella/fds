@@ -5433,7 +5433,8 @@ RETURN
 END SUBROUTINE GET_MATRIX_INDEXES_H
 
 SUBROUTINE BUILD_H_ZONE_LISTS
-! Regular pressure unknowns and cut cells, grouped by zone. The step loops walk one group and do not retest it.
+! Regular pressure unknowns and cut cells, grouped by zone: the cells that carry a pressure unknown. The step loops
+! walk one group and do not retest it.
 INTEGER :: NM,I,J,K,ICC,IPZ,NREG,NCUT,L
 INTEGER, ALLOCATABLE :: RCNT(:),CCNT(:),RCUR(:),CCUR(:)
 TYPE(MESH_TYPE), POINTER :: M
@@ -5453,6 +5454,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ENDDO
    DO ICC=1,M%N_CUTCELL_MESH
       I=CUT_CELL(ICC)%IJK(IAXIS); J=CUT_CELL(ICC)%IJK(JAXIS); K=CUT_CELL(ICC)%IJK(KAXIS)
+      IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE  ! Cut cells inside an OBST carry no pressure unknown.
       IPZ=ZONE_SOLVE(PRESSURE_ZONE(I,J,K))%CONNECTED_ZONE_PARENT
       IF (IPZ>=0 .AND. IPZ<=N_ZONE_GLOBMAT) CCNT(IPZ)=CCNT(IPZ)+1
    ENDDO
@@ -5481,6 +5483,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ENDDO
    DO ICC=1,M%N_CUTCELL_MESH
       I=CUT_CELL(ICC)%IJK(IAXIS); J=CUT_CELL(ICC)%IJK(JAXIS); K=CUT_CELL(ICC)%IJK(KAXIS)
+      IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
       IPZ=ZONE_SOLVE(PRESSURE_ZONE(I,J,K))%CONNECTED_ZONE_PARENT
       IF (IPZ<0 .OR. IPZ>N_ZONE_GLOBMAT) CYCLE
       L=CCUR(IPZ); CCUR(IPZ)=L+1; M%H_CUT(L)=ICC
