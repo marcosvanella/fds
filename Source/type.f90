@@ -1730,6 +1730,7 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: STS     !< Those sent: kind (1 shear stress, 2 H), edge or cell, slot
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: STRL    !< Those read: slot of the stage exchange, or local (<0)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: STR     !< Their values per stage: shear stresses, then H across
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: FMW     !< Weight of the mesh across in the force at each external wall cell
 END TYPE CC_O3E_TYPE
 
 !> \brief Mesh-owned finite-volume container for the unstructured active region.

@@ -7983,7 +7983,7 @@ TYPE(CC_FACE_TYPE), POINTER :: F
 TYPE(CC_O3E_TYPE), POINTER :: O
 TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
 TYPE(O3E_SHARED_TYPE), POINTER :: X
-INTEGER :: I,J,K,L,R,P,Q,S,A,IF_,IW,NC,NCL,NE,NV,NQ,NWR,OFF(4),N(3),NL(3),NB(3)
+INTEGER :: I,J,K,L,R,P,Q,S,A,IF_,IW,NC,NCL,NE,NV,NQ,NWR,OFF(4),N(3),NL(3),NB(3),NH(3),NOM
 REAL(EB) :: AP,FP,FQ,MP,MQ,DM
 INTEGER, ALLOCATABLE :: RW(:),SE(:,:),LCV(:),LCP(:,:,:),CS(:,:),PC(:,:),BX(:),PP(:),PR(:),PX(:),PD(:),PO(:),MK(:), &
                         MC(:),TE(:),VE(:),FR(:),WI(:),QP(:),QJ(:),LP(:),LA(:),LJ(:),PM(:),SHK(:),PE(:,:),GN(:,:),QX(:),QE(:)
@@ -8068,11 +8068,26 @@ DO R=1,NC
    PP(R) = J+1; QP(R) = NQ+1
    IF (CS(1,R)==0) THEN
       NL = CS(2:4,R); VR(R) = M%DX(NL(1))*M%DY(NL(2))*M%DZ(NL(3))
+      ! A guard cell across a mesh interface has no wall cells here (FDS keeps none at the faces of a guard cell): it is
+      ! the first cell across the interface's wall cell on the mesh across, whose walls are where the cell across is solid.
+      NOM = 0
+      DO A=1,3
+         IF (NL(A)>=1 .AND. NL(A)<=NB(A)) CYCLE
+         N = NL; N(A) = MIN(MAX(NL(A),1),NB(A))
+         IW = M%CELL(M%CELL_INDEX(N(1),N(2),N(3)))%WALL_INDEX(SIGN(A,NL(A)-N(A)))
+         NOM = M%EXTERNAL_WALL(IW)%NOM
+         NH = (/M%EXTERNAL_WALL(IW)%IIO_MIN,M%EXTERNAL_WALL(IW)%JJO_MIN,M%EXTERNAL_WALL(IW)%KKO_MIN/)
+      ENDDO
       DO A=1,3
          DO S=0,1
-            IW = M%CELL(M%CELL_INDEX(NL(1),NL(2),NL(3)))%WALL_INDEX((2*S-1)*A)
-            IF (IW>0) THEN
-               IF (M%WALL(IW)%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) CYCLE
+            IF (NOM>0) THEN
+               N = NH; N(A) = NH(A)+2*S-1
+               IF (MESHES(NOM)%CELL(MESHES(NOM)%CELL_INDEX(N(1),N(2),N(3)))%SOLID) CYCLE
+            ELSE
+               IW = M%CELL(M%CELL_INDEX(NL(1),NL(2),NL(3)))%WALL_INDEX((2*S-1)*A)
+               IF (IW>0) THEN
+                  IF (M%WALL(IW)%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) CYCLE
+               ENDIF
             ENDIF
             N = NL; N(A) = NL(A)-1+S
             J = J+1; PR(J) = ROW(0,A,N); PX(J) = A; PD(J) = S; PE(:,J) = SE(PR(J),:)
@@ -8567,7 +8582,7 @@ SUBROUTINE O3E_SEAM_SETUP
 ! every mesh adds them in one order. (3) The shear stresses at edges of other meshes that those control volumes read
 ! (O3E_BUILD_VISC), sent per stage by the mesh of the edge in the order of the requests.
 INTEGER, PARAMETER :: NWQ=9
-INTEGER :: NM,NOM,I,K,L,N,NS,NR,NL,KD,AX,LF,IJK(3),NB(3),SK,SX,J,Q
+INTEGER :: NM,NOM,I,K,L,N,NS,NR,NL,KD,AX,LF,IJK(3),NB(3),SK,SX,J,Q,IW
 INTEGER, ALLOCATABLE :: DEST(:),IT(:,:),LC(:,:),SR(:,:),CNT(:),SLOT(:)
 REAL(EB) :: XQ(3),XK(3)
 REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
@@ -8778,6 +8793,43 @@ DO K=1,NR
          O%RDS(J) = RDS_PAIR(I,O3E_SIDE_CENTROID(M,L,I),RB(4,K)+M%FV%FACE%XYZCEN(M%FV%FACE%X1AXIS(L),L))
       ENDDO
    ENDIF
+ENDDO
+DEALLOCATE(SB,DEST,RB)
+
+! (2c) A face on a mesh interface in the cut-cell region of this mesh without a row on the mesh across (the edge of the
+! region runs along the interface there) has no half there: this mesh computes all of it, the mesh across FDS's force.
+! Where CC_MATCH_VELOCITY_FLUX averages the two, both take this one (FMW, the weight of the mesh across: 0 here, 1
+! there). A face on an interface that does not conform has no one face across and keeps the mean.
+N = 0
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   N = N+MESHES(NM)%FV%O3%NB
+ENDDO
+ALLOCATE(SB(5,MAX(1,N)),DEST(MAX(1,N))); NS = 0
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM); O => M%FV%O3; NB = (/M%IBAR,M%JBAR,M%KBAR/)
+   ALLOCATE(O%FMW(M%N_EXTERNAL_WALL_CELLS)); O%FMW = 0.5_EB
+   DO I=1,O%NB
+      L = O%FR(I); AX = M%FV%FACE%X1AXIS(L); IJK = M%FV%FACE%IJK_FACE(:,L)
+      IF (M%FV%FACE%FTYPE(L)==CC_FTYPE_CFGAS) IJK = M%CUT_FACE(M%FV%FACE%SRC_ICF(L))%IJK(IAXIS:KAXIS)
+      IF (M%FV%FACE%PARTNER_NM(L)>0 .OR. (IJK(AX)>0 .AND. IJK(AX)<NB(AX))) CYCLE
+      K = MERGE(-AX,AX,IJK(AX)==0); IJK(AX) = MAX(IJK(AX),1)             ! its cell here, and the side of the interface
+      IW = M%CELL(M%CELL_INDEX(IJK(1),IJK(2),IJK(3)))%WALL_INDEX(K)
+      IF (.NOT.CC_GRID_WALL_CONFORMS(NM,IW)) CYCLE
+      O%FMW(IW) = O%FMW(IW)-0.5_EB
+      ASSOCIATE (EWC=>M%EXTERNAL_WALL(IW))
+      NS = NS+1; DEST(NS) = PROCESS(EWC%NOM); SB(:,NS) = REAL((/EWC%NOM,EWC%IIO_MIN,EWC%JJO_MIN,EWC%KKO_MIN,-K/),EB)
+      END ASSOCIATE
+   ENDDO
+ENDDO
+N = COUNT(DEST(1:NS)/=MY_RANK)
+SB(:,1:NS) = SB(:,[PACK((/(K,K=1,NS)/),DEST(1:NS)/=MY_RANK),PACK((/(K,K=1,NS)/),DEST(1:NS)==MY_RANK)])
+DEST(1:NS) = [PACK(DEST(1:NS),DEST(1:NS)/=MY_RANK),PACK(DEST(1:NS),DEST(1:NS)==MY_RANK)]
+CALL CC_GRID_SEAM_EXCHANGE(5,N,SB,DEST,NR,RB)
+RB = RESHAPE([RB,SB(:,N+1:NS)],(/5,NR+NS-N/)); NR = NR+NS-N
+DO K=1,NR
+   M => MESHES(NINT(RB(1,K))); IJK = NINT(RB(2:4,K))
+   IW = M%CELL(M%CELL_INDEX(IJK(1),IJK(2),IJK(3)))%WALL_INDEX(NINT(RB(5,K)))
+   M%FV%O3%FMW(IW) = M%FV%O3%FMW(IW)+0.5_EB
 ENDDO
 DEALLOCATE(SB,DEST,RB)
 
@@ -10724,7 +10776,7 @@ INTEGER, INTENT(IN) :: NM
 
 ! Local Variables:
 INTEGER  :: NOM,II,JJ,KK,IOR,IW,IIO,JJO,KKO,ICF,JCF,ICFO,JCFO,IF_,IROW
-REAL(EB) :: T_NOW,DA_OTHER,FN_OTHER
+REAL(EB) :: T_NOW,DA_OTHER,FN_OTHER,WO
 TYPE (OMESH_TYPE), POINTER :: OM
 TYPE (MESH_TYPE), POINTER :: M2
 TYPE (CC_CUTFACE_TYPE), POINTER :: CFO
@@ -10759,6 +10811,8 @@ EXTERNAL_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
 
    DA_OTHER = 0._EB
    FN_OTHER = 0._EB
+   WO = 0.5_EB                                                ! the weight of the other mesh's force
+   IF (CC_O3E) WO = MESHES(NM)%FV%O3%FMW(IW)
 
    ! Determine the normal component of velocity flux from the other mesh and use it for average
 
@@ -10788,7 +10842,7 @@ EXTERNAL_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                ENDDO
             ENDDO
          ENDDO
-         IF(ICF<1) FVX(0,JJ,KK) = 0.5_EB*(FVX(0,JJ,KK) + FN_OTHER/DA_OTHER)
+         IF(ICF<1) FVX(0,JJ,KK) = (1._EB-WO)*FVX(0,JJ,KK) + WO*(FN_OTHER/DA_OTHER)
 
       CASE(-1)
 
@@ -10815,7 +10869,7 @@ EXTERNAL_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                ENDDO
             ENDDO
          ENDDO
-         IF(ICF<1) FVX(IBAR,JJ,KK) = 0.5_EB*(FVX(IBAR,JJ,KK) + FN_OTHER/DA_OTHER)
+         IF(ICF<1) FVX(IBAR,JJ,KK) = (1._EB-WO)*FVX(IBAR,JJ,KK) + WO*(FN_OTHER/DA_OTHER)
 
       CASE( 2)
 
@@ -10842,7 +10896,7 @@ EXTERNAL_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                ENDDO
             ENDDO
          ENDDO
-         IF(ICF<1) FVY(II,0,KK) = 0.5_EB*(FVY(II,0,KK) + FN_OTHER/DA_OTHER)
+         IF(ICF<1) FVY(II,0,KK) = (1._EB-WO)*FVY(II,0,KK) + WO*(FN_OTHER/DA_OTHER)
 
       CASE(-2)
 
@@ -10869,7 +10923,7 @@ EXTERNAL_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
              ENDDO
           ENDDO
        ENDDO
-       IF(ICF<1) FVY(II,JBAR,KK) = 0.5_EB*(FVY(II,JBAR,KK) + FN_OTHER/DA_OTHER)
+       IF(ICF<1) FVY(II,JBAR,KK) = (1._EB-WO)*FVY(II,JBAR,KK) + WO*(FN_OTHER/DA_OTHER)
 
 
       CASE( 3)
@@ -10897,7 +10951,7 @@ EXTERNAL_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                ENDDO
             ENDDO
          ENDDO
-         IF(ICF<1) FVZ(II,JJ,0) = 0.5_EB*(FVZ(II,JJ,0) + FN_OTHER/DA_OTHER)
+         IF(ICF<1) FVZ(II,JJ,0) = (1._EB-WO)*FVZ(II,JJ,0) + WO*(FN_OTHER/DA_OTHER)
 
       CASE(-3)
 
@@ -10924,7 +10978,7 @@ EXTERNAL_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                ENDDO
             ENDDO
          ENDDO
-         IF(ICF<1) FVZ(II,JJ,KBAR) = 0.5_EB*(FVZ(II,JJ,KBAR) + FN_OTHER/DA_OTHER)
+         IF(ICF<1) FVZ(II,JJ,KBAR) = (1._EB-WO)*FVZ(II,JJ,KBAR) + WO*(FN_OTHER/DA_OTHER)
 
    END SELECT
 
