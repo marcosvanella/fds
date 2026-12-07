@@ -280,7 +280,7 @@ REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: SR_RW,SR_RB,SR_SB !< Plane weight
 REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: SR_ND !< (3,:) each member's offset from its neighbourhood's centroid
 REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: SR_Q,SR_B !< (row,species) increments and densities before, others' appended
 REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: SR_DN,SR_DS !< (row,1) divergence as the projection took it (1/s), others' appended
-REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:,:) :: SR_C,SR_CDIV !< Planes per field of the species and of the divergence
+REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:,:) :: SR_C,SR_CDIV !< Planes per field: species (with density factor), divergence
 TYPE(CC_SEAM_PATTERN_TYPE), SAVE :: SR_PV,SR_PC !< Traffic of the values and of the planes
 REAL(EB), PARAMETER :: O3E_GR=1._EB-1._EB/SQRT(2._EB) ! gamma of the two-stage Rosenbrock step of CC_O3E
 !< CC_O3E setup only (O3E_SEAM_WALLS): per mesh, for each FACE row on a mesh interface (CSR by row), the CFACEs of the
@@ -1715,7 +1715,7 @@ IF (ANY(SR_RN(1:NT)<1)) THEN
    STOP_STATUS = SETUP_STOP
 ENDIF
 ALLOCATE(SR_Q(NL+SR_NXV,N_TOTAL_SCALARS),SR_B(NL+SR_NXV,N_TOTAL_SCALARS),SR_DN(NL+SR_NXV,1),SR_DS(NL+SR_NXV,1), &
-         SR_C(4,N_TOTAL_SCALARS,SR_NN+SR_NXC),SR_CDIV(4,1,SR_NN+SR_NXC),SR_SB(4*N_TOTAL_SCALARS,MAX(1,SIZE(SR_VS),SIZE(SR_CS))))
+         SR_C(5,N_TOTAL_SCALARS,SR_NN+SR_NXC),SR_CDIV(4,1,SR_NN+SR_NXC),SR_SB(5*N_TOTAL_SCALARS,MAX(1,SIZE(SR_VS),SIZE(SR_CS))))
 SR_DN = 0._EB; SR_DS = 0._EB
 
 CONTAINS
@@ -17179,13 +17179,15 @@ SUBROUTINE SCALAR_SRD_APPLY(Q,C,B)
 ! state redistribution (lists of CC_SET_SCALAR_SRD); its volume integral is kept to round-off. Q's rows past
 ! NUNKZ_LOCAL take the values read from other processes, C(:,:,SR_NN+1:) the planes read. Called by every process,
 ! the same number of times; two exchanges for all fields: the values of other processes' members, then the planes
-! other processes built. With B, the rows' partial densities before the increments Q, a plane's slope is scaled down
-! where it would take a member's density below zero that the plane's mean keeps at or above zero; the mean, and so
-! conservation, is unchanged.
+! other processes built. With B, the rows' partial densities before the increments Q, no member's density goes below
+! zero while its neighbourhood's mean density stays at or above zero: where the mean increment would take a member
+! below zero, the mean is blended towards a share in proportion to the members' densities, by the least fraction that
+! keeps every member at or above zero (C(5,:,:) holds the density factor); then the slopes are scaled down where they
+! would. The volume integral of the shares, and so conservation, is the same for any blend.
 REAL(EB), INTENT(INOUT) :: Q(:,:),C(:,:,:)
 REAL(EB), INTENT(INOUT), OPTIONAL :: B(:,:)
 INTEGER :: NV,NW,NC,NL,NR,I,J,K,L,N
-REAL(EB) :: X,S,PHI,SD,BM,CM,GX,GY,GZ
+REAL(EB) :: X,S,PHI,SD,BM,CM,GX,GY,GZ,BN,BL,BK,BX,ALPHA,BETA,PSI
 REAL(EB), ALLOCATABLE :: RB(:,:)
 LOGICAL :: LIMIT
 NV = SIZE(Q,2); NC = SIZE(C,1); NL = NUNKZ_LOCAL; LIMIT = PRESENT(B)
@@ -17199,24 +17201,42 @@ DO K=1,NR
    Q(NL+K,:) = RB(1:NV,K)
    IF (LIMIT) B(NL+K,:) = RB(NV+1:NW,K)
 ENDDO
-! Each neighbourhood's plane per field: its mean and slopes, for a density the slopes limited.
+! Each neighbourhood's plane per field: its mean and slopes. For a density, the mean density of the neighbourhood (BN,
+! by the weights of the mean) and of its least member (BL), then the blend of the mean (ALPHA plus BETA times the
+! member's density) and the slopes' limit.
 DO J=1,SR_NN
    DO N=1,NV
-      CM = 0._EB; GX = 0._EB; GY = 0._EB; GZ = 0._EB
+      CM = 0._EB; GX = 0._EB; GY = 0._EB; GZ = 0._EB; BN = 0._EB; BL = HUGE_EB
       DO K=SR_NP(J),SR_NP(J+1)-1
-         X = Q(SR_NM(K),N)
+         L = SR_NM(K); X = Q(L,N)
          CM = CM+SR_RW(1,K)*X; GX = GX+SR_RW(1+IAXIS,K)*X; GY = GY+SR_RW(1+JAXIS,K)*X; GZ = GZ+SR_RW(1+KAXIS,K)*X
+         IF (LIMIT) THEN
+            BN = BN+SR_RW(1,K)*B(L,N); BL = MIN(BL,B(L,N))
+         ENDIF
       ENDDO
-      IF (LIMIT) THEN
-         PHI = 1._EB
-         DO K=SR_NP(J),SR_NP(J+1)-1
-            SD = GX*SR_ND(IAXIS,K)+GY*SR_ND(JAXIS,K)+GZ*SR_ND(KAXIS,K)
-            BM = B(SR_NM(K),N)+CM
-            IF (SD<0._EB .AND. BM+SD<0._EB) PHI = MIN(PHI,MAX(0._EB,BM)/(-SD))
-         ENDDO
-         GX = PHI*GX; GY = PHI*GY; GZ = PHI*GZ
+      IF (.NOT.LIMIT) THEN
+         C(1,N,J) = CM; C(1+IAXIS,N,J) = GX; C(1+JAXIS,N,J) = GY; C(1+KAXIS,N,J) = GZ
+         CYCLE
       ENDIF
-      C(1,N,J) = CM; C(1+IAXIS,N,J) = GX; C(1+JAXIS,N,J) = GY; C(1+KAXIS,N,J) = GZ
+      ALPHA = CM; BETA = 0._EB
+      IF (CM<0._EB .AND. BL+CM<0._EB .AND. BN+CM>0._EB) THEN
+         ! Member K at the blend PSI: (1-PSI)*BK*(BN+CM)/BN+PSI*(BK+CM), at or above zero for PSI up to the bound below,
+         ! a product of two ratios in [0,1).
+         PSI = 1._EB
+         DO K=SR_NP(J),SR_NP(J+1)-1
+            BK = B(SR_NM(K),N)
+            IF (BK+CM<0._EB) PSI = MIN(PSI,MAX(0._EB,BK)/(-CM)*((BN+CM)/(BN-BK)))
+         ENDDO
+         ALPHA = PSI*CM; BETA = (1._EB-PSI)*CM/BN
+      ENDIF
+      PHI = 1._EB
+      DO K=SR_NP(J),SR_NP(J+1)-1
+         BK = B(SR_NM(K),N)
+         SD = GX*SR_ND(IAXIS,K)+GY*SR_ND(JAXIS,K)+GZ*SR_ND(KAXIS,K)
+         BM = BK+ALPHA+BETA*BK
+         IF (SD<0._EB .AND. BM+SD<0._EB) PHI = MIN(PHI,MAX(0._EB,BM)/(-SD))
+      ENDDO
+      C(1,N,J) = ALPHA; C(1+IAXIS,N,J) = PHI*GX; C(1+JAXIS,N,J) = PHI*GY; C(1+KAXIS,N,J) = PHI*GZ; C(5,N,J) = BETA
    ENDDO
 ENDDO
 DO K=1,SIZE(SR_CS)
@@ -17235,11 +17255,20 @@ DO I=1,SR_NRL
    L = SR_RL(I)
    DO N=1,NV
       X = Q(L,N); S = 0._EB
-      DO K=SR_RP(I),SR_RP(I+1)-1
-         J = SR_RN(K)
-         S = S+SR_RB(1,K)*(C(1,N,J)-X)+SR_RB(1+IAXIS,K)*C(1+IAXIS,N,J)+SR_RB(1+JAXIS,K)*C(1+JAXIS,N,J) &
-              +SR_RB(1+KAXIS,K)*C(1+KAXIS,N,J)
-      ENDDO
+      IF (LIMIT) THEN
+         BX = B(L,N)
+         DO K=SR_RP(I),SR_RP(I+1)-1
+            J = SR_RN(K)
+            S = S+SR_RB(1,K)*(C(1,N,J)+C(5,N,J)*BX-X)+SR_RB(1+IAXIS,K)*C(1+IAXIS,N,J)+SR_RB(1+JAXIS,K)*C(1+JAXIS,N,J) &
+                 +SR_RB(1+KAXIS,K)*C(1+KAXIS,N,J)
+         ENDDO
+      ELSE
+         DO K=SR_RP(I),SR_RP(I+1)-1
+            J = SR_RN(K)
+            S = S+SR_RB(1,K)*(C(1,N,J)-X)+SR_RB(1+IAXIS,K)*C(1+IAXIS,N,J)+SR_RB(1+JAXIS,K)*C(1+JAXIS,N,J) &
+                 +SR_RB(1+KAXIS,K)*C(1+KAXIS,N,J)
+         ENDDO
+      ENDIF
       Q(L,N) = X+S
    ENDDO
 ENDDO
