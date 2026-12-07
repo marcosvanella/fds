@@ -8443,6 +8443,18 @@ The small cut cells next to the planes $x=0$ and $z=0$ join cells across them, s
 Twelve velocity components in cells of such control volumes, the shear and pressure forces on the jetting faces, and the mass flows of the top and the bottom are compared with those of the one-mesh case every 0.05~s from $t=0.1$~s, with a relative tolerance of $10^{-10}$.
 The observed differences are below $10^{-11}$.
 
+\subsection{Turned Blocks Across and Beside a Periodic Boundary}
+\label{sec:geom_turned_blocks_periodic}
+
+A periodic boundary is a mesh interface like any other: a small cut cell next to it links and joins cells on the other side of the domain, on one mesh or on several.
+In the cases \ct{geom_turned_blocks_periodic_N16_1mesh} and \ct{geom_turned_blocks_periodic_N16_6mesh} two hot blocks (60~\unit{\degreeCelsius}) about 0.32~m by 0.24~m by 0.16~m, turned by a few degrees about each axis, sit in a domain 0.8~m by 0.8~m by 0.4~m, periodic in $x$, with walls in $y$, a floor and an open top, on a grid of 5~cm cells.
+Block A crosses the periodic boundary $x=0$; block B, beside it in $y$, has one tip about a quarter of a cell inside $x=0$ and the other about a quarter of a cell below $x=0.4$~m.
+The gas has the molecular weight of air and a viscosity of 0.004~kg/(m\,s), so the flow driven by the blocks is laminar.
+Both cases use the cut-cell momentum scheme of \ct{CC_O3E} without the state redistribution of the momentum, which treats the two copies of a face on a periodic boundary differently on one mesh and on several.
+The second case cuts the domain into six meshes at $x=0.2$~m, $x=0.4$~m and $z=0.2$~m, one per process, so that the two meshes between $x=0.2$~m and $x=0.4$~m do not touch the periodic boundary, and four meshes meet along the edges $x=0.2$~m and $x=0.4$~m at $z=0.2$~m.
+The $u$ and $w$ velocity components at five points near the periodic boundary and near these edges, the pressure and viscous forces on the blocks, and their convective heat flows are compared with those of the one-mesh case every 0.05~s from $t=0.1$~s, with a relative tolerance of $10^{-9}$.
+The observed differences are below $4 \times 10^{-11}$.
+
 \newpage
 
 \section{Geometry Tests Involving Heat and Mass Transfer}
