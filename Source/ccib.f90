@@ -27689,9 +27689,11 @@ CASE(1)
       FV_L2_DVOL_FACE(IS) = FV_L2_DVOL_FACE(IS)-TH_WA(L)*BW%HEAT_TRANS_COEF*(BW%TMP_G-BW%TMP_F)
       TH_WK(0,IS) = TH_WK(0,IS)+TH_WA(L)*BW%HEAT_TRANS_COEF
    ENDDO
-   DO K=1,SIZE(TH_WZ)                                 ! species: walls that fix the mass fractions, where they blow
+   ! Species: walls that fix the mass fractions where they blow, by the velocity WALL_BC tested when it fixed them,
+   ! which U_NORMAL holds here in both stages (in the predictor U_NORMAL_S already holds the end of the step's).
+   DO K=1,SIZE(TH_WZ)
       L = TH_WZ(K); BW => MESHES(TH_W(1,L))%BOUNDARY_PROP1(TH_W(2,L)); IS = TH_W(3,L)
-      TH_WCZ(K) = MERGE(2._EB*MAXVAL(BW%RHO_D_F(1:NS))*BW%RDN,0._EB,BW%U_NORMAL_S<0._EB)
+      TH_WCZ(K) = MERGE(2._EB*MAXVAL(BW%RHO_D_F(1:NS))*BW%RDN,0._EB,BW%U_NORMAL<0._EB)
       TH_WK(1,IS) = TH_WK(1,IS)+MESHES(TH_W(1,L))%FV%FACE%FLUX_AREA(TH_W(4,L))*TH_WCZ(K)
    ENDDO
    DO L=TH_WN(2)+1,TH_WN(3)                           ! given heat fluxes
