@@ -5770,7 +5770,8 @@ END SUBROUTINE PINV3
 
 SUBROUTINE O3E_BUILD_CFV(NM)
 ! Called by CC_O3E_SETUP: lists the CFACEs of mesh NM whose SURF blows or sucks, with their normal and, where the SURF
-! gives a jet direction (UVW), the tangential part of the jet. Walls at rest are not listed.
+! gives a jet direction (UVW), the tangential part of the jet. The jet's speed is set on the GEOM triangle, whose normal
+! a CFACE made from a blocked cut-cell does not share. Walls at rest are not listed.
 INTEGER, INTENT(IN) :: NM
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_O3E_TYPE), POINTER :: O
@@ -5792,13 +5793,13 @@ DO I=1,N
    SF => SURFACE(M%CFACE(IX(I))%SURF_INDEX); BC => M%BOUNDARY_COORD(M%CFACE(IX(I))%BC_INDEX)
    O%CFV(I) = M%CFACE(IX(I))%B1_INDEX; O%NJ(I,:) = BC%NVEC
    IF (.NOT.ALL(SF%UVW>-1.E12_EB)) CYCLE
-   DN = DOT_PRODUCT(SF%UVW,BC%NVEC)
+   DN = DOT_PRODUCT(SF%UVW,GET_CFACE_TRIANGLE_NVEC(NM,IX(I)))
    IF (DN<=0._EB) THEN
       WRITE(LU_ERR,'(3A,3F12.4,A)') 'ERROR: SURF ',TRIM(SF%ID),' has a face at',BC%X,BC%Y,BC%Z, &
                                     ' that looks away from its UVW. Split the SURF so that each part faces its jet.'
       STOP_STATUS = SETUP_STOP; RETURN
    ENDIF
-   O%TJ(I,:) = (SF%UVW-DN*BC%NVEC)/DN
+   O%TJ(I,:) = (SF%UVW-DOT_PRODUCT(SF%UVW,BC%NVEC)*BC%NVEC)/DN
 ENDDO
 END SUBROUTINE O3E_BUILD_CFV
 
@@ -12685,6 +12686,26 @@ IWSEL= CUT_FACE(CFA%CUT_FACE_IND1)%BODTRI(2,CFA%CUT_FACE_IND2)
 IF (IBOD>=1 .AND. IWSEL>=1) NVEC(IAXIS:KAXIS) = GEOMETRY(IBOD)%FACES_NORMAL(IAXIS:KAXIS,IWSEL)
 
 END FUNCTION GET_CFACE_RAD_NVEC
+
+! ----------------------------------- GET_CFACE_TRIANGLE_NVEC -----------------------------
+FUNCTION GET_CFACE_TRIANGLE_NVEC(NM,ICFA) RESULT(NVEC)
+
+! GET_CFACE_RAD_NVEC for CFACE ICFA of mesh NM: the normal of the GEOM triangle the CFACE takes its SURF from, the
+! surface on which a SURF UVW is given. It differs from BC%NVEC on a CFACE made from a blocked cut-cell.
+
+INTEGER, INTENT(IN) :: NM,ICFA
+REAL(EB) :: NVEC(IAXIS:KAXIS)
+INTEGER :: IBOD,IWSEL
+TYPE(MESH_TYPE), POINTER :: M
+TYPE(CFACE_TYPE), POINTER :: CFA
+
+M => MESHES(NM); CFA => M%CFACE(ICFA)
+NVEC(IAXIS:KAXIS) = M%BOUNDARY_COORD(CFA%BC_INDEX)%NVEC(IAXIS:KAXIS)
+IBOD = M%CUT_FACE(CFA%CUT_FACE_IND1)%BODTRI(1,CFA%CUT_FACE_IND2)
+IWSEL= M%CUT_FACE(CFA%CUT_FACE_IND1)%BODTRI(2,CFA%CUT_FACE_IND2)
+IF (IBOD>=1 .AND. IWSEL>=1) NVEC(IAXIS:KAXIS) = GEOMETRY(IBOD)%FACES_NORMAL(IAXIS:KAXIS,IWSEL)
+
+END FUNCTION GET_CFACE_TRIANGLE_NVEC
 
 ! ----------------------------------- GET_PRES_CFACE ---------------------------------
 
@@ -20230,14 +20251,17 @@ ENDDO
 END SUBROUTINE CC_O3E_WALL_VELOCITY
 
 
-PURE FUNCTION CFACE_WALL_VELOCITY(UN,NVEC,UVW) RESULT(UW)
-! The velocity of a CFACE's wall, as CC_O3E_WALL_VELOCITY gives it, for particle insertion and output: the normal
-! velocity UN (positive into the body) along NVEC (into the gas), or, when the wall blows and the SURF has a jet
-! direction UVW, along UVW at the same normal speed. UVW.NVEC > 0 is checked at setup.
+FUNCTION CFACE_WALL_VELOCITY(UN,NVEC,UVW,NM,ICFA) RESULT(UW)
+! The velocity of CFACE ICFA of mesh NM, as CC_O3E_WALL_VELOCITY gives it, for particle insertion and output: the
+! normal velocity UN (positive into the body) along NVEC (into the gas) and, when the wall blows and the SURF has a jet
+! direction UVW, the tangential part of the jet, scaled as in O3E_BUILD_CFV by the jet's normal speed on the CFACE's
+! GEOM triangle (normal NT, UVW.NT > 0 checked at setup). Where NT = NVEC this is UN along UVW.
 REAL(EB), INTENT(IN) :: UN,NVEC(3),UVW(3)
-REAL(EB) :: UW(3)
+INTEGER, INTENT(IN) :: NM,ICFA
+REAL(EB) :: UW(3),NT(3)
 IF (UN<0._EB .AND. ALL(UVW>-1.E12_EB)) THEN
-   UW = -UN*UVW/DOT_PRODUCT(UVW,NVEC)
+   NT = GET_CFACE_TRIANGLE_NVEC(NM,ICFA)
+   UW = -UN*(UVW+(DOT_PRODUCT(UVW,NT)-DOT_PRODUCT(UVW,NVEC))*NVEC)/DOT_PRODUCT(UVW,NT)
 ELSE
    UW = -UN*NVEC
 ENDIF
