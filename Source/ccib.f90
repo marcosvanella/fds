@@ -27,7 +27,7 @@ USE COMPLEX_GEOMETRY_GRID, ONLY: DELTA_INT,DELTA_VERT,DIST_THRES,FDS_AREA_GEOM,I
      GLOBAL_DELTA_FACE,SET_CVS_3D,BLOCK_CC_SOLID_EXTWALLCELLS,INIT_CFACE_CELL,GET_REGULAR_CUT_EDGES_BC, &
      GET_SOLID_CUTCELL_EDGES_BC,GET_BACK_CFACE_INDEX,CC_CV_GET_SOLVER_KEY,CC_CV_CELL_IS_CV_MASTER, &
      CC_GRID_SET_CV_CANON_XYZ_TOL,CC_GRID_WALL_IS_THIN_BARRIER,CC_GRID_APPEND_REGFACE_TAIL, &
-     CC_GRID_APPEND_SEAM_RCFACE,CC_GRID_SEAM_EXCHANGE,CC_SEAM_PATTERN_TYPE,CC_CV_CANON_XYZ_TOL
+     CC_GRID_APPEND_SEAM_RCFACE,CC_GRID_SEAM_EXCHANGE,CC_SEAM_PATTERN_TYPE,CC_CV_CANON_XYZ_TOL,CC_GRID_WALL_CONFORMS
 USE PRECISION_PARAMETERS
 USE GLOBAL_CONSTANTS
 USE MESH_POINTERS
@@ -5953,7 +5953,7 @@ END SUBROUTINE O3E_CELL_WALLS
 SUBROUTINE CC_O3E_SETUP
 ! Called once at setup with CC_O3E: builds, for each mesh, the lists of the cut-cell momentum terms (FV%O3). First it
 ! marks the cells that are cut or belong to a control volume of several cells, in the mesh and in its first guard
-! layer, whose marks come from the neighbouring mesh.
+! layer, whose marks come from the meshes holding those cells.
 TYPE O3E_CELLS_TYPE
    LOGICAL, ALLOCATABLE :: NP(:,:,:),BAND(:)
 END TYPE O3E_CELLS_TYPE
@@ -5961,7 +5961,7 @@ TYPE(O3E_CELLS_TYPE), ALLOCATABLE :: C(:)
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(EXTERNAL_WALL_TYPE), POINTER :: EWC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
-INTEGER :: NM,IF_,IW,NS,NR,N,IJK(3)
+INTEGER :: NM,IF_,IW,NS,NR,N,PASS,AX,S,IJK(3),NC(3),NB(3),NL(3),NG(3)
 INTEGER, ALLOCATABLE :: DEST(:)
 REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
 ALLOCATE(C(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
@@ -5978,26 +5978,40 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ENDDO
    N = N+M%N_EXTERNAL_WALL_CELLS
 ENDDO
-! A marked cell next to another mesh is also marked in that mesh's guard layer.
-ALLOCATE(SB(4,MAX(N,1)),DEST(MAX(N,1)))
-NS = 0
-DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
-   M => MESHES(NM)
-   DO IW=1,M%N_EXTERNAL_WALL_CELLS
-      IF (M%WALL(IW)%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) CYCLE
-      EWC => M%EXTERNAL_WALL(IW); BC => M%BOUNDARY_COORD(M%WALL(IW)%BC_INDEX)
-      IF (EWC%NIC/=1 .OR. .NOT.C(NM)%NP(BC%IIG,BC%JJG,BC%KKG)) CYCLE
-      IJK = (/EWC%IIO_MIN,EWC%JJO_MIN,EWC%KKO_MIN/); IJK(ABS(BC%IOR)) = IJK(ABS(BC%IOR))+SIGN(1,BC%IOR)
-      IF (PROCESS(EWC%NOM)==MY_RANK) THEN
-         C(EWC%NOM)%NP(IJK(1),IJK(2),IJK(3)) = .TRUE.
-      ELSE
-         NS = NS+1; SB(:,NS) = REAL((/EWC%NOM,IJK/),EB); DEST(NS) = PROCESS(EWC%NOM)
-      ENDIF
+! A marked cell next to another mesh is also marked in that mesh's guard layer: in a first pass the cells across its
+! faces, in a second those along its edges. A cell along an edge is the neighbour, in the mesh across a face, of the
+! cell across that face; the first pass gave that mesh its mark if it lies in its guard layer. The second pass takes
+! the faces whose cells match one to one, so that the neighbours on both sides are the same cell.
+ALLOCATE(SB(4,MAX(4*N,1)),DEST(MAX(4*N,1)))
+DO PASS=1,2
+   NS = 0
+   DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+      M => MESHES(NM)
+      DO IW=1,M%N_EXTERNAL_WALL_CELLS
+         IF (M%WALL(IW)%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) CYCLE
+         EWC => M%EXTERNAL_WALL(IW); BC => M%BOUNDARY_COORD(M%WALL(IW)%BC_INDEX)
+         IF (EWC%NIC/=1) CYCLE
+         NC = (/BC%IIG,BC%JJG,BC%KKG/)
+         IJK = (/EWC%IIO_MIN,EWC%JJO_MIN,EWC%KKO_MIN/); IJK(ABS(BC%IOR)) = IJK(ABS(BC%IOR))+SIGN(1,BC%IOR)
+         IF (PASS==1) THEN
+            CALL MARK(NC,IJK)
+         ELSEIF (CC_GRID_WALL_CONFORMS(NM,IW)) THEN
+            NB = (/MESHES(EWC%NOM)%IBAR,MESHES(EWC%NOM)%JBAR,MESHES(EWC%NOM)%KBAR/)
+            DO AX=IAXIS,KAXIS
+               IF (AX==ABS(BC%IOR)) CYCLE
+               DO S=-1,1,2
+                  IF (IJK(AX)+S>=1 .AND. IJK(AX)+S<=NB(AX)) CYCLE    ! a cell across a face of that mesh
+                  NL = NC; NL(AX) = NC(AX)+S; NG = IJK; NG(AX) = IJK(AX)+S
+                  CALL MARK(NL,NG)
+               ENDDO
+            ENDDO
+         ENDIF
+      ENDDO
    ENDDO
-ENDDO
-CALL CC_GRID_SEAM_EXCHANGE(4,NS,SB,DEST,NR,RB)
-DO N=1,NR
-   IJK = NINT(RB(2:4,N)); C(NINT(RB(1,N)))%NP(IJK(1),IJK(2),IJK(3)) = .TRUE.
+   CALL CC_GRID_SEAM_EXCHANGE(4,NS,SB,DEST,NR,RB)
+   DO N=1,NR
+      IJK = NINT(RB(2:4,N)); C(NINT(RB(1,N)))%NP(IJK(IAXIS),IJK(JAXIS),IJK(KAXIS)) = .TRUE.
+   ENDDO
 ENDDO
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_CFV(NM)
@@ -6016,6 +6030,20 @@ ENDDO
 IF (CC_O3E_STAB==1) CALL O3E_BUILD_S
 CALL O3E_SEAM_SETUP
 DEALLOCATE(O3E_SW,O3E_XS,O3E_CW)
+
+CONTAINS
+
+SUBROUTINE MARK(NF,NT)
+! If cell NF of mesh NM is marked, marks cell NT of the guard layer of the mesh across wall cell EWC.
+INTEGER, INTENT(IN) :: NF(3),NT(3)
+IF (.NOT.C(NM)%NP(NF(IAXIS),NF(JAXIS),NF(KAXIS))) RETURN
+IF (PROCESS(EWC%NOM)==MY_RANK) THEN
+   C(EWC%NOM)%NP(NT(IAXIS),NT(JAXIS),NT(KAXIS)) = .TRUE.
+ELSE
+   NS = NS+1; SB(:,NS) = REAL((/EWC%NOM,NT/),EB); DEST(NS) = PROCESS(EWC%NOM)
+ENDIF
+END SUBROUTINE MARK
+
 END SUBROUTINE CC_O3E_SETUP
 
 
