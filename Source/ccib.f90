@@ -28179,7 +28179,7 @@ USE MPI_F08
 
 INTEGER :: NM,I,J,K,X1AXIS,X2AXIS,X3AXIS,ICF,JCF,IEC,IEDGE,LOHI,II,JJ,KK,IIO,JJO,KKO,&
            IECE,ILINK,ICC,JCC,IW,COUNT,IF_,N_NOROW,SIZE_FACE,GN,GIDMAX,NREC
-REAL(EB):: ACRT,CCVOL_THRES
+REAL(EB):: ACRT,CCVOL_THRES,DOM_LO(IAXIS:KAXIS),DOM_HI(IAXIS:KAXIS)
 LOGICAL :: CC_LINKED
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FV_TYPE), POINTER :: FV
@@ -28195,6 +28195,9 @@ REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: GR,REC
 
 SIZE_FACE = 20; ALLOCATE(FACE_LIST(4,SIZE_FACE),FACE_AREA(SIZE_FACE),REC(NFR,64))
 NREC = 0
+! The domain's bounds as keys. A target beyond them is a guard face across a periodic boundary.
+DOM_LO = ANINT((/XS_MIN,YS_MIN,ZS_MIN/)*1.E6_EB)
+DOM_HI = ANINT((/XF_MAX,YF_MAX,ZF_MAX/)*1.E6_EB)
 
 ! Define Face Linking:
 ! Important approximation: As we do not compute cut-face volumes from the computational geometry engine (4 times cost),
@@ -28773,12 +28776,14 @@ END SUBROUTINE FORCE_UNLINKED_FACES
 
 SUBROUTINE ADD_LINK_REC(SIDE,IC)
 ! Record of piece (ICF,JCF): 1:4 its key, 5 side (0 pick, 1 low, 2 high), 6 mesh, 7 target type (candidate IC),
-! 8:10 target centroid, 11 target slot area.
+! 8:10 target centroid, 11 target slot area. A target across a periodic boundary is named by its image in the domain,
+! as the mesh that holds it names it.
 INTEGER, INTENT(IN) :: SIDE,IC
 REAL(EB) :: K4(4)
 IF (NREC==SIZE(REC,2)) CALL LGROW(REC)
 NREC = NREC+1
 K4 = TARGET_KEY(IC)
+K4(2:4) = K4(2:4)+MERGE(DOM_HI-DOM_LO,0._EB,K4(2:4)<DOM_LO)-MERGE(DOM_HI-DOM_LO,0._EB,K4(2:4)>DOM_HI)
 REC(:,NREC) = (/PIECE_KEY(CF,JCF),REAL(SIDE,EB),REAL(NM,EB),REAL(FACE_LIST(1,IC),EB),K4(2:4), &
                 SLOT_ACRT(FACE_LIST(2,IC),FACE_LIST(3,IC),FACE_LIST(4,IC),X1AXIS)/)
 END SUBROUTINE ADD_LINK_REC
