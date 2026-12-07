@@ -8452,7 +8452,7 @@ Block A crosses the periodic boundary $x=0$; block B, beside it in $y$, has one 
 The gas has the molecular weight of air and a viscosity of 0.004~kg/(m\,s), so the flow driven by the blocks is laminar.
 Both cases use the cut-cell momentum scheme of \ct{CC_O3E} without the state redistribution of the momentum, which treats the two copies of a face on a periodic boundary differently on one mesh and on several.
 The second case cuts the domain into six meshes at $x=0.2$~m, $x=0.4$~m and $z=0.2$~m, one per process, so that the two meshes between $x=0.2$~m and $x=0.4$~m do not touch the periodic boundary, and four meshes meet along the edges $x=0.2$~m and $x=0.4$~m at $z=0.2$~m.
-The $u$ and $w$ velocity components at five points near the periodic boundary and near these edges, the pressure and viscous forces on the blocks, and their convective heat flows are compared with those of the one-mesh case every 0.05~s from $t=0.1$~s, with a relative tolerance of $10^{-9}$.
+The $u$ and $w$ velocity components at five points near the periodic boundary and near these edges, the pressure and viscous forces on the blocks, and their convective heat flows are compared with those of the one-mesh case every 0.05~s from $t=0.1$~s, with a relative tolerance of $10^{-9}$; $u$ at one of the points and the vertical pressure force on block B are left out, as each comes within $10^{-3}$ of its largest value of zero at an output time, where a relative difference does not measure round-off.
 The observed differences are below $4 \times 10^{-11}$.
 
 \subsection{Tracer Diffusing around a Turned Block Beside Mesh Interfaces}
@@ -8481,6 +8481,18 @@ The time step is fixed at 0.01~s and the cases run for 1~s.
 The second case cuts the domain into eight meshes at $x=0$, $y=0$ and $z=0$, one per process.
 Temperatures, tracer mass fractions and velocities at four points near the block, the convective heat flow into the heated face, the volume means of temperature and tracer mass fraction and the kinetic energy are compared with those of the one-mesh case every 0.05~s from $t=0.05$~s, with a relative tolerance of $10^{-10}$; the observed differences are below $3 \times 10^{-12}$.
 The total and tracer masses of the mass files are compared the same way; on one mesh and on eight they change by less than $5 \times 10^{-14}$ of their initial values.
+
+\subsection{Turned Blocks at the Walls of a Box, on Thin Meshes}
+\label{sec:geom_turned_blocks_walls}
+
+The cut-cell momentum scheme of \ct{CC_O3E} gives a face on a mesh interface the halves of the two meshes that share it, and the pieces of a cut face on the interface each their own value.
+In the cases \ct{geom_turned_blocks_walls_N16_1mesh} and \ct{geom_turned_blocks_walls_N16_8mesh} two hot blocks (60~\unit{\degreeCelsius}) about 0.32~m by 0.24~m by 0.16~m, turned by a few degrees about each axis, sit in a box 0.8~m by 0.4~m by 0.4~m with walls on its sides and floor and an open top, on a grid of 5~cm cells: one against the wall $x=0$, the other cut by the wall $x=0.8$~m.
+The gas has the molecular weight of air and a viscosity of 0.004~kg/(m\,s), so the flow driven by the blocks is laminar.
+The second case cuts the box into eight meshes at $x=0.4$~m, $y=0.15$~m and $z=0.15$~m, one per process, so that the meshes below $z=0.15$~m and those in front of $y=0.15$~m are three cells thick, the fewest FDS allows.
+Next to the block cut by the wall $x=0.8$~m the cut-cell region of the momentum ends on the interface $z=0.15$~m: a face there is in the region of the upper mesh only, which computes all of it.
+On the interface $y=0.15$~m the cut faces next to the other block have two gas pieces each.
+Ten velocity components and the vertical viscous force on the blocks are compared with those of the one-mesh case every 0.05~s from $t=0.1$~s, with a relative tolerance of $10^{-9}$.
+The observed differences are below $3 \times 10^{-10}$.
 
 \newpage
 
