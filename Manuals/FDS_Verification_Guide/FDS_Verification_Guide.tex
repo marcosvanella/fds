@@ -8507,6 +8507,10 @@ On the interface $y=0.15$~m the cut faces next to the other block have two gas p
 Ten velocity components and the vertical viscous force on the blocks are compared with those of the one-mesh case every 0.05~s from $t=0.1$~s, with a relative tolerance of $10^{-9}$.
 The observed differences are below $3 \times 10^{-10}$.
 
+The case \ct{geom_turned_blocks_walls_N16_2mesh} cuts the same box into two meshes at $z=0.25$~m, one per process, and is compared with the one-mesh case in the same way.
+Next to the block against the wall $x=0$, small cut cells below and above the interface are linked into control volumes that cross it: a control volume of the two-mesh case must hold the same cells as that of the one-mesh case.
+The observed differences are below $2 \times 10^{-10}$.
+
 \newpage
 
 \section{Geometry Tests Involving Heat and Mass Transfer}
