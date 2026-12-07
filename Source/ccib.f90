@@ -220,7 +220,7 @@ INTEGER, SAVE :: TH_WN(3)=0                             !< Last CFACE of each gr
 INTEGER, SAVE, ALLOCATABLE, DIMENSION(:,:) :: TH_W      !< Per CFACE: mesh, boundary index, control volume, face row
 INTEGER, SAVE, ALLOCATABLE, DIMENSION(:) :: TH_WOWN     !< Control volumes owned here that have a CFACE
 INTEGER, SAVE, ALLOCATABLE, DIMENSION(:) :: TH_WZ       !< CFACEs whose SURF fixes the mass fractions while blowing
-REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: TH_WQ    !< Over a thick solid: last corrector flux and heat handed over
+REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: TH_WQ    !< Last corrector flux, heat handed to a thick solid, step's flux
 REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: TH_WK    !< Per control volume: wall coefficients, then implicit changes
 REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: TH_WT    !< Per control volume: the owner's temperature and density
 REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: TH_WS1   !< Per control volume: wall face sums of the last corrector
@@ -1924,7 +1924,7 @@ DO IPASS=1,2
    IF (IPASS==2) EXIT
    TH_WN = (/POS(1),POS(1)+POS(2),SUM(POS)/); NL = TH_WN(3)
    POS = (/0,TH_WN(1),TH_WN(2)/)
-   ALLOCATE(TH_W(4,NL),TH_WA(NL),TH_WQ(2,TH_WN(1)),SL(NL),NV(3,NL),PN(3,NL),VP(NL),VN(NL),PV(3,NVX),ZL(NL))
+   ALLOCATE(TH_W(4,NL),TH_WA(NL),TH_WQ(3,TH_WN(2)),SL(NL),NV(3,NL),PN(3,NL),VP(NL),VN(NL),PV(3,NVX),ZL(NL))
    TH_WQ = 0._EB
 ENDDO
 TH_WZ = PACK((/(L,L=1,NL)/),ZL); ALLOCATE(TH_WCZ(SIZE(TH_WZ)))
@@ -27604,16 +27604,22 @@ CASE(3)
          DF = DF+TH_WCZ(K)*TH_WK(1:NS,TH_W(3,L))
       END ASSOCIATE
    ENDDO
-   ! Thermally thick solids: the heat of the step, from the mean of its two stages' fluxes, for the solid's next update.
+   ! The gas and a thick solid exchange the mean of the step's two stage fluxes, the last corrector's and the
+   ! predictor's: a thick solid gets the step's heat for its next update, and the CFACE reports the mean from the
+   ! corrector on.
    IF (PREDICTOR) THEN
+      DO L=1,TH_WN(2)
+         TH_WQ(3,L) = 0.5_EB*(TH_WQ(1,L)+MESHES(TH_W(1,L))%BOUNDARY_PROP1(TH_W(2,L))%Q_CON_F)
+      ENDDO
       DO L=1,TH_WN(1)
          BW => MESHES(TH_W(1,L))%BOUNDARY_PROP1(TH_W(2,L))
          BW%Q_CON_SUM = TH_WQ(2,L)+0.5_EB*TH_DT*(TH_WQ(1,L)+BW%Q_CON_F)
       ENDDO
    ELSE
-      DO L=1,TH_WN(1)
+      DO L=1,TH_WN(2)
          BW => MESHES(TH_W(1,L))%BOUNDARY_PROP1(TH_W(2,L))
-         TH_WQ(:,L) = (/BW%Q_CON_F,BW%Q_CON_SUM/)
+         TH_WQ(1:2,L) = (/BW%Q_CON_F,BW%Q_CON_SUM/)
+         BW%Q_CON_F = TH_WQ(3,L)
       ENDDO
    ENDIF
 END SELECT
