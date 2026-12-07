@@ -1,0 +1,65 @@
+&HEAD CHID='geom_species_diffusion_N16_8mesh', TITLE='Complex Geometry: tracer diffusing around a turned GEOM block beside mesh interfaces, eight meshes.' /
+
+# A block of tracer (mass fraction 0.5) diffuses in gas at rest around a GEOM block turned a few degrees about each
+# axis, whose cut cells lie next to the planes x=0, y=0 and z=0. The tracer and the background have the same molecular
+# weight and diffusivity, there is no gravity, and the time step is fixed. In the eight-mesh case, cut at the three
+# planes, small cut cells join cells across them, so control volumes hold cells on two meshes. The eight-mesh case
+# must reproduce the one-mesh case, the tracer mass must stay constant, and no mass fraction may turn negative (the
+# TRACER and LUMPED TRACER columns of the mass file then agree).
+# The domain of geom_species_diffusion_N16_1mesh cut at x=0, y=0 and z=0 into eight meshes, one per process.
+
+&MESH IJK=8,8,8, XB=-0.2,0,-0.2,0,-0.2,0, MPI_PROCESS=0 /
+&MESH IJK=8,8,8, XB=0,0.2,-0.2,0,-0.2,0, MPI_PROCESS=1 /
+&MESH IJK=8,8,8, XB=-0.2,0,0,0.2,-0.2,0, MPI_PROCESS=2 /
+&MESH IJK=8,8,8, XB=0,0.2,0,0.2,-0.2,0, MPI_PROCESS=3 /
+&MESH IJK=8,8,8, XB=-0.2,0,-0.2,0,0,0.2, MPI_PROCESS=4 /
+&MESH IJK=8,8,8, XB=0,0.2,-0.2,0,0,0.2, MPI_PROCESS=5 /
+&MESH IJK=8,8,8, XB=-0.2,0,0,0.2,0,0.2, MPI_PROCESS=6 /
+&MESH IJK=8,8,8, XB=0,0.2,0,0.2,0,0.2, MPI_PROCESS=7 /
+
+&TIME T_END=0.5, DT=0.005, LOCK_TIME_STEP=.TRUE. /
+&DUMP DT_DEVC=0.05, DT_MASS=0.05, MASS_FILE=.TRUE., SIG_FIGS=16, SIG_FIGS_EXP=3 /
+&MISC SIMULATION_MODE='DNS', NOISE=.FALSE., STRATIFICATION=.FALSE., GVEC=0.,0.,0., CC_O3E=.TRUE. /
+&PRES SOLVER='UGLMAT' /
+&RADI RADIATION=.FALSE. /
+
+&SPEC ID='AIR', BACKGROUND=.TRUE., MW=28.97, VISCOSITY=2.E-5, CONDUCTIVITY=0.025, DIFFUSIVITY=2.E-4 /
+&SPEC ID='TRACER', MW=28.97, VISCOSITY=2.E-5, CONDUCTIVITY=0.025, DIFFUSIVITY=2.E-4 /
+
+&SURF ID='WALL', COLOR='GRAY' /
+&SURF ID='SOURCE', COLOR='RED' /
+&INIT XB=-0.1,0.1,-0.075,0.1,-0.1,0.05, MASS_FRACTION(1)=0.5, SPEC_ID(1)='TRACER' /
+
+&GEOM ID='BLOCK', SURF_ID='WALL','SOURCE',
+      VERTS=-0.133169548038,-0.091087380846,-0.121415301381,
+            0.005957974465,-0.078915299842,-0.111649395057,
+            -0.151957965033,0.106933007150,-0.100560533944,
+            -0.012830442530,0.119105088154,-0.090794627620,
+            -0.139169557470,-0.102105088154,-0.022205372380,
+            -0.000042034967,-0.089933007150,-0.012439466056,
+            -0.157957974465,0.095915299842,-0.001350604943,
+            -0.018830451962,0.108087380846,0.008415301381,
+      FACES=1,5,7,1,
+            1,7,3,1,
+            2,4,8,2,
+            2,8,6,2,
+            1,2,6,1,
+            1,6,5,1,
+            3,7,8,1,
+            3,8,4,1,
+            1,3,4,1,
+            1,4,2,1,
+            5,6,8,2,
+            5,8,7,2 /
+
+&DEVC ID='Y_A', XYZ=-0.0060,0.0435,-0.0065, QUANTITY='MASS FRACTION', SPEC_ID='TRACER' /
+&DEVC ID='Y_B', XYZ=0.0065,-0.0440,-0.0185, QUANTITY='MASS FRACTION', SPEC_ID='TRACER' /
+&DEVC ID='Y_C', XYZ=0.0060,0.0685,0.0065, QUANTITY='MASS FRACTION', SPEC_ID='TRACER' /
+&DEVC ID='Y_D', XYZ=-0.0315,-0.0060,0.0065, QUANTITY='MASS FRACTION', SPEC_ID='TRACER' /
+&DEVC ID='Y_E', XYZ=0.0185,0.0060,-0.0310, QUANTITY='MASS FRACTION', SPEC_ID='TRACER' /
+&DEVC ID='Y_F', XYZ=-0.0690,0.0815,0.0185, QUANTITY='MASS FRACTION', SPEC_ID='TRACER' /
+&DEVC ID='Y_G', XYZ=0.0310,0.1060,-0.0940, QUANTITY='MASS FRACTION', SPEC_ID='TRACER' /
+&DEVC ID='Y_H', XYZ=-0.0565,-0.0065,0.0310, QUANTITY='MASS FRACTION', SPEC_ID='TRACER' /
+&DEVC ID='Y_MEAN', XB=-0.2,0.2,-0.2,0.2,-0.2,0.2, QUANTITY='MASS FRACTION', SPEC_ID='TRACER', SPATIAL_STATISTIC='VOLUME MEAN' /
+
+&TAIL /

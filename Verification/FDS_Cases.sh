@@ -184,6 +184,8 @@ $QFDS -d Complex_Geometry geom_turned_block_jets_N16_1mesh.fds
 $QFDS -p 8 -d Complex_Geometry geom_turned_block_jets_N16_8mesh.fds
 $QFDS -d Complex_Geometry geom_turned_blocks_periodic_N16_1mesh.fds
 $QFDS -p 6 -d Complex_Geometry geom_turned_blocks_periodic_N16_6mesh.fds
+$QFDS -d Complex_Geometry geom_species_diffusion_N16_1mesh.fds
+$QFDS -p 8 -d Complex_Geometry geom_species_diffusion_N16_8mesh.fds
 $QFDS -d Complex_Geometry geom_rigid_rotation_3d_N42_ref.fds
 $QFDS -d Complex_Geometry geom_rigid_rotation_3d_N42.fds
 $QFDS -d Complex_Geometry geom_couette_3d_N21_ref.fds

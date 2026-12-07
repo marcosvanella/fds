@@ -8455,6 +8455,21 @@ The second case cuts the domain into six meshes at $x=0.2$~m, $x=0.4$~m and $z=0
 The $u$ and $w$ velocity components at five points near the periodic boundary and near these edges, the pressure and viscous forces on the blocks, and their convective heat flows are compared with those of the one-mesh case every 0.05~s from $t=0.1$~s, with a relative tolerance of $10^{-9}$.
 The observed differences are below $4 \times 10^{-11}$.
 
+\subsection{Tracer Diffusing around a Turned Block Beside Mesh Interfaces}
+\label{sec:geom_species_diffusion}
+
+A tracer diffuses through gas at rest around a \ct{GEOM} block whose cut cells lie next to three mesh interfaces.
+In the cases \ct{geom_species_diffusion_N16_1mesh} and \ct{geom_species_diffusion_N16_8mesh} a block 0.14~m by 0.20~m by 0.10~m, turned by a few degrees about each axis, sits in a closed cube 0.4~m on a side, on a grid of 2.5~cm cells, with no gravity.
+Its $+x$ face and its top cross the planes $x=0$ and $z=0$ at small angles, and it reaches across $y=0$.
+The tracer and the background gas have the same molecular weight and the same diffusivity, $2 \times 10^{-4}$~m$^2$/s, so the gas stays at rest and only the diffusion of the tracer and its exchange between meshes act.
+The tracer mass fraction is 0.5 in a box that holds most of the block and zero elsewhere.
+The time step is fixed at 0.005~s and the cases run for 0.5~s.
+The second case cuts the domain into eight meshes at $x=0$, $y=0$ and $z=0$, one per process.
+The small cut cells next to these planes join cells across them, so that control volumes have cells on two meshes, and some of the faces between two such control volumes lie on the interface of two meshes that own neither control volume.
+The tracer mass fraction at eight points near the block and its volume mean are compared with those of the one-mesh case every 0.05~s from $t=0.05$~s, with a relative tolerance of $10^{-10}$; the observed differences are below $10^{-13}$.
+The diffusion must also keep the mass fractions non-negative: the tracer mass of the mass file computed from the mass fractions clipped to the interval from 0 to 1 is compared with the mass computed from the unclipped values, with a relative tolerance of $10^{-10}$, and the two are equal.
+The tracer mass changes by less than $5 \times 10^{-15}$ of its initial value on one mesh and on eight.
+
 \newpage
 
 \section{Geometry Tests Involving Heat and Mass Transfer}
