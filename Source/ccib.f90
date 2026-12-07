@@ -276,11 +276,11 @@ TYPE(CC_SEAM_PATTERN_TYPE), SAVE :: O3R_PAT !< Traffic of the redistribution
 INTEGER, SAVE :: SR_NN=0,SR_NRL=0,SR_NXV=0,SR_NXC=0 !< Neighbourhoods built here, rows in one, values and planes read
 INTEGER, SAVE, ALLOCATABLE, DIMENSION(:) :: SR_NP,SR_NM,SR_RL,SR_RP,SR_RN !< The neighbourhoods' and rows' lists
 INTEGER, SAVE, ALLOCATABLE, DIMENSION(:) :: SR_VS,SR_VD,SR_CS,SR_CD !< Values and planes sent: row or plane, process
-REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: SR_RW,SR_RB,SR_C,SR_SB !< Plane weights, shares, planes, send buffer
+REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: SR_RW,SR_RB,SR_SB !< Plane weights, shares, send buffer
 REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: SR_ND !< (3,:) each member's offset from its neighbourhood's centroid
-REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:) :: SR_XV,SR_XB !< Increments and densities with those read from others
-REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:) :: SR_Q,SR_DQ,SR_B !< Increments; their parts kept; densities before
-REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:) :: SR_DN,SR_DS !< Each row's divergence as the projection took it (1/s)
+REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: SR_Q,SR_B !< (row,species) increments and densities before, others' appended
+REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: SR_DN,SR_DS !< (row,1) divergence as the projection took it (1/s), others' appended
+REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:,:) :: SR_C,SR_CDIV !< Planes per field of the species and of the divergence
 TYPE(CC_SEAM_PATTERN_TYPE), SAVE :: SR_PV,SR_PC !< Traffic of the values and of the planes
 REAL(EB), PARAMETER :: O3E_GR=1._EB-1._EB/SQRT(2._EB) ! gamma of the two-stage Rosenbrock step of CC_O3E
 !< CC_O3E setup only (O3E_SEAM_WALLS): per mesh, for each FACE row on a mesh interface (CSR by row), the CFACEs of the
@@ -1714,8 +1714,8 @@ IF (ANY(SR_RN(1:NT)<1)) THEN
    WRITE(LU_ERR,'(A,I0)') 'ERROR: CC_SCALAR_STAB: a neighbourhood plane not read on process ',MY_RANK
    STOP_STATUS = SETUP_STOP
 ENDIF
-ALLOCATE(SR_XV(NL+SR_NXV),SR_XB(NL+SR_NXV),SR_C(4,SR_NN+SR_NXC),SR_SB(4,MAX(1,SIZE(SR_VS),SIZE(SR_CS))),SR_Q(NL), &
-         SR_DQ(NL),SR_B(NL),SR_DN(NL),SR_DS(NL))
+ALLOCATE(SR_Q(NL+SR_NXV,N_TOTAL_SCALARS),SR_B(NL+SR_NXV,N_TOTAL_SCALARS),SR_DN(NL+SR_NXV,1),SR_DS(NL+SR_NXV,1), &
+         SR_C(4,N_TOTAL_SCALARS,SR_NN+SR_NXC),SR_CDIV(4,1,SR_NN+SR_NXC),SR_SB(4*N_TOTAL_SCALARS,MAX(1,SIZE(SR_VS),SIZE(SR_CS))))
 SR_DN = 0._EB; SR_DS = 0._EB
 
 CONTAINS
@@ -17061,8 +17061,9 @@ SPECIES_LOOP: DO N=1,N_TOTAL_SCALARS
 
    IF (CC_SCALAR_STAB==1) THEN
 
-      ! Scalars per cut cell: the small rows' increments redistributed.
-      CALL SCALAR_SRD_STEP(DT)
+      ! Scalars per cut cell: the small rows' increments, redistributed below for all species together.
+      CALL SCALAR_SRD_LOAD(N,DT)
+      CYCLE SPECIES_LOOP
 
    ELSEIF (PREDICTOR) THEN
 
@@ -17088,6 +17089,7 @@ SPECIES_LOOP: DO N=1,N_TOTAL_SCALARS
    CALL PUT_RHOZZVECTOR_SCALAR_3D(N)
 
 ENDDO SPECIES_LOOP
+IF (CC_SCALAR_STAB==1) CALL SCALAR_SRD_STEP
 
 ! Redistribute densities if needed.
 CALL CC_CHECK_MASS_DENSITY
@@ -17099,33 +17101,47 @@ RETURN
 END SUBROUTINE CC_DENSITY_EXPLICIT
 
 
-! ---------------------------- SCALAR_SRD_STEP -------------------------------------
+! ---------------------------- SCALAR_SRD_LOAD -------------------------------------
 
-SUBROUTINE SCALAR_SRD_STEP(DT)
-! CC_SCALAR_STAB=1, called by CC_DENSITY_EXPLICIT per species and stage: the update of RZ_Z. Of each row's increment,
-! the part that carries the row's own value through the divergence of the stage's velocity (SR_DN in the predictor,
-! SR_DS in the corrector, as the projection took them) stays in the row; the rest is redistributed.
+SUBROUTINE SCALAR_SRD_LOAD(N,DT)
+! CC_SCALAR_STAB=1, called by CC_DENSITY_EXPLICIT per species and stage: the update of species N's rows, split. The
+! part that carries a row's own value through the divergence of the stage's velocity (SR_DN in the predictor, SR_DS in
+! the corrector, as the projection took them) stays in the row with its density, SR_B; the rest, SR_Q, is
+! redistributed for all species together (SCALAR_SRD_STEP).
+INTEGER, INTENT(IN) :: N
 REAL(EB), INTENT(IN) :: DT
 INTEGER :: IROW
-REAL(EB) :: H
+REAL(EB) :: H,DQ
 IF (PREDICTOR) THEN
    H = DT
    DO IROW=1,NUNKZ_LOCAL
-      SR_DQ(IROW) = -H*RZ_Z(IROW)*SR_DN(IROW)
+      DQ = -H*RZ_Z(IROW)*SR_DN(IROW,1)
+      SR_Q(IROW,N) = -H*F_Z(IROW)/M_MAT_Z(IROW)-DQ
+      SR_B(IROW,N) = RZ_Z(IROW)+DQ
    ENDDO
 ELSE
    H = 0.5_EB*DT
    DO IROW=1,NUNKZ_LOCAL
-      SR_DQ(IROW) = -H*RZ_ZS(IROW)*SR_DS(IROW)
+      DQ = -H*RZ_ZS(IROW)*SR_DS(IROW,1)
+      SR_Q(IROW,N) = -H*F_Z(IROW)/M_MAT_Z(IROW)-DQ
+      SR_B(IROW,N) = RZ_Z(IROW)+DQ
    ENDDO
 ENDIF
-DO IROW=1,NUNKZ_LOCAL
-   SR_Q(IROW) = -H*F_Z(IROW)/M_MAT_Z(IROW)-SR_DQ(IROW)
-   SR_B(IROW) = RZ_Z(IROW)+SR_DQ(IROW)
-ENDDO
-CALL SCALAR_SRD_APPLY(SR_Q,SR_B)
-DO IROW=1,NUNKZ_LOCAL
-   RZ_Z(IROW) = RZ_Z(IROW)+SR_DQ(IROW)+SR_Q(IROW)
+END SUBROUTINE SCALAR_SRD_LOAD
+
+
+! ---------------------------- SCALAR_SRD_STEP -------------------------------------
+
+SUBROUTINE SCALAR_SRD_STEP
+! CC_SCALAR_STAB=1, called by CC_DENSITY_EXPLICIT per stage after SCALAR_SRD_LOAD of every species: the increments of
+! all species are redistributed together, then each species' rows are updated and passed to the cells.
+INTEGER :: N,IROW
+CALL SCALAR_SRD_APPLY(SR_Q,SR_C,SR_B)
+DO N=1,N_TOTAL_SCALARS
+   DO IROW=1,NUNKZ_LOCAL
+      RZ_Z(IROW) = SR_B(IROW,N)+SR_Q(IROW,N)
+   ENDDO
+   CALL PUT_RHOZZVECTOR_SCALAR_3D(N)
 ENDDO
 END SUBROUTINE SCALAR_SRD_STEP
 
@@ -17134,78 +17150,98 @@ END SUBROUTINE SCALAR_SRD_STEP
 
 SUBROUTINE SCALAR_SRD_DIVERGENCE
 ! CC_SCALAR_STAB=1, called by FINALIZE_FV_L2_THERMODYNAMIC_ROWS per stage: the divergence of this process's scalar
-! rows, finished, is redistributed as their increments are, and kept for the next stage's update (SCALAR_SRD_STEP).
+! rows, finished, is redistributed as their increments are, and kept for the next stage's update (SR_DS from the
+! predictor, SR_DN from the corrector).
+IF (PREDICTOR) THEN
+   CALL REDISTRIBUTE_DIVERGENCE(SR_DS)
+ELSE
+   CALL REDISTRIBUTE_DIVERGENCE(SR_DN)
+ENDIF
+CONTAINS
+SUBROUTINE REDISTRIBUTE_DIVERGENCE(D)
+REAL(EB), INTENT(INOUT) :: D(:,:)
 INTEGER :: IROW
 DO IROW=1,NUNKZ_LOCAL
-   SR_Q(IROW) = TH_DIV(TH_OSLOT(IROW))
+   D(IROW,1) = TH_DIV(TH_OSLOT(IROW))
 ENDDO
-CALL SCALAR_SRD_APPLY(SR_Q)
+CALL SCALAR_SRD_APPLY(D,SR_CDIV)
 DO IROW=1,NUNKZ_LOCAL
-   TH_DIV(TH_OSLOT(IROW)) = SR_Q(IROW)
+   TH_DIV(TH_OSLOT(IROW)) = D(IROW,1)
 ENDDO
-IF (PREDICTOR) THEN
-   SR_DS = SR_Q
-ELSE
-   SR_DN = SR_Q
-ENDIF
+END SUBROUTINE REDISTRIBUTE_DIVERGENCE
 END SUBROUTINE SCALAR_SRD_DIVERGENCE
 
 
 ! ---------------------------- SCALAR_SRD_APPLY -------------------------------------
 
-SUBROUTINE SCALAR_SRD_APPLY(Q,B)
-! CC_SCALAR_STAB=1: Q, a value per unit volume of each of this process's scalar rows, moves to its state
-! redistribution (lists of CC_SET_SCALAR_SRD); its volume integral is kept to round-off. Called by every process, the
-! same number of times. Values of other processes' rows come in first, then the planes other processes built. With B,
-! the rows' partial densities before the increments Q, a plane's slope is scaled down where it would take a member's
-! density below zero that the plane's mean keeps at or above zero; the mean, and so conservation, is unchanged.
-REAL(EB), INTENT(INOUT) :: Q(:)
-REAL(EB), INTENT(IN), OPTIONAL :: B(:)
-INTEGER :: NL,NW,I,J,K,L,NR
-REAL(EB) :: X,S,PHI,SD,BM
+SUBROUTINE SCALAR_SRD_APPLY(Q,C,B)
+! CC_SCALAR_STAB=1: each field Q(1:NUNKZ_LOCAL,N), a value per unit volume of this process's scalar rows, moves to its
+! state redistribution (lists of CC_SET_SCALAR_SRD); its volume integral is kept to round-off. Q's rows past
+! NUNKZ_LOCAL take the values read from other processes, C(:,:,SR_NN+1:) the planes read. Called by every process,
+! the same number of times; two exchanges for all fields: the values of other processes' members, then the planes
+! other processes built. With B, the rows' partial densities before the increments Q, a plane's slope is scaled down
+! where it would take a member's density below zero that the plane's mean keeps at or above zero; the mean, and so
+! conservation, is unchanged.
+REAL(EB), INTENT(INOUT) :: Q(:,:),C(:,:,:)
+REAL(EB), INTENT(INOUT), OPTIONAL :: B(:,:)
+INTEGER :: NV,NW,NC,NL,NR,I,J,K,L,N
+REAL(EB) :: X,S,PHI,SD,BM,CM,GX,GY,GZ
 REAL(EB), ALLOCATABLE :: RB(:,:)
-NL = NUNKZ_LOCAL; NW = 1; IF (PRESENT(B)) NW = 2
-SR_XV(1:NL) = Q(1:NL)
-IF (NW==2) SR_XB(1:NL) = B(1:NL)
+LOGICAL :: LIMIT
+NV = SIZE(Q,2); NC = SIZE(C,1); NL = NUNKZ_LOCAL; LIMIT = PRESENT(B)
+NW = NV; IF (LIMIT) NW = 2*NV
 DO K=1,SIZE(SR_VS)
-   SR_SB(1,K) = Q(SR_VS(K))
-   IF (NW==2) SR_SB(2,K) = B(SR_VS(K))
+   SR_SB(1:NV,K) = Q(SR_VS(K),:)
+   IF (LIMIT) SR_SB(NV+1:NW,K) = B(SR_VS(K),:)
 ENDDO
 CALL CC_GRID_SEAM_EXCHANGE(NW,SIZE(SR_VS),SR_SB(1:NW,:),SR_VD,NR,RB,PATTERN=SR_PV)
-SR_XV(NL+1:NL+NR) = RB(1,1:NR)
-IF (NW==2) SR_XB(NL+1:NL+NR) = RB(2,1:NR)
-! Each neighbourhood's plane: its mean and slopes.
+DO K=1,NR
+   Q(NL+K,:) = RB(1:NV,K)
+   IF (LIMIT) B(NL+K,:) = RB(NV+1:NW,K)
+ENDDO
+! Each neighbourhood's plane per field: its mean and slopes, for a density the slopes limited.
 DO J=1,SR_NN
-   SR_C(:,J) = 0._EB
-   DO K=SR_NP(J),SR_NP(J+1)-1
-      SR_C(:,J) = SR_C(:,J)+SR_RW(:,K)*SR_XV(SR_NM(K))
-   ENDDO
-ENDDO
-IF (NW==2) THEN
-   DO J=1,SR_NN
-      PHI = 1._EB
+   DO N=1,NV
+      CM = 0._EB; GX = 0._EB; GY = 0._EB; GZ = 0._EB
       DO K=SR_NP(J),SR_NP(J+1)-1
-         SD = SR_C(1+IAXIS,J)*SR_ND(IAXIS,K)+SR_C(1+JAXIS,J)*SR_ND(JAXIS,K)+SR_C(1+KAXIS,J)*SR_ND(KAXIS,K)
-         BM = SR_XB(SR_NM(K))+SR_C(1,J)
-         IF (SD<0._EB .AND. BM+SD<0._EB) PHI = MIN(PHI,MAX(0._EB,BM)/(-SD))
+         X = Q(SR_NM(K),N)
+         CM = CM+SR_RW(1,K)*X; GX = GX+SR_RW(1+IAXIS,K)*X; GY = GY+SR_RW(1+JAXIS,K)*X; GZ = GZ+SR_RW(1+KAXIS,K)*X
       ENDDO
-      SR_C(1+IAXIS:1+KAXIS,J) = PHI*SR_C(1+IAXIS:1+KAXIS,J)
+      IF (LIMIT) THEN
+         PHI = 1._EB
+         DO K=SR_NP(J),SR_NP(J+1)-1
+            SD = GX*SR_ND(IAXIS,K)+GY*SR_ND(JAXIS,K)+GZ*SR_ND(KAXIS,K)
+            BM = B(SR_NM(K),N)+CM
+            IF (SD<0._EB .AND. BM+SD<0._EB) PHI = MIN(PHI,MAX(0._EB,BM)/(-SD))
+         ENDDO
+         GX = PHI*GX; GY = PHI*GY; GZ = PHI*GZ
+      ENDIF
+      C(1,N,J) = CM; C(1+IAXIS,N,J) = GX; C(1+JAXIS,N,J) = GY; C(1+KAXIS,N,J) = GZ
    ENDDO
-ENDIF
-DO K=1,SIZE(SR_CS)
-   SR_SB(:,K) = SR_C(:,SR_CS(K))
 ENDDO
-CALL CC_GRID_SEAM_EXCHANGE(4,SIZE(SR_CS),SR_SB,SR_CD,NR,RB,PATTERN=SR_PC)
-SR_C(:,SR_NN+1:SR_NN+NR) = RB(:,1:NR)
+DO K=1,SIZE(SR_CS)
+   DO N=1,NV
+      SR_SB((N-1)*NC+1:N*NC,K) = C(:,N,SR_CS(K))
+   ENDDO
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(NC*NV,SIZE(SR_CS),SR_SB(1:NC*NV,:),SR_CD,NR,RB,PATTERN=SR_PC)
+DO K=1,NR
+   DO N=1,NV
+      C(:,N,SR_NN+K) = RB((N-1)*NC+1:N*NC,K)
+   ENDDO
+ENDDO
 ! Each row moves towards the planes of its neighbourhoods by its shares in them.
 DO I=1,SR_NRL
-   L = SR_RL(I); X = Q(L); S = 0._EB
-   DO K=SR_RP(I),SR_RP(I+1)-1
-      J = SR_RN(K)
-      S = S+SR_RB(1,K)*(SR_C(1,J)-X)+SR_RB(1+IAXIS,K)*SR_C(1+IAXIS,J)+SR_RB(1+JAXIS,K)*SR_C(1+JAXIS,J) &
-           +SR_RB(1+KAXIS,K)*SR_C(1+KAXIS,J)
+   L = SR_RL(I)
+   DO N=1,NV
+      X = Q(L,N); S = 0._EB
+      DO K=SR_RP(I),SR_RP(I+1)-1
+         J = SR_RN(K)
+         S = S+SR_RB(1,K)*(C(1,N,J)-X)+SR_RB(1+IAXIS,K)*C(1+IAXIS,N,J)+SR_RB(1+JAXIS,K)*C(1+JAXIS,N,J) &
+              +SR_RB(1+KAXIS,K)*C(1+KAXIS,N,J)
+      ENDDO
+      Q(L,N) = X+S
    ENDDO
-   Q(L) = X+S
 ENDDO
 END SUBROUTINE SCALAR_SRD_APPLY
 
