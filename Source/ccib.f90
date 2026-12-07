@@ -281,6 +281,9 @@ REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: SR_ND !< (3,:) each member's offs
 REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: SR_Q,SR_B !< (row,species) increments and densities before, others' appended
 REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:) :: SR_DN,SR_DS !< (row,1) divergence as the projection took it (1/s), others' appended
 REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:,:,:) :: SR_C,SR_CDIV !< Planes per field: species (with density factor), divergence
+REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:) :: SR_LAM !< (row) its cut cell's own rate over the step's limits (1/s)
+REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:) :: SR_ACT !< (neighbourhood, built or read) the part of its move it makes
+REAL(EB), SAVE :: SR_DT=1._EB !< Time step of the stage, for the parts
 TYPE(CC_SEAM_PATTERN_TYPE), SAVE :: SR_PV,SR_PC !< Traffic of the values and of the planes
 REAL(EB), PARAMETER :: O3E_GR=1._EB-1._EB/SQRT(2._EB) ! gamma of the two-stage Rosenbrock step of CC_O3E
 !< CC_O3E setup only (O3E_SEAM_WALLS): per mesh, for each FACE row on a mesh interface (CSR by row), the CFACEs of the
@@ -1715,8 +1718,10 @@ IF (ANY(SR_RN(1:NT)<1)) THEN
    STOP_STATUS = SETUP_STOP
 ENDIF
 ALLOCATE(SR_Q(NL+SR_NXV,N_TOTAL_SCALARS),SR_B(NL+SR_NXV,N_TOTAL_SCALARS),SR_DN(NL+SR_NXV,1),SR_DS(NL+SR_NXV,1), &
-         SR_C(5,N_TOTAL_SCALARS,SR_NN+SR_NXC),SR_CDIV(4,1,SR_NN+SR_NXC),SR_SB(5*N_TOTAL_SCALARS,MAX(1,SIZE(SR_VS),SIZE(SR_CS))))
-SR_DN = 0._EB; SR_DS = 0._EB
+         SR_C(5,N_TOTAL_SCALARS,SR_NN+SR_NXC),SR_CDIV(4,1,SR_NN+SR_NXC), &
+         SR_SB(5*N_TOTAL_SCALARS+1,MAX(1,SIZE(SR_VS),SIZE(SR_CS))),SR_LAM(MAX(1,NL)),SR_ACT(MAX(1,SR_NN+SR_NXC)))
+! Until the first time-step check gives the cut cells' own rates, every neighbourhood makes its whole move.
+SR_DN = 0._EB; SR_DS = 0._EB; SR_LAM = 1.E10_EB; SR_ACT = 1._EB
 
 CONTAINS
 
@@ -2321,8 +2326,8 @@ REAL(EB),INTENT(IN) :: DT
 REAL(EB),INTENT(INOUT) :: UVWMAX,R_DX2,MUTRM
 
 ! Local variables:
-INTEGER :: I,J,K,ICC,JCC,IROW,IMAX,X1AXIS,ILH,IRC,IFC,IFACE,IFC2,IFACE2,ICFA,LOWHIGH,IROW_BEG,IROW_END,IF_,IG,L
-REAL(EB):: MU_TMP,MURDN,AF,VELN,CFLMAX_TMP,VNMAX_TMP,TWOD_FCT,MU_AVG,VC
+INTEGER :: I,J,K,ICC,JCC,IROW,IMAX,X1AXIS,ILH,IRC,IFC,IFACE,IFC2,IFACE2,ICFA,LOWHIGH,IROW_BEG,IROW_END,IF_,IG,L,LR
+REAL(EB):: MU_TMP,MURDN,AF,VELN,CFLMAX_TMP,VNMAX_TMP,TWOD_FCT,MU_AVG,VC,UVWA0,MURA0
 INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: IJKT
 REAL(EB), ALLOCATABLE, DIMENSION(:)   :: UVWA, MUV, MURA, VOL, DIVG
 INTEGER, PARAMETER :: VN_DXN_METHOD = 2 ! 1: face-based sum, 2: face-based sum + dx/dy/dz in large CVs.
@@ -2405,6 +2410,7 @@ CUTCELL_DO : DO L=1,SIZE(MESHES(NM)%CFL_CUT,2)
    K = CUT_CELL(ICC)%IJK(KAXIS)
    IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
    IF (CHECK_VN) MU_TMP = MAX(D_Z_MAX(I,J,K),MU(I,J,K)/RHOS(I,J,K))
+   UVWA0 = UVWA(IROW); MURA0 = MURA(IROW)
    IFC_LOOP : DO IFC=1,CUT_CELL(ICC)%CCELEM(1,JCC)
       IFACE = CUT_CELL(ICC)%CCELEM(IFC+1,JCC)
       SELECT CASE(CUT_CELL(ICC)%FACE_LIST(1,IFACE))
@@ -2476,6 +2482,13 @@ CUTCELL_DO : DO L=1,SIZE(MESHES(NM)%CFL_CUT,2)
    IG = CUT_CELL(ICC)%IG(JCC)
    DIVG(IROW) = DIVG(IROW) + ABS(FV%CV%DS(IG)) * CUT_CELL(ICC)%VOLUME(JCC)
    VOL(IROW)  = VOL(IROW)  + VC
+   ! Its own outflow and diffusion over its own volume, against the step's limits: how much of its row's increments
+   ! its neighbourhood redistributes (SCALAR_SRD_APPLY).
+   IF (CC_SCALAR_STAB==1) THEN
+      LR = CUT_CELL(ICC)%UNKZ(JCC)-UNKZ_IND(NM_START)
+      IF (LR>=1 .AND. LR<=NUNKZ_LOCAL) SR_LAM(LR) = &
+         MAX((UVWA(IROW)-UVWA0)/CFL_MAX,(MURA(IROW)-MURA0)/VN_MAX)/CUT_CELL(ICC)%VOLUME(JCC)
+   ENDIF
    IJKT(IAXIS:KAXIS,IROW) = (/ I, J, K /) ! These might rewrite the I,J,K of some IROWs.
 ENDDO CUTCELL_DO
 
@@ -17112,6 +17125,7 @@ INTEGER, INTENT(IN) :: N
 REAL(EB), INTENT(IN) :: DT
 INTEGER :: IROW
 REAL(EB) :: H,DQ
+SR_DT = DT
 IF (PREDICTOR) THEN
    H = DT
    DO IROW=1,NUNKZ_LOCAL
@@ -17152,6 +17166,7 @@ SUBROUTINE SCALAR_SRD_DIVERGENCE
 ! CC_SCALAR_STAB=1, called by FINALIZE_FV_L2_THERMODYNAMIC_ROWS per stage: the divergence of this process's scalar
 ! rows, finished, is redistributed as their increments are, and kept for the next stage's update (SR_DS from the
 ! predictor, SR_DN from the corrector).
+SR_DT = TH_DT
 IF (PREDICTOR) THEN
    CALL REDISTRIBUTE_DIVERGENCE(SR_DS)
 ELSE
@@ -17183,7 +17198,10 @@ SUBROUTINE SCALAR_SRD_APPLY(Q,C,B)
 ! zero while its neighbourhood's mean density stays at or above zero: where the mean increment would take a member
 ! below zero, the mean is blended towards a share in proportion to the members' densities, by the least fraction that
 ! keeps every member at or above zero (C(5,:,:) holds the density factor); then the slopes are scaled down where they
-! would. The volume integral of the shares, and so conservation, is the same for any blend.
+! would. The volume integral of the shares, and so conservation, is the same for any blend. A neighbourhood makes the
+! part of its move that its small row needs at the step (SR_ACT): none while the row's cut cell keeps within the step's
+! CFL and VN limits by its own volume, so that the row updates as without the switch, and all of it as the cell's own
+! rates grow without bound; each neighbourhood's move keeps the volume integral for any part.
 REAL(EB), INTENT(INOUT) :: Q(:,:),C(:,:,:)
 REAL(EB), INTENT(INOUT), OPTIONAL :: B(:,:)
 INTEGER :: NV,NW,NC,NL,NR,I,J,K,L,N
@@ -17192,6 +17210,9 @@ REAL(EB), ALLOCATABLE :: RB(:,:)
 LOGICAL :: LIMIT
 NV = SIZE(Q,2); NC = SIZE(C,1); NL = NUNKZ_LOCAL; LIMIT = PRESENT(B)
 NW = NV; IF (LIMIT) NW = 2*NV
+DO J=1,SR_NN
+   SR_ACT(J) = 1._EB-1._EB/MAX(1._EB,SR_DT*SR_LAM(SR_NM(SR_NP(J))))
+ENDDO
 DO K=1,SIZE(SR_VS)
    SR_SB(1:NV,K) = Q(SR_VS(K),:)
    IF (LIMIT) SR_SB(NV+1:NW,K) = B(SR_VS(K),:)
@@ -17205,6 +17226,10 @@ ENDDO
 ! by the weights of the mean) and of its least member (BL), then the blend of the mean (ALPHA plus BETA times the
 ! member's density) and the slopes' limit.
 DO J=1,SR_NN
+   IF (SR_ACT(J)<=0._EB) THEN
+      C(:,:,J) = 0._EB
+      CYCLE
+   ENDIF
    DO N=1,NV
       CM = 0._EB; GX = 0._EB; GY = 0._EB; GZ = 0._EB; BN = 0._EB; BL = HUGE_EB
       DO K=SR_NP(J),SR_NP(J+1)-1
@@ -17243,14 +17268,16 @@ DO K=1,SIZE(SR_CS)
    DO N=1,NV
       SR_SB((N-1)*NC+1:N*NC,K) = C(:,N,SR_CS(K))
    ENDDO
+   SR_SB(NC*NV+1,K) = SR_ACT(SR_CS(K))
 ENDDO
-CALL CC_GRID_SEAM_EXCHANGE(NC*NV,SIZE(SR_CS),SR_SB(1:NC*NV,:),SR_CD,NR,RB,PATTERN=SR_PC)
+CALL CC_GRID_SEAM_EXCHANGE(NC*NV+1,SIZE(SR_CS),SR_SB(1:NC*NV+1,:),SR_CD,NR,RB,PATTERN=SR_PC)
 DO K=1,NR
    DO N=1,NV
       C(:,N,SR_NN+K) = RB((N-1)*NC+1:N*NC,K)
    ENDDO
+   SR_ACT(SR_NN+K) = RB(NC*NV+1,K)
 ENDDO
-! Each row moves towards the planes of its neighbourhoods by its shares in them.
+! Each row moves towards the planes of its neighbourhoods by its shares in them, by the part each makes.
 DO I=1,SR_NRL
    L = SR_RL(I)
    DO N=1,NV
@@ -17259,14 +17286,14 @@ DO I=1,SR_NRL
          BX = B(L,N)
          DO K=SR_RP(I),SR_RP(I+1)-1
             J = SR_RN(K)
-            S = S+SR_RB(1,K)*(C(1,N,J)+C(5,N,J)*BX-X)+SR_RB(1+IAXIS,K)*C(1+IAXIS,N,J)+SR_RB(1+JAXIS,K)*C(1+JAXIS,N,J) &
-                 +SR_RB(1+KAXIS,K)*C(1+KAXIS,N,J)
+            S = S+SR_ACT(J)*(SR_RB(1,K)*(C(1,N,J)+C(5,N,J)*BX-X)+SR_RB(1+IAXIS,K)*C(1+IAXIS,N,J) &
+                 +SR_RB(1+JAXIS,K)*C(1+JAXIS,N,J)+SR_RB(1+KAXIS,K)*C(1+KAXIS,N,J))
          ENDDO
       ELSE
          DO K=SR_RP(I),SR_RP(I+1)-1
             J = SR_RN(K)
-            S = S+SR_RB(1,K)*(C(1,N,J)-X)+SR_RB(1+IAXIS,K)*C(1+IAXIS,N,J)+SR_RB(1+JAXIS,K)*C(1+JAXIS,N,J) &
-                 +SR_RB(1+KAXIS,K)*C(1+KAXIS,N,J)
+            S = S+SR_ACT(J)*(SR_RB(1,K)*(C(1,N,J)-X)+SR_RB(1+IAXIS,K)*C(1+IAXIS,N,J) &
+                 +SR_RB(1+JAXIS,K)*C(1+JAXIS,N,J)+SR_RB(1+KAXIS,K)*C(1+KAXIS,N,J))
          ENDDO
       ENDIF
       Q(L,N) = X+S
