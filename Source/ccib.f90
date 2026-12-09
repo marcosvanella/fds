@@ -10649,7 +10649,7 @@ SUBROUTINE O3E_SEAM_SUMS
 ! stresses at edges that control volumes with cells on several meshes read on other meshes: they complete the force and
 ! explicit velocity of the faces next to those control volumes, and their halves.
 INTEGER :: NM,K,NR,J,I
-REAL(EB) :: S,DF,C,DT,DM,RS,RM,HL(8),HH(8)
+REAL(EB) :: S,DF,C,DT,GDT,DM,RS,RM,HL(8),HH(8)
 REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
 REAL(EB), POINTER, CONTIGUOUS :: RH1(:),H1(:)
 TYPE(CC_O3E_TYPE), POINTER :: O
@@ -10726,6 +10726,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ! both; the implicit step of the summed wall coefficient and row excess, and its pressure term for CC_O3E_FORCE_B.
    ! Gravity and the direct force as in CC_O3E_FORCE_A, with the densities of both cells.
    DT = O%DT
+   GDT = MERGE(0._EB,O3E_GR*DT,ICYC==1)          ! the first step of a run has no previous H: explicit
    DO K=1,O%NSH
       I = O%SHB(K)
       IF (O%SHI(1,K)==1) THEN
@@ -10738,7 +10739,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       O%F(I) = O%SHV(9,K)-(HL(1)+HH(1))/DM/RS+O%KW(I)*O%UP(I)-(HL(4)+HH(4))/DM &
                +(O%GG(1,O%BG(I))*O%R0F(I)-O%GG(2,O%BG(I)))/(HH(7)+O%BW(I)*(HL(7)-HH(7)))-O%GG(1,O%BG(I))
       IF (PERIODIC_TEST==37) O%F(I) = O%F(I)-O3E_TEST_ACCEL(NM,I)
-      RM = 1._EB/(1._EB+O3E_GR*DT*MAX(O%KW(I)+(HL(6)+HH(6))/DM/RS,0._EB))
+      RM = 1._EB/(1._EB+GDT*MAX(O%KW(I)+(HL(6)+HH(6))/DM/RS,0._EB))
       IF (PREDICTOR) THEN
          O%UH(I) = O%UP(I)-DT*O%F(I)*RM
       ELSE
@@ -21709,7 +21710,7 @@ REAL(EB), POINTER, CONTIGUOUS :: UP(:),VC(:),U1(:),V1(:),W1(:),WA(:,:),RD(:,:),R
                                  WKU(:,:),KIN(:),BIN(:),KW(:),WKE(:),WQE(:),UWC(:,:),NJ(:,:),UH(:),UB(:),RIM(:),WIN(:),WRW(:)
 INTEGER, POINTER, CONTIGUOUS :: WCP(:),WCJ(:),GT(:),SHB(:),SHI(:,:),XGB(:),XNH(:),BG(:)
 REAL(EB), POINTER, CONTIGUOUS :: WCA(:),WCN(:,:),SW(:,:),GV(:),SHV(:,:),H1(:),BW(:),GG(:,:),R0F(:),EX(:,:)
-REAL(EB) :: DCB,DBC,MC,DC,G(3),H(3),U(3),S,OME,RS,WQ,QF,RL,RU,RF
+REAL(EB) :: DCB,DBC,MC,DC,G(3),H(3),U(3),S,OME,RS,WQ,QF,RL,RU,RF,GDT
 INTEGER, POINTER, CONTIGUOUS :: MVR(:),MVP(:),MVI(:),MVJ(:),MJI(:,:),MFB(:),MFA(:),MFP(:),MEJ(:),MEN(:)
 REAL(EB), POINTER, CONTIGUOUS :: MVQ(:),MJR(:,:),MJS(:,:),MFS(:,:),MER(:,:),MEW(:),MUD(:)
 REAL(EB) :: V(3),T2(3),UN,U2,QD,YJ,UT,RJ,SFJ,U_TAU,Y_PLUS,CN,CT,DK,DW,XW,XA
@@ -21954,6 +21955,7 @@ ENDDO
 ! direct force over the local density. The implicit step's factor 1/(1+gamma dt W), W the wall coefficient and the
 ! excess of the viscous row at the stage's viscosities, not below zero (1 on a regular row).
 BG => M%FV%O3%BG; BW => M%FV%O3%BW; GG => M%FV%O3%GG; R0F => M%FV%O3%R0F; RIM => M%FV%O3%RIM; EX => M%FV%O3%EX
+GDT = MERGE(0._EB,O3E_GR*DT,ICYC==1)          ! the first step of a run has no previous H: explicit
 GG(1,1:M%IBAR+1) = GX(0:M%IBAR); GG(1,M%IBAR+2:2*M%IBAR+2) = GY(0:M%IBAR); GG(1,2*M%IBAR+3:3*M%IBAR+3) = GZ(0:M%IBAR)
 GG(2,1:M%IBAR+1) = FB(IAXIS); GG(2,M%IBAR+2:2*M%IBAR+2) = FB(JAXIS); GG(2,2*M%IBAR+3:3*M%IBAR+3) = FB(KAXIS)
 DO I=1,M%FV%O3%NB
@@ -21970,7 +21972,7 @@ DO I=1,M%FV%O3%NB
    KW(I) = (MUC(NIX(I,1))*WK(I,1)+MUC(NIX(I,2))*WK(I,2))/RS+KIN(I)
    F(I) = QF-(S+MUC(NIX(I,1))*WKU(I,1)+MUC(NIX(I,2))*WKU(I,2))/RS+KW(I)*UP(I)-BIN(I) &
           +(GG(1,BG(I))*R0F(I)-GG(2,BG(I)))/RF-GG(1,BG(I))
-   RIM(I) = RS/(RS+O3E_GR*DT*MAX(KW(I)*RS+MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2),0._EB))
+   RIM(I) = RS/(RS+GDT*MAX(KW(I)*RS+MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2),0._EB))
 ENDDO
 IF (PERIODIC_TEST==37) CALL O3E_TEST_BAND_FORCE(NM)
 ! Faces on a mesh interface: the half held here (its side's terms over its side's mass), the density and pressure at
@@ -22012,7 +22014,7 @@ IF (SIM_MODE/=DNS_MODE) THEN
    DO L=1,M%FV%O3%NMF-M%FV%O3%NMH
       I = MFB(L); RS = RH1(LH(I,1))+RH1(LH(I,2))
       KW(I) = KW(I)+MFS(L,1)/RS; F(I) = F(I)+(MFS(L,1)*UP(I)+MFS(L,2))/RS
-      RIM(I) = RS/(RS+O3E_GR*DT*MAX(KW(I)*RS+MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2)+MFS(L,3),0._EB))
+      RIM(I) = RS/(RS+GDT*MAX(KW(I)*RS+MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2)+MFS(L,3),0._EB))
    ENDDO
    DO L=M%FV%O3%NMF-M%FV%O3%NMH+1,M%FV%O3%NMF
       K = MFB(L); SHV(1,K) = SHV(1,K)-MFS(L,2); SHV(2,K) = SHV(2,K)+MFS(L,1); SHV(6,K) = SHV(6,K)+MFS(L,3)
