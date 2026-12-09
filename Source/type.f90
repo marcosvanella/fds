@@ -1563,8 +1563,8 @@ TYPE CC_FV_EDGE_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GUARD_TO   !< (1:N_GUARD) place in the velocity list of FV%O3, or index in MU.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GUARD_SLOT !< (1:N_GUARD) slot of the stage exchange: received, or local (<0).
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: GUARD_VAL  !< (1:N_GUARD) the owner's value at the last exchange.
-   INTEGER :: SOURCE_PTR(0:7) = 0                   !< Last value sent of each kind: MU, cut face, U, V, W, part of a CV,
-                                                    !< normal velocity of a moving CFACE.
+   INTEGER :: SOURCE_PTR(0:9) = 0                   !< Last value sent of each kind: MU, cut face, U, V, W, part of a CV,
+                                                    !< normal velocity of a moving CFACE, MU_DNS and density at a CFACE.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SOURCE_IX   !< Index of each value sent in its array.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SOURCE_SLOT !< Slot of each value sent in the stage exchange.
 END TYPE CC_FV_EDGE_TYPE
@@ -1748,6 +1748,37 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: STR     !< Their values per stage: shear stresses, then H across
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: FMW     !< Weight of the mesh across in the force at each external wall cell
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CFP     !< Of each cut piece on a mesh interface, the piece across in its halo
+   INTEGER :: NMJ=0                                 !< Number of CFACEs that take the wall model (LES)
+   INTEGER :: NMV=0                                 !< Number of control volumes with such CFACEs
+   INTEGER :: NMF=0                                 !< Number of faces with wall-model entries
+   INTEGER :: NMH=0                                 !< Of them, those on a mesh interface (the last ones)
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MVR     !< Each such control volume, as its index in 1:NC
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MVJ     !< Start of each one's CFACEs (the CFACEs come by control volume)
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MVP     !< Start of each one's list of sample faces, by axis
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MVI     !< The sample faces, as places in the face list
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MVQ     !< Their weights in the mean velocity of the control volume
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MJI     !< Per CFACE: its cell in arrays shaped like MU and like RHO; its UWC row
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MJR     !< Per CFACE: normal, sample distances, weights, roughness, area vector, slip
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MJS     !< Per CFACE and stage: coefficient, sample's normal part, sample, wall velocity
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MFB     !< Faces with wall-model entries; on a mesh interface their index there
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MFA     !< Their axis
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MFP     !< Start of each one's list of entries
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MFS     !< Per face and stage: wall term's diagonal, explicit part, cross sum
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MEJ     !< The CFACE of each entry
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MEN     !< The viscosity of its control volume, as a place in MUC
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MER     !< Its weights: wall model, corner part, no-slip law, normal, cross
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MEW     !< Corner weight of the rotational products of each wall edge
+   INTEGER :: NMS=0                                 !< Wall-model CFACEs of control volumes with cells on other meshes too
+   INTEGER :: NMX=0                                 !< Of them, the CFACEs of other meshes
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MSJ     !< Those CFACEs, by control volume, mesh and CFACE index
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MSK     !< (3,NMS) their control volume among the shared ones, mesh, CFACE
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MSW     !< (9,NMS) at setup, this mesh's part of their sums over faces
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MXJ     !< The CFACEs of other meshes
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MXG     !< Guard value of the MU_DNS of each one's cell; its density next
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MVX     !< Control volumes with wall-model CFACEs and cells on other meshes
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MVU     !< (3,NMV) their sample from the meshes' parts, per stage (m/s)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MJV     !< (2,NMJ) MU_DNS and density at each CFACE, per stage
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: XQW     !< Weights of the faces of XGI in the wall model's sample
 END TYPE CC_O3E_TYPE
 
 !> \brief Mesh-owned finite-volume container for the unstructured active region.
