@@ -8696,8 +8696,7 @@ DO I=1,O%NB
    RJ = CC_WALL_RDW(NV(:,1:NJ+NX),DQ,WQ)
    L0 = NW
    DO J=1,NJ
-      IF (SJ(J)) CYCLE
-      RDW = RJ(J)
+      RDW = MERGE(0._EB,RJ(J),SJ(J))               ! free slip: no wall shear; the inflow term as any wall
       S = JS(J); W = SM(I,S)*AJ(J)
       O%WK(I,S) = O%WK(I,S)+2._EB*W*RDW
       IF (TST) THEN
