@@ -12084,11 +12084,27 @@ END FUNCTION O3E_TEST_EXACT_VELOCITY
 
 PURE FUNCTION O3E_TEST_WALL_VELOCITY(X,Y,Z) RESULT(UW)
 ! Wall velocity of the verification cases: the exact field, except in 32 (only the inner sphere turns) and 33 (only
-! the outer cylinder turns), where the radius O3E_RSPLIT tells the two walls apart.
+! the outer cylinder turns), where the radius O3E_RSPLIT tells the two walls apart, and in the channels 34 and 36,
+! where a side wall has its own velocity whatever the point's distance from it.
 REAL(EB), INTENT(IN) :: X,Y,Z
 REAL(EB) :: UW(IAXIS:KAXIS)
-REAL(EB) :: AX(IAXIS:KAXIS),XP(IAXIS:KAXIS),R
+REAL(EB) :: AX(IAXIS:KAXIS),XP(IAXIS:KAXIS),R,SIN_ANG,COS_ANG,Y_CHANNEL,U_SLIDE,U_BLOW
+REAL(EB), PARAMETER :: HALF_LENGTH=6._EB
 SELECT CASE(PERIODIC_TEST)
+CASE(34,36)
+   ! Nearer to an end wall than to a side wall: the profile. Else the side wall's sliding and blowing velocities.
+   SIN_ANG = SIN(O3E_ANG); COS_ANG = COS(O3E_ANG)
+   Y_CHANNEL = -SIN_ANG*X+COS_ANG*Z
+   IF (HALF_LENGTH-ABS(COS_ANG*X+SIN_ANG*Z)<O3E_HW-ABS(Y_CHANNEL)) THEN
+      UW = O3E_TEST_EXACT_VELOCITY(X,Y,Z)
+   ELSE
+      U_SLIDE = 0._EB; U_BLOW = 0._EB
+      IF (PERIODIC_TEST==36) THEN
+         U_BLOW = O3E_VB
+         IF (Y_CHANNEL<0._EB) U_SLIDE = 1._EB
+      ENDIF
+      UW = (/COS_ANG*U_SLIDE-SIN_ANG*U_BLOW,0._EB,SIN_ANG*U_SLIDE+COS_ANG*U_BLOW/)
+   ENDIF
 CASE(32)
    CALL O3E_TEST_FRAME(X,Y,Z,AX,XP)
    UW = 0._EB
