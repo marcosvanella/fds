@@ -8482,6 +8482,11 @@ The second case cuts the domain into eight meshes at $x=0$, $y=0$ and $z=0$, one
 Temperatures, tracer mass fractions and velocities at four points near the block, the convective heat flow into the heated face, the volume means of temperature and tracer mass fraction and the kinetic energy are compared with those of the one-mesh case every 0.05~s from $t=0.05$~s, with a relative tolerance of $10^{-10}$; the observed differences are below $3 \times 10^{-12}$.
 The total and tracer masses of the mass files are compared the same way; on one mesh and on eight they change by less than $5 \times 10^{-14}$ of their initial values.
 
+The cases \ct{geom_warm_tracer_rise_N64_1mesh} and \ct{geom_warm_tracer_rise_N64_8mesh} run the same pair on a grid of 1.25~cm cells for five time steps of 0.01~s.
+With central differences (DNS), the edge of the tracer cloud undershoots, and the clipping, which takes the deficit of a cell from its neighbours, acts on cut cells and regular cells beside the mesh interfaces.
+The velocities at three points, the convective heat flow into the heated face, the volume mean of the tracer mass fraction, the kinetic energy, and the total and tracer masses of the mass files are compared with those of the one-mesh case every 0.01~s from $t=0.01$~s, with a relative tolerance of $10^{-10}$; the observed differences are below $3 \times 10^{-12}$.
+The tracer mass changes by less than $2 \times 10^{-13}$ of its initial value on one mesh and on eight.
+
 \subsection{Side Jet on a Turned Block Turning from Blowing to Suction, across Mesh Interfaces}
 \label{geom_wall_jet_reversal}
 

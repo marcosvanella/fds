@@ -188,6 +188,8 @@ $QFDS -d Complex_Geometry geom_species_diffusion_N16_1mesh.fds
 $QFDS -p 8 -d Complex_Geometry geom_species_diffusion_N16_8mesh.fds
 $QFDS -d Complex_Geometry geom_warm_tracer_rise_N16_1mesh.fds
 $QFDS -p 8 -d Complex_Geometry geom_warm_tracer_rise_N16_8mesh.fds
+$QFDS -d Complex_Geometry geom_warm_tracer_rise_N64_1mesh.fds
+$QFDS -p 8 -d Complex_Geometry geom_warm_tracer_rise_N64_8mesh.fds
 $QFDS -d Complex_Geometry geom_wall_jet_reversal_N16_1mesh.fds
 $QFDS -p 8 -d Complex_Geometry geom_wall_jet_reversal_N16_8mesh.fds
 $QFDS -d Complex_Geometry geom_turned_blocks_walls_N16_1mesh.fds

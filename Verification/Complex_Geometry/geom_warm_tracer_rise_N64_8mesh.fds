@@ -1,0 +1,71 @@
+&HEAD CHID='geom_warm_tracer_rise_N64_8mesh', TITLE='Complex Geometry: warm tracer rising around a heated turned GEOM block, 64^3 grid, eight meshes.' /
+
+# A cloud of warm tracer gas (mass fraction 0.3, molecular weight 44, 60 C) spreads and rises in a closed box around a
+# GEOM block turned about all three axes, whose top face is held at 70 C. The block sits at the corner where the planes
+# x=0, y=0 and z=0 meet. The case geom_warm_tracer_rise_N16 on a 64^3 grid, five time steps of 0.01 s: with central
+# differences (DNS) the edge of the cloud undershoots, and the clip, which takes a cell's deficit from its neighbours,
+# acts on cells beside the mesh interfaces, cut cells and regular cells. The eight-mesh case must reproduce the one-mesh
+# case, and the gas and tracer masses of the mass file must stay constant.
+# The domain of geom_warm_tracer_rise_N64_1mesh cut at x=0, y=0 and z=0 into eight meshes, one per process.
+
+&MESH IJK=32,32,32, XB=-0.4,0,-0.4,0,-0.4,0, MPI_PROCESS=0 /
+&MESH IJK=32,32,32, XB=0,0.4,-0.4,0,-0.4,0, MPI_PROCESS=1 /
+&MESH IJK=32,32,32, XB=-0.4,0,0,0.4,-0.4,0, MPI_PROCESS=2 /
+&MESH IJK=32,32,32, XB=0,0.4,0,0.4,-0.4,0, MPI_PROCESS=3 /
+&MESH IJK=32,32,32, XB=-0.4,0,-0.4,0,0,0.4, MPI_PROCESS=4 /
+&MESH IJK=32,32,32, XB=0,0.4,-0.4,0,0,0.4, MPI_PROCESS=5 /
+&MESH IJK=32,32,32, XB=-0.4,0,0,0.4,0,0.4, MPI_PROCESS=6 /
+&MESH IJK=32,32,32, XB=0,0.4,0,0.4,0,0.4, MPI_PROCESS=7 /
+
+&TIME T_END=0.05, DT=0.01, LOCK_TIME_STEP=.TRUE. /
+&DUMP DT_DEVC=0.01, DT_MASS=0.01, MASS_FILE=.TRUE., SIG_FIGS=16, SIG_FIGS_EXP=3 /
+&MISC SIMULATION_MODE='DNS', NOISE=.FALSE., STRATIFICATION=.FALSE., TMPA=20., CC_O3E=.TRUE. /
+&PRES SOLVER='UGLMAT' /
+&RADI RADIATION=.FALSE. /
+
+&SPEC ID='AIR', BACKGROUND=.TRUE., MW=28.97, VISCOSITY=0.004, CONDUCTIVITY=0.006, DIFFUSIVITY=0.004 /
+&SPEC ID='TRACER', MW=44., VISCOSITY=0.004, CONDUCTIVITY=0.006, DIFFUSIVITY=0.004 /
+
+&SURF ID='WALL', COLOR='GRAY' /
+&SURF ID='HOT', TMP_FRONT=70., COLOR='RED' /
+&INIT XB=-0.15,0.1,-0.1,0.15,0.05,0.3, TEMPERATURE=60., MASS_FRACTION(1)=0.3, SPEC_ID(1)='TRACER' /
+
+&GEOM ID='BLOCK', SURF_ID='WALL','HOT',
+      VERTS=-0.073815504895,-0.144292734391,-0.140151857750,
+            0.229859549715,-0.015390321399,-0.057898413246,
+            -0.183212328688,0.088247293332,-0.100687057604,
+            0.120462725921,0.217149706324,-0.018433613100,
+            -0.094462725921,-0.175149706324,-0.015566386900,
+            0.209212328688,-0.046247293332,0.066687057604,
+            -0.203859549715,0.057390321399,0.023898413246,
+            0.099815504895,0.186292734391,0.106151857750,
+      FACES=1,5,7,1,
+            1,7,3,1,
+            2,4,8,1,
+            2,8,6,1,
+            1,2,6,1,
+            1,6,5,1,
+            3,7,8,1,
+            3,8,4,1,
+            1,3,4,1,
+            1,4,2,1,
+            5,6,8,2,
+            5,8,7,2 /
+
+&DEVC ID='T_A', XYZ=0.0120,0.0870,0.0610, QUANTITY='TEMPERATURE' /
+&DEVC ID='T_B', XYZ=-0.0130,-0.0880,0.0360, QUANTITY='TEMPERATURE' /
+&DEVC ID='T_H', XYZ=0.0130,0.0130,0.1380, QUANTITY='TEMPERATURE' /
+&DEVC ID='Y_A', XYZ=0.0120,0.0870,0.0610, QUANTITY='MASS FRACTION', SPEC_ID='TRACER' /
+&DEVC ID='Y_B', XYZ=-0.0130,-0.0880,0.0360, QUANTITY='MASS FRACTION', SPEC_ID='TRACER' /
+&DEVC ID='Y_F', XYZ=-0.0630,-0.1370,0.0120, QUANTITY='MASS FRACTION', SPEC_ID='TRACER' /
+&DEVC ID='Y_H', XYZ=0.0130,0.0130,0.1380, QUANTITY='MASS FRACTION', SPEC_ID='TRACER' /
+&DEVC ID='V_A', XYZ=0.0120,0.0870,0.0610, QUANTITY='V-VELOCITY' /
+&DEVC ID='V_B', XYZ=-0.0130,-0.0880,0.0360, QUANTITY='V-VELOCITY' /
+&DEVC ID='V_F', XYZ=-0.0630,-0.1370,0.0120, QUANTITY='V-VELOCITY' /
+&DEVC ID='W_H', XYZ=0.0130,0.0130,0.1380, QUANTITY='W-VELOCITY' /
+&DEVC ID='QC_HOT', XB=-0.4,0.4,-0.4,0.4,-0.4,0.4, QUANTITY='CONVECTIVE HEAT FLUX', SURF_ID='HOT', SPATIAL_STATISTIC='SURFACE INTEGRAL' /
+&DEVC ID='T_MEAN', XB=-0.4,0.4,-0.4,0.4,-0.4,0.4, QUANTITY='TEMPERATURE', SPATIAL_STATISTIC='VOLUME MEAN' /
+&DEVC ID='Y_MEAN', XB=-0.4,0.4,-0.4,0.4,-0.4,0.4, QUANTITY='MASS FRACTION', SPEC_ID='TRACER', SPATIAL_STATISTIC='VOLUME MEAN' /
+&DEVC ID='KE', XB=-0.4,0.4,-0.4,0.4,-0.4,0.4, QUANTITY='KINETIC ENERGY', SPATIAL_STATISTIC='VOLUME INTEGRAL' /
+
+&TAIL /
