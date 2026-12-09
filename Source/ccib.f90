@@ -336,7 +336,8 @@ END TYPE O3E_SHARED_TYPE
 TYPE(O3E_SHARED_TYPE), SAVE, ALLOCATABLE, DIMENSION(:), TARGET :: O3E_XS
 !< CC_O3E setup only (O3E_CELL_WALLS): per mesh, the CFACEs of each cut cell of the mesh and of its first guard layer.
 TYPE O3E_CELL_WALL_TYPE
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CA      !< (2,cut cell) area of its CFACEs and their free-slip part (m2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CA      !< (5,cut cell) area of its CFACEs, their free-slip part and the sum of
+                                                    !< their areas times their normals BC%NVEC (m2)
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MP      !< Start of each cut cell's list of moving CFACEs
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MJ      !< Those CFACEs, as rows of the wall velocity lists
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MA      !< Their areas (m2)
@@ -6001,9 +6002,10 @@ END SUBROUTINE O3E_BUILD_CFV
 
 SUBROUTINE O3E_CELL_WALLS
 ! Called by CC_O3E_SETUP after O3E_BUILD_CFV, for O3E_BUILD_ARMS: the CFACEs of each cut cell of each mesh and of its
-! first guard layer, in the order of the cell's faces: their area and its free-slip part, and the moving ones with area
-! and area vector. A guard cell's come from the mesh that holds the cell (its image across a periodic boundary). Its
-! moving CFACEs take rows after CFV's in the wall velocity lists, whose normal velocity that mesh sends per stage.
+! first guard layer, in the order of the cell's faces: their area, its free-slip part and the sum of their areas times
+! their normals, and the moving ones with area and area vector. A guard cell's come from the mesh that holds the cell
+! (its image across a periodic boundary). Its moving CFACEs take rows after CFV's in the wall velocity lists, whose
+! normal velocity that mesh sends per stage.
 INTEGER, PARAMETER :: NWR=14
 INTEGER :: NM,NO,ICC,I,J,K,L,N,NS,NR,P,NG,NC(3)
 INTEGER, ALLOCATABLE :: DEST(:),SL(:),MJ(:),XWS(:,:)
@@ -6025,7 +6027,7 @@ ALLOCATE(SB(6,MAX(1,N)),DEST(MAX(1,N))); NS = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); O => M%FV%O3; CW => O3E_CW(NM); NG = M%N_CUTCELL_MESH+M%N_GCCUTCELL_MESH
    ! The mesh's own cut cells.
-   ALLOCATE(SL(SIZE(M%BOUNDARY_PROP1)),CW%CA(2,NG),CW%MP(NG+1),CW%MJ(SIZE(O%CFV)),CW%MA(SIZE(O%CFV)),CW%MN(SIZE(O%CFV),3))
+   ALLOCATE(SL(SIZE(M%BOUNDARY_PROP1)),CW%CA(5,NG),CW%MP(NG+1),CW%MJ(SIZE(O%CFV)),CW%MA(SIZE(O%CFV)),CW%MN(SIZE(O%CFV),3))
    SL = 0; SL(O%CFV) = (/(J,J=1,SIZE(O%CFV))/); CW%CA = 0._EB; CW%MP = 0; P = 1
    DO ICC=1,M%N_CUTCELL_MESH
       CW%MP(ICC) = P
@@ -6038,6 +6040,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             IF (I<1) CYCLE                                   ! a cut face in an OBST has no CFACE
             CW%CA(1,ICC) = CW%CA(1,ICC)+M%CFACE(I)%AREA
             IF (O3E_SLIP(M,I)) CW%CA(2,ICC) = CW%CA(2,ICC)+M%CFACE(I)%AREA
+            CW%CA(3:5,ICC) = CW%CA(3:5,ICC)+M%CFACE(I)%AREA*M%BOUNDARY_COORD(M%CFACE(I)%BC_INDEX)%NVEC
             IF (SL(M%CFACE(I)%B1_INDEX)==0 .OR. M%CFACE(I)%AREA<=0._EB) CYCLE   ! at rest or no area
             N = M%CUT_FACE(CC%FACE_LIST(4,L))%FC(CC%FACE_LIST(5,L))
             CW%MJ(P) = SL(M%CFACE(I)%B1_INDEX); CW%MA(P) = M%CFACE(I)%AREA
@@ -6065,8 +6068,9 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
 ENDDO
 CALL EXCHANGE(6)
 
-! The mesh that holds each requested cell answers with a record of the cell's two areas and the number of its moving
-! CFACEs, then one per moving CFACE: its place in CFV and mesh, area, area vector, normal and jet.
+! The mesh that holds each requested cell answers with a record of the cell's two areas, the number of its moving CFACEs
+! and its sum of areas times normals, then one per moving CFACE: its place in CFV and mesh, area, area vector, normal
+! and jet.
 N = 0
 DO K=1,NR
    ICC = OWNER_CELL(K); N = N+1
@@ -6077,7 +6081,7 @@ DO K=1,NR
    NO = NINT(RB(1,K)); CW => O3E_CW(NO); O => MESHES(NO)%FV%O3; ICC = OWNER_CELL(K); NM = NINT(RB(5,K))
    NS = NS+1; DEST(NS) = PROCESS(NM); SB(1:2,NS) = RB(5:6,K)
    IF (ICC<1) CYCLE                                          ! not cut there
-   SB(3:5,NS) = (/CW%CA(:,ICC),REAL(CW%MP(ICC+1)-CW%MP(ICC),EB)/)
+   SB(3:8,NS) = (/CW%CA(1:2,ICC),REAL(CW%MP(ICC+1)-CW%MP(ICC),EB),CW%CA(3:5,ICC)/)
    DO J=CW%MP(ICC),CW%MP(ICC+1)-1
       NS = NS+1; DEST(NS) = PROCESS(NM)
       SB(:,NS) = (/RB(5:6,K),REAL(CW%MJ(J),EB),REAL(NO,EB),CW%MA(J),CW%MN(J,:),O%NJ(CW%MJ(J),:),O%TJ(CW%MJ(J),:)/)
@@ -6089,7 +6093,7 @@ CALL EXCHANGE(NWR)
 K = 1
 DO WHILE (K<=NR)
    CW => O3E_CW(NINT(RB(1,K))); ICC = NINT(RB(2,K)); N = NINT(RB(5,K))
-   CW%CA(:,ICC) = RB(3:4,K); CW%MP(ICC+1) = N; K = K+1+N
+   CW%CA(:,ICC) = RB((/3,4,6,7,8/),K); CW%MP(ICC+1) = N; K = K+1+N
 ENDDO
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); O => M%FV%O3; CW => O3E_CW(NM); NG = M%N_CUTCELL_MESH+M%N_GCCUTCELL_MESH
@@ -7888,7 +7892,7 @@ INTEGER, ALLOCATABLE :: CI(:,:,:),CM(:),CN(:,:),PP(:),WP(:),KC(:),WS(:,:,:),WQ(:
 INTEGER :: NCB,NSG
 INTEGER, ALLOCATABLE :: SLX(:)
 LOGICAL :: OWN,FAR,NOM
-REAL(EB) :: HC
+REAL(EB) :: HC,WCR
 REAL(EB), ALLOCATABLE :: CB(:,:),SGT(:,:)
 REAL(EB), ALLOCATABLE :: SGA(:,:,:),STA(:,:,:),PB(:,:),WB(:,:),LB(:,:),KB(:,:),FB(:,:),FRB(:,:),CQ(:)
 LOGICAL :: TST
@@ -7935,11 +7939,12 @@ DO E=1,ED%N_GAS
    ED%RD(E,:) = (/1._EB/(X(4)-X(3)),1._EB/(X(2)-X(1))/)
    ED%RDP(E,:) = (/1._EB/(XP(4)-XP(3)),1._EB/(XP(2)-XP(1))/)
 ENDDO
-! Edges at a wall: a missing face takes the wall velocity at the edge; no strain is computed there.
+! Edges at a wall: a missing face takes the wall velocity at the edge, at a convex corner of a body between the edge and
+! the face's centre by the corner's weight; no strain is computed there.
 DO E=ED%N_GAS+1,ED%N
    T = ED%AXIS(E); KE = (/T,ED%IJK(:,E)/)
    XE = (/M%X(ED%IJK(IAXIS,E)),M%Y(ED%IJK(JAXIS,E)),M%Z(ED%IJK(KAXIS,E))/); XE(T) = 0.5_EB*(ED%SEG(E,1)+ED%SEG(E,2))
-   SA = 0._EB; SF = 0._EB; HP = ED%EP(E,:)/=0
+   SA = 0._EB; SF = 0._EB; HP = ED%EP(E,:)/=0; WCR = O3E_CORNER_WEIGHT(NM,E)
    DO Q=1,4
       CALL O3E_ARM(KE,Q,AQ,NQ); RQ = 6-T-AQ
       P = ED%EP(E,Q)
@@ -7948,9 +7953,11 @@ DO E=ED%N_GAS+1,ED%N
          CALL ADD_ROW(P,AQ,NQ,ED%EP(E,Q))
          CYCLE
       ENDIF
-      XP(Q) = XE(RQ)+REAL(2*MODULO(Q,2)-1,EB)*ED%GAP(E,Q-1+2*MODULO(Q,2))   ! where the face across begins
       CALL WALL_ROW(E,Q); SA(Q) = AT; SF(Q) = AS
-      CALL WALL_VALUE(E,Q,AQ,XE,ED%EP(E,Q))
+      ! Read where the face across begins, and by the corner's weight at the face's centre.
+      XF = CENTROID(0,NQ); X2 = XE; X2(RQ) = (1._EB-WCR)*XE(RQ)+WCR*XF(RQ)
+      XP(Q) = (1._EB-WCR)*(XE(RQ)+REAL(2*MODULO(Q,2)-1,EB)*ED%GAP(E,Q-1+2*MODULO(Q,2)))+WCR*XF(RQ)
+      CALL WALL_VALUE(E,Q,AQ,X2,ED%EP(E,Q))
    ENDDO
    ! A face on each side of the edge: each is taken where its gas begins, its distance from there and its value faded by
    ! its weight towards the wall velocity of the face with the smaller weight (where the weights are equal it drops out).
@@ -8799,14 +8806,14 @@ TYPE(CC_O3E_TYPE), POINTER :: O
 TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
 INTEGER :: E,Q,AX,B,C,P,N(3),NL(3),NH(3),KE(4)
 INTEGER, ALLOCATABLE :: NX(:)
-REAL(EB) :: A,AW,XF,DL,DH,D(2),XL(4),XH(4),SH(2,4),V(2,4),MF(4),S(4),AL(4),XC(3,4),X0(4),WL,WU,WZ
+REAL(EB) :: A,AW,XF,DL,DH,D(2),XL(4),XH(4),SH(2,4),V(2,4),MF(4),S(4),AL(4),XC(3,4),X0(4),WL,WU,WZ,WCR
 REAL(EB), ALLOCATABLE :: DW(:,:)
 
 M => MESHES(NM); O => M%FV%O3; ED => M%FV%EDGE
 ALLOCATE(ED%TW(ED%N,4),DW(ED%N,4),O%PPTR(O%NB+1),O%Q(2*ED%N),O%F(O%NB),ED%ECL(ED%N,4),ED%EMW(ED%N,4))
 O%PPTR = 0; O%Q = 0._EB
 DO E=1,ED%N
-   KE = (/ED%AXIS(E),ED%IJK(:,E)/)
+   KE = (/ED%AXIS(E),ED%IJK(:,E)/); WCR = O3E_CORNER_WEIGHT(NM,E)
    DO Q=1,4
       CALL O3E_ARM(KE,Q,AX,N)
       SELECT CASE(AX)
@@ -8821,8 +8828,16 @@ DO E=1,ED%N
       XL = CELL(N); XH = CELL(NH); DL = XF-XL(AX); DH = XH(AX)-XF
       ! The face's shares of its two cells' volumes, scaled down where a cell's shares would exceed its volume.
       SH(:,Q) = 0._EB
-      IF (ED%FW(E,Q)>0._EB) SH(:,Q) = ED%FW(E,Q)*A*(/DL*MIN(1._EB,XL(4)/(GAS_AREA(NL)*(D(1)-DL)+GAS_AREA(N)*DL)), &
-                                               DH*MIN(1._EB,XH(4)/(GAS_AREA(N)*DH+GAS_AREA(NH)*(D(2)-DH)))/)
+      IF (ED%FW(E,Q)>0._EB) THEN
+         SH(:,Q) = ED%FW(E,Q)*A*(/DL*MIN(1._EB,XL(4)/(GAS_AREA(NL)*(D(1)-DL)+GAS_AREA(N)*DL)), &
+                                  DH*MIN(1._EB,XH(4)/(GAS_AREA(N)*DH+GAS_AREA(NH)*(D(2)-DH)))/)
+      ELSEIF (WCR>0._EB) THEN                         ! a missing face at a convex corner: on its gas side a gas face of
+         IF (M%CCVAR(N(IAXIS),N(JAXIS),N(KAXIS),CC_CGSC)==CC_SOLID) THEN   ! the corner's weight times its area
+            SH(2,Q) = CORNER_SHARE(WCR*AW*DH,GAS_AREA(NH)*(D(2)-DH),GAS_AREA(N)*DH,XH(4),DH/D(2))
+         ELSE
+            SH(1,Q) = CORNER_SHARE(WCR*AW*DL,GAS_AREA(NL)*(D(1)-DL),GAS_AREA(N)*DL,XL(4),DL/D(1))
+         ENDIF
+      ENDIF
       V(:,Q) = (/XL(4),XH(4)/); MF(Q) = A*(DL+DH); X0(Q) = XF
       IF (Q>2) CYCLE                                 ! the first two faces give the four cells around the edge
       XC(:,2*Q-1) = XL(1:3); XC(:,2*Q) = XH(1:3); ED%ECL(E,2*Q-1:2*Q) = (/O3E_FLAT(M,N,0),O3E_FLAT(M,NH,0)/)
@@ -8887,7 +8902,62 @@ SELECT CASE(M%FCVAR(NF(IAXIS),NF(JAXIS),NF(KAXIS),CC_FGSC,AX))
 END SELECT
 END FUNCTION GAS_AREA
 
+REAL(EB) FUNCTION CORNER_SHARE(XW,YO,XG,VC,RD)
+! Share of the volume VC of its gas cell of a missing face at a convex corner that enters with XW, its weighted area
+! times its distance from the cell's centroid. It is not more than the face's part RD of the volume, as two whole faces
+! would divide it, nor than what the opposite face's share leaves: YO is that face's gas area times its distance, scaled
+! down with XG, the missing face's own gas area times its distance. So a cell's shares stay within its volume.
+REAL(EB), INTENT(IN) :: XW,YO,XG,VC,RD
+CORNER_SHARE = MIN(XW,VC*RD)
+IF (YO>0._EB) CORNER_SHARE = MIN(CORNER_SHARE,VC-YO*MIN(1._EB,VC/(XG+YO)))
+END FUNCTION CORNER_SHARE
+
 END SUBROUTINE O3E_BUILD_ROT
+
+
+REAL(EB) FUNCTION O3E_CORNER_WEIGHT(NM,E)
+! Weight of the convex-corner row at wall edge E of mesh NM. It is zero unless one face of each pair is there and reaches
+! the edge and the cell the two missing faces share is solid. There it is 1-NA.NB, at most 1, where NA and NB are the unit
+! normals of the walls that the two missing faces see: for each the sum of area times BC%NVEC over the CFACEs of its two
+! cells, filled up to the area of the Cartesian face with the mean over the four cells around the edge, as its wall
+! velocity is taken (WALL_ROW). It is 1 at a right-angled or sharper corner of a body, 0 between walls of one normal, and
+! small beside a CFACE made from a blocked cut cell on an oblique wall. By this weight a missing face is read between the edge
+! and its centre, and shares its gas cell's volume as a gas face of that part of its area (O3E_BUILD_ARMS, O3E_BUILD_ROT).
+INTEGER, INTENT(IN) :: NM,E
+TYPE(MESH_TYPE), POINTER :: M
+TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
+INTEGER :: J,LL,T,A,RA,ICC,QM(2),NC(3),NL(3)
+REAL(EB) :: AO,AA,AT,DXC(3),V4(3),VN(3,2)
+LOGICAL :: HP(4)
+O3E_CORNER_WEIGHT = 0._EB
+M => MESHES(NM); ED => M%FV%EDGE; T = ED%AXIS(E)
+HP = ED%FW(E,:)>0._EB
+IF (COUNT(HP)/=2 .OR. (HP(1).EQV.HP(2)) .OR. ANY(ED%GAP(E,:)>0._EB)) RETURN
+QM = (/MERGE(2,1,HP(1)),MERGE(4,3,HP(3))/)                  ! the missing faces
+CALL O3E_ARM((/T,ED%IJK(:,E)/),QM(1),A,NC)
+NC(A) = NC(A)+QM(2)-3                                       ! their common cell: the first one's low cell if QM(2) = 3
+IF (M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_CGSC)/=CC_SOLID) RETURN
+DO J=1,2
+   CALL O3E_ARM((/T,ED%IJK(:,E)/),QM(J),A,NC); RA = 6-T-A
+   AO = 0._EB; AA = 0._EB; V4 = 0._EB; VN(:,J) = 0._EB
+   DO LL=1,4
+      NL = NC
+      IF (MOD(LL,2)==0) NL(A) = NC(A)+1                     ! the face's high cell
+      IF (LL>2) NL(RA) = 2*ED%IJK(RA,E)+1-NC(RA)            ! the other side of the edge
+      IF (M%CCVAR(NL(IAXIS),NL(JAXIS),NL(KAXIS),CC_CGSC)/=CC_CUTCFE) CYCLE
+      ICC = M%CCVAR(NL(IAXIS),NL(JAXIS),NL(KAXIS),CC_IDCC)
+      AA = AA+O3E_CW(NM)%CA(1,ICC); V4 = V4+O3E_CW(NM)%CA(3:5,ICC)
+      IF (LL>2) CYCLE
+      AO = AO+O3E_CW(NM)%CA(1,ICC); VN(:,J) = VN(:,J)+O3E_CW(NM)%CA(3:5,ICC)
+   ENDDO
+   DXC = (/M%DX(NC(IAXIS)),M%DY(NC(JAXIS)),M%DZ(NC(KAXIS))/)
+   AT = MAX(DXC(T)*DXC(RA),AO)
+   IF (AA>0._EB) VN(:,J) = VN(:,J)+(AT-AO)*V4/AA
+   IF (NORM2(VN(:,J))<=0._EB) RETURN                        ! no CFACE around the edge
+   VN(:,J) = VN(:,J)/NORM2(VN(:,J))
+ENDDO
+O3E_CORNER_WEIGHT = MIN(1._EB,0.5_EB*SUM((VN(:,1)-VN(:,2))**2))   ! 1-NA.NB in a form that is zero for equal normals
+END FUNCTION O3E_CORNER_WEIGHT
 
 
 SUBROUTINE O3E_BUILD_VISC(NM,NP,BAND)
