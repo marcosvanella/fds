@@ -1,7 +1,8 @@
 &HEAD CHID='geom_turned_blocks_periodic_N16_1mesh', TITLE='Complex Geometry: hot turned GEOM blocks across and beside a periodic boundary, one mesh.' /
 
-# Two hot blocks in a domain periodic in x, turned a few degrees. Block A crosses the periodic boundary x=0 (A and
-# its image one period on); block B lies a quarter cell inside x=0 and a quarter cell below x=0.4. Small cut
+# Two hot blocks in a domain periodic in x, turned a few degrees. Block A crosses the periodic boundary x=0; block B
+# lies a quarter cell inside x=0 and a quarter cell below x=0.4. FDS does not copy a GEOM across a periodic
+# boundary, so each block is given with its image one period on, which the cells across x=0 see. Small cut
 # cells next to x=0 link and join cells across the periodic boundary, those next to x=0.4 and z=0.2 cells of the
 # meshes across. The six-mesh case must reproduce the one-mesh case.
 # CC_O3E_STAB=0: the state redistribution of the momentum, which treats the two copies of a face on a
@@ -71,6 +72,27 @@
             0.388152370482,0.505263782496,0.244985937528,
             0.044789758884,0.699365931861,0.311517678590,
             0.354750826251,0.742928118994,0.244985937528,
+      FACES=1,5,7,1,
+            1,7,3,1,
+            2,4,8,1,
+            2,8,6,1,
+            1,2,6,1,
+            1,6,5,1,
+            3,7,8,1,
+            3,8,4,1,
+            1,3,4,1,
+            1,4,2,1,
+            5,6,8,1,
+            5,8,7,1 /
+&GEOM ID='BLOCK_B_IMAGE', SURF_ID='HOT_B',
+      VERTS=0.845249173749,0.457071881006,0.155014062472,
+            1.155210241116,0.500634068139,0.088482321410,
+            0.811847629518,0.694736217504,0.155014062472,
+            1.121808696886,0.738298404637,0.088482321410,
+            0.878191303114,0.461701595363,0.311517678590,
+            1.188152370482,0.505263782496,0.244985937528,
+            0.844789758884,0.699365931861,0.311517678590,
+            1.154750826251,0.742928118994,0.244985937528,
       FACES=1,5,7,1,
             1,7,3,1,
             2,4,8,1,

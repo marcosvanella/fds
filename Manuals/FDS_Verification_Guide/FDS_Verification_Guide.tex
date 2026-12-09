@@ -8449,11 +8449,13 @@ The observed differences are below $10^{-11}$.
 A periodic boundary is a mesh interface like any other: a small cut cell next to it links and joins cells on the other side of the domain, on one mesh or on several.
 In the cases \ct{geom_turned_blocks_periodic_N16_1mesh} and \ct{geom_turned_blocks_periodic_N16_6mesh} two hot blocks (60~\unit{\degreeCelsius}) about 0.32~m by 0.24~m by 0.16~m, turned by a few degrees about each axis, sit in a domain 0.8~m by 0.8~m by 0.4~m, periodic in $x$, with walls in $y$, a floor and an open top, on a grid of 5~cm cells.
 Block A crosses the periodic boundary $x=0$; block B, beside it in $y$, has one tip about a quarter of a cell inside $x=0$ and the other about a quarter of a cell below $x=0.4$~m.
+FDS does not copy a \ct{GEOM} across a periodic boundary, so each block is given with its image one period away in $x$, which the cells across $x=0$ see.
 The gas has the molecular weight of air and a viscosity of 0.004~kg/(m\,s), so the flow driven by the blocks is laminar.
 Both cases use the cut-cell momentum scheme of \ct{CC_O3E} without the state redistribution of the momentum, which treats the two copies of a face on a periodic boundary differently on one mesh and on several.
 The second case cuts the domain into six meshes at $x=0.2$~m, $x=0.4$~m and $z=0.2$~m, one per process, so that the two meshes between $x=0.2$~m and $x=0.4$~m do not touch the periodic boundary, and four meshes meet along the edges $x=0.2$~m and $x=0.4$~m at $z=0.2$~m.
 The $u$ and $w$ velocity components at five points near the periodic boundary and near these edges, the pressure and viscous forces on the blocks, and their convective heat flows are compared with those of the one-mesh case every 0.05~s from $t=0.1$~s, with a relative tolerance of $10^{-9}$; $u$ at one of the points and the vertical pressure force on block B are left out, as each comes within $10^{-3}$ of its largest value of zero at an output time, where a relative difference does not measure round-off.
-The observed differences are below $4 \times 10^{-11}$.
+The observed differences are below $2 \times 10^{-11}$, and below $10^{-9}$ against the same blocks moved by four cells into the domain.
+Without the image of block B, the cells across $x=0$ miss its tip, and the one-mesh case differs from the moved blocks by 60~\% of the largest velocity.
 
 \subsection{Tracer Diffusing around a Turned Block Beside Mesh Interfaces}
 \label{sec:geom_species_diffusion}
@@ -8515,6 +8517,16 @@ The observed differences are below $3 \times 10^{-10}$.
 The case \ct{geom_turned_blocks_walls_N16_2mesh} cuts the same box into two meshes at $z=0.25$~m, one per process, and is compared with the one-mesh case in the same way.
 Next to the block against the wall $x=0$, small cut cells below and above the interface are linked into control volumes that cross it: a control volume of the two-mesh case must hold the same cells as that of the one-mesh case.
 The observed differences are below $2 \times 10^{-10}$.
+
+\subsection{A Heated Block Across a Periodic Boundary}
+\label{sec:geom_heated_block_periodic_shift}
+
+A periodic solution does not depend on where the periodic boundary cuts a body.
+In the case \ct{geom_heated_block_periodic_shift_N16_across} a hot block (60~\unit{\degreeCelsius}) about 0.32~m by 0.24~m by 0.16~m, turned by 12~\unit{\degree} about the $y$ axis and then by 8~\unit{\degree} about the $z$ axis, crosses the boundary $x=0$ of a box 0.8~m by 0.4~m by 0.4~m that is periodic in $x$, with walls at $y=0$ and $y=0.4$~m, a floor and an open top, on a grid of 5~cm cells.
+FDS does not copy a \ct{GEOM} across a periodic boundary, so the case gives the block twice: as \ct{BLOCK1}, from $x=-0.018$~m to $x=0.358$~m, and as its image \ct{BLOCK2} one period away, which holds the part inside $x=0.8$~m.
+In the case \ct{geom_heated_block_periodic_shift_N16_inside} the same block is shifted by four cells (0.2~m) to lie inside the domain, without its image; every device moves with the block.
+The gas has the molecular weight of air and a viscosity of 0.004~kg/(m\,s); the cut-cell momentum scheme \ct{CC_O3E} is used, the time step is fixed at 0.01~s and the cases run for 1~s.
+Twelve velocity components near the block, the vertical viscous and pressure forces on it, its convective heat flow and the kinetic energy of the gas are compared every 0.05~s from $t=0.1$~s, with a relative tolerance of $10^{-8}$; the observed differences are below $4 \times 10^{-10}$, and the cases run in about 2~s.
 
 \newpage
 

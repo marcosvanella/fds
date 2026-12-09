@@ -195,6 +195,8 @@ $QFDS -p 8 -d Complex_Geometry geom_wall_jet_reversal_N16_8mesh.fds
 $QFDS -d Complex_Geometry geom_turned_blocks_walls_N16_1mesh.fds
 $QFDS -p 8 -d Complex_Geometry geom_turned_blocks_walls_N16_8mesh.fds
 $QFDS -p 2 -d Complex_Geometry geom_turned_blocks_walls_N16_2mesh.fds
+$QFDS -d Complex_Geometry geom_heated_block_periodic_shift_N16_across.fds
+$QFDS -d Complex_Geometry geom_heated_block_periodic_shift_N16_inside.fds
 $QFDS -d Complex_Geometry geom_rigid_rotation_3d_N42_ref.fds
 $QFDS -d Complex_Geometry geom_rigid_rotation_3d_N42.fds
 $QFDS -d Complex_Geometry geom_couette_3d_N21_ref.fds
