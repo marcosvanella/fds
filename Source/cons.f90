@@ -706,6 +706,7 @@ REAL(EB) :: CCVOL_LINK=0.95_EB
 LOGICAL  :: GET_CUTCELLS_VERBOSE=.FALSE.
 LOGICAL  :: CC_CV_H_PER_MEMBER=.TRUE.
 LOGICAL  :: CC_O3E=.FALSE.   ! per-piece cut-cell momentum
+REAL(EB) :: CC_O3E_CORNER_RATE=0._EB ! developer: corner term's table, 0 linear; k>0 or k<0 keeps the rule's rate
 LOGICAL  :: CC_O3E_FLUX=.FALSE. ! developer: the cut-cell region's convective term in flux form
 INTEGER  :: CC_O3E_STAB=1    ! 1: state redistribution; 2: linking; 0: none (verification only)
 INTEGER  :: CC_SCALAR_STAB=0 ! 1: scalars per cut cell, small cells' increments redistributed (developer)

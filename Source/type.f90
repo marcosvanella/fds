@@ -1601,6 +1601,7 @@ TYPE CC_O3E_TYPE
    INTEGER :: NV=0                                  !< Number of velocity values the momentum terms read
    INTEGER :: KP(0:13)=0                            !< Last place of each kind of velocity value in the list
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: IX      !< Where each velocity value is read: cut-face row, or index in U, V, W
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: XIJ     !< (3,:) cell of the faces beyond the mesh's arrays (kinds 9 to 11)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: UP      !< Velocity values of the stage (m/s)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: OM      !< Vorticity at the edges of FV%EDGE (1/s)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: ST      !< Shear stress at the gas edges
@@ -1624,6 +1625,18 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WVW     !< Their weights
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: KEN     !< Kinetic energy of each cell with a list, per stage (m2/s2)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: QX      !< Convective term in flux form of each face, per stage (m/s2)
+   INTEGER :: NCS=0                                 !< Number of body-edge segments of the corner term
+   INTEGER :: NCF=0                                 !< Number of faces of the region that the corner term reaches
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CSP     !< Start of the sample list of each segment's arm (arms 2S-1 and 2S)
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CSI     !< Velocity values of the samples
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: CSW     !< Their weights, times the arm's normal component
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: CSV     !< (2,:) values of the walls' normal velocity at each segment, or 0
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: CRR     !< Product of each arm, per stage (m2/s2)
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CTP     !< Start of the list of returns of each face the segments reach
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CTI     !< Those faces, in memory order
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CTJ     !< Arms of the returns
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: CTW     !< Their weights (1/m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: QC      !< Corner term of each face of the region, per stage (m/s2)
    INTEGER :: NC=0                                  !< Number of control volumes on the two sides of the faces
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: LH      !< The two cells of each face
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: NIX     !< The two control volumes of each face
