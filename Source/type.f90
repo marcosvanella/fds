@@ -1626,7 +1626,6 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: NJ      !< Their normal, into the gas
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: TJ      !< Their jet's tangential direction per unit of normal velocity
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: UWC     !< Their wall velocity, per stage (m/s)
-   INTEGER :: NST=0                                 !< Number of faces that take the implicit step
    REAL(EB) :: DT=0._EB                             !< Time step of the stage (s)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WK      !< Wall-law coefficient of each face, by side
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WKU     !< Its part that multiplies the wall velocity
@@ -1646,10 +1645,10 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XWP     !< (1:NXC+1) start of each shared CV's list of its moving CFACEs here
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XWJ     !< Those CFACEs, as places in CFV
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: XWN     !< (3,:) their area times normal over the volume of the CV
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: STF     !< Faces that take the implicit step
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: SH      !< Their two cells, for the pressure correction
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: SH      !< The two cells of each face, as indices in H, for the implicit step
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RDS     !< Inverse distance between those two cells' centroids (1/m)
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: DEN     !< Denominator of the implicit step
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: EX      !< Viscous row's excess over a regular row's (1/m2), split by side like WK
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RIM     !< One over the denominator of each face's implicit step, per stage
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MUC     !< Viscosity of each control volume, by axis (kg/m/s)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: KW      !< Wall coefficient of each face, per stage (1/s)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: UH      !< Explicit velocity of each face, per stage (m/s)
@@ -1702,7 +1701,6 @@ TYPE CC_O3E_TYPE
    INTEGER :: NSH=0                                 !< Number of faces on a mesh interface, from the halves of both meshes
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SHB     !< Their places in the face list
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: SHI     !< Side held here (1 low, 2 high), its cell in H, send and receive slot
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: SHT     !< Summed wall coefficient above which they take the implicit step
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: SHRD    !< Inverse distance between their two cells' centroids (1/m)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SHV     !< The half held here, per stage, then the rotational term
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SHR     !< The half of the mesh across, per stage
@@ -1721,12 +1719,12 @@ TYPE CC_O3E_TYPE
    INTEGER :: NXF=0                                 !< Faces that read shear stresses at edges of other meshes
    INTEGER :: NXH=0                                 !< Of them, those on a mesh interface (the last ones)
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XRF     !< Their places in the face list; of the last NXH, the interface index
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XRS     !< Their place in the list of faces with the implicit step, else 0
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XRP     !< Start of each one's list of those stresses
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XRE     !< The stresses, as places in STR
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: XRW     !< Their weights
    INTEGER :: NRE=0                                 !< Number of shear stresses read from other meshes per stage
-   INTEGER :: NSX=0                                 !< Faces with the implicit step on a mesh interface (the last ones)
+   INTEGER :: NSX=0                                 !< Faces on a mesh interface inside one control volume
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SXF     !< Their places in the face list
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SXA     !< Their side whose cell is across (1 low, 2 high)
    INTEGER :: NSS=0                                 !< Number of values sent to other meshes per stage after the force
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: STS     !< Those sent: kind (1 shear stress, 2 H), edge or cell, slot
