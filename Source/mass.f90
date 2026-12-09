@@ -512,35 +512,6 @@ CASE(.TRUE.) PREDICTOR_STEP
    ENDDO
    !$OMP END DO
 
-   ! Check mass density for positivity
-
-   !$ IF (OMP_GET_THREAD_NUM()==0) THEN
-   CALL CHECK_MASS_DENSITY
-   !$ ENDIF
-   !$OMP BARRIER
-
-   ALLOCATE(ZZ_GET(1:N_TOTAL_SCALARS))
-
-   ! Extract mass fraction from RHO * ZZ
-
-   !$OMP DO
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            ZZS(I,J,K,1:N_TOTAL_SCALARS) = ZZS(I,J,K,1:N_TOTAL_SCALARS)/RHOS(I,J,K)
-         ENDDO
-      ENDDO
-   ENDDO
-   !$OMP END DO
-
-   ! Passive scalars
-
-   !$ IF (OMP_GET_THREAD_NUM()==0) THEN
-   CALL CLIP_PASSIVE_SCALARS
-   !$ ENDIF
-   !$OMP BARRIER
-
    ! Predict background pressure at next time step
 
    !$ IF (OMP_GET_THREAD_NUM()==0) THEN
@@ -550,34 +521,70 @@ CASE(.TRUE.) PREDICTOR_STEP
    !$ ENDIF
    !$OMP BARRIER
 
-   ! Compute molecular weight term RSUM=R0*SUM(Y_i/W_i)
+   ! With cut cells, CC_DENSITY clips the density of every gas cell after the cut-cell transport and then
+   ! computes Y, RSUM and TMP.
 
-   !$OMP DO
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            ZZ_GET(1:N_TRACKED_SPECIES) = ZZS(I,J,K,1:N_TRACKED_SPECIES)
-            CALL GET_SPECIFIC_GAS_CONSTANT(ZZ_GET,RSUM(I,J,K))
+   IF (.NOT.CC_IBM) THEN
+
+      ! Check mass density for positivity
+
+      !$ IF (OMP_GET_THREAD_NUM()==0) THEN
+      CALL CHECK_MASS_DENSITY
+      !$ ENDIF
+      !$OMP BARRIER
+
+      ALLOCATE(ZZ_GET(1:N_TOTAL_SCALARS))
+
+      ! Extract mass fraction from RHO * ZZ
+
+      !$OMP DO
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               ZZS(I,J,K,1:N_TOTAL_SCALARS) = ZZS(I,J,K,1:N_TOTAL_SCALARS)/RHOS(I,J,K)
+            ENDDO
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END DO
+      !$OMP END DO
 
-   ! Extract predicted temperature at next time step from Equation of State
+      ! Passive scalars
 
-   !$OMP DO
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            TMP(I,J,K) = PBAR_S(K,PRESSURE_ZONE(I,J,K))/(RSUM(I,J,K)*RHOS(I,J,K))
+      !$ IF (OMP_GET_THREAD_NUM()==0) THEN
+      CALL CLIP_PASSIVE_SCALARS
+      !$ ENDIF
+      !$OMP BARRIER
+
+      ! Compute molecular weight term RSUM=R0*SUM(Y_i/W_i)
+
+      !$OMP DO
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               ZZ_GET(1:N_TRACKED_SPECIES) = ZZS(I,J,K,1:N_TRACKED_SPECIES)
+               CALL GET_SPECIFIC_GAS_CONSTANT(ZZ_GET,RSUM(I,J,K))
+            ENDDO
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END DO
+      !$OMP END DO
 
-   DEALLOCATE(ZZ_GET)
+      ! Extract predicted temperature at next time step from Equation of State
+
+      !$OMP DO
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               TMP(I,J,K) = PBAR_S(K,PRESSURE_ZONE(I,J,K))/(RSUM(I,J,K)*RHOS(I,J,K))
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO
+
+      DEALLOCATE(ZZ_GET)
+
+   ENDIF
 
    !$OMP END PARALLEL
 
@@ -693,35 +700,6 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
    ENDDO
    !$OMP END DO
 
-   ! Check mass density for positivity
-
-   !$ IF (OMP_GET_THREAD_NUM()==0) THEN
-   CALL CHECK_MASS_DENSITY
-   !$ ENDIF
-   !$OMP BARRIER
-
-   ALLOCATE(ZZ_GET(1:N_TOTAL_SCALARS))
-
-   ! Extract Y_n from rho*Y_n
-
-   !$OMP DO
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            ZZ(I,J,K,1:N_TOTAL_SCALARS) = ZZ(I,J,K,1:N_TOTAL_SCALARS)/RHO(I,J,K)
-         ENDDO
-      ENDDO
-   ENDDO
-   !$OMP END DO
-
-   ! Passive scalars
-
-   !$ IF (OMP_GET_THREAD_NUM()==0) THEN
-   CALL CLIP_PASSIVE_SCALARS
-   !$ ENDIF
-   !$OMP BARRIER
-
    ! Correct background pressure
 
    !$ IF (OMP_GET_THREAD_NUM()==0) THEN
@@ -731,34 +709,70 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
    !$ ENDIF
    !$OMP BARRIER
 
-   ! Compute molecular weight term RSUM=R0*SUM(Y_i/W_i)
+   ! With cut cells, CC_DENSITY clips the density of every gas cell after the cut-cell transport and then
+   ! computes Y, RSUM and TMP.
 
-   !$OMP DO
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
-            CALL GET_SPECIFIC_GAS_CONSTANT(ZZ_GET,RSUM(I,J,K))
+   IF (.NOT.CC_IBM) THEN
+
+      ! Check mass density for positivity
+
+      !$ IF (OMP_GET_THREAD_NUM()==0) THEN
+      CALL CHECK_MASS_DENSITY
+      !$ ENDIF
+      !$OMP BARRIER
+
+      ALLOCATE(ZZ_GET(1:N_TOTAL_SCALARS))
+
+      ! Extract Y_n from rho*Y_n
+
+      !$OMP DO
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               ZZ(I,J,K,1:N_TOTAL_SCALARS) = ZZ(I,J,K,1:N_TOTAL_SCALARS)/RHO(I,J,K)
+            ENDDO
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END DO
+      !$OMP END DO
 
-   ! Extract predicted temperature at next time step from Equation of State
+      ! Passive scalars
 
-   !$OMP DO
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            TMP(I,J,K) = PBAR(K,PRESSURE_ZONE(I,J,K))/(RSUM(I,J,K)*RHO(I,J,K))
+      !$ IF (OMP_GET_THREAD_NUM()==0) THEN
+      CALL CLIP_PASSIVE_SCALARS
+      !$ ENDIF
+      !$OMP BARRIER
+
+      ! Compute molecular weight term RSUM=R0*SUM(Y_i/W_i)
+
+      !$OMP DO
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
+               CALL GET_SPECIFIC_GAS_CONSTANT(ZZ_GET,RSUM(I,J,K))
+            ENDDO
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END DO
+      !$OMP END DO
 
-   DEALLOCATE(ZZ_GET)
+      ! Extract predicted temperature at next time step from Equation of State
+
+      !$OMP DO
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               TMP(I,J,K) = PBAR(K,PRESSURE_ZONE(I,J,K))/(RSUM(I,J,K)*RHO(I,J,K))
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO
+
+      DEALLOCATE(ZZ_GET)
+
+   ENDIF
 
    !$OMP END PARALLEL
 
@@ -773,11 +787,10 @@ CONTAINS
 
 SUBROUTINE CHECK_MASS_DENSITY
 
-USE CC_SCALARS, ONLY: CC_REGION_OR_SOLID,CC_CLOSE_FACES
 REAL(EB) :: MASS_N(-3:3),CONST,MASS_C,RHO_ZZ_CUT,RHO_CUT,VC(-3:3),SIGN_FACTOR,SUM_MASS_N,VC1(-3:3),&
             RHO_ZZ_MIN,RHO_ZZ_MAX,SUM_RHO_ZZ,RHO_ZZ_TEST
 INTEGER :: IC
-LOGICAL :: CLIP_RHO_ZZ(N_TRACKED_SPECIES),FACE_OPEN(-3:3),CC_SKIP
+LOGICAL :: CLIP_RHO_ZZ(N_TRACKED_SPECIES),FACE_OPEN(-3:3)
 REAL(EB), POINTER, DIMENSION(:,:,:) :: DELTA_RHO,DELTA_RHO_ZZ,RHOP
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: RHO_ZZ
 
@@ -786,7 +799,6 @@ DELTA_RHO =  0._EB
 CLIP_RHOMIN = .FALSE.
 CLIP_RHOMAX = .FALSE.
 
-CC_SKIP = CC_IBM .AND. ALLOCATED(MESHES(NM)%CCVAR)
 IF (PREDICTOR) THEN
    RHO_ZZ => ZZS  ! At this stage of the time step, ZZS is actually RHOS*ZZS
    RHOP   => RHOS
@@ -810,9 +822,6 @@ DO K=1,KBAR
          IF (RHOP(I,J,K)>=RHOMIN .AND. RHOP(I,J,K)<=RHOMAX) CYCLE
          IC = CELL_INDEX(I,J,K)
          IF (CELL(IC)%SOLID) CYCLE
-         IF (CC_SKIP) THEN
-            IF (CC_REGION_OR_SOLID(I,J,K)) CYCLE
-         ENDIF
          IF (RHOP(I,J,K)<RHOMIN) THEN
             RHO_CUT = RHOMIN
             SIGN_FACTOR = 1._EB
@@ -832,7 +841,6 @@ DO K=1,KBAR
          VC( 3)  = DX(I)  * VC1( 3)
 
          FACE_OPEN = CELL(IC)%WALL_INDEX(-3:3)==0
-         IF (CC_SKIP) CALL CC_CLOSE_FACES(I,J,K,FACE_OPEN)
          IF (FACE_OPEN(-1)) MASS_N(-1) = ABS(MIN(RHOMAX,MAX(RHOMIN,RHOP(I-1,J,K)))-RHO_CUT)*VC(-1)
          IF (FACE_OPEN( 1)) MASS_N( 1) = ABS(MIN(RHOMAX,MAX(RHOMIN,RHOP(I+1,J,K)))-RHO_CUT)*VC( 1)
          IF (FACE_OPEN(-2)) MASS_N(-2) = ABS(MIN(RHOMAX,MAX(RHOMIN,RHOP(I,J-1,K)))-RHO_CUT)*VC(-2)
@@ -892,9 +900,6 @@ SPECIES_LOOP: DO N=1,N_TRACKED_SPECIES
 
             RHO_ZZ_MAX = RHOP(I,J,K)
             IF (RHO_ZZ(I,J,K,N)>=RHO_ZZ_MIN .AND. RHO_ZZ(I,J,K,N)<=RHO_ZZ_MAX) CYCLE
-            IF (CC_SKIP) THEN
-               IF (CC_REGION_OR_SOLID(I,J,K)) CYCLE
-            ENDIF
             CLIP_RHO_ZZ(N) = .TRUE.
             IF (RHO_ZZ(I,J,K,N)<RHO_ZZ_MIN) THEN
                RHO_ZZ_CUT = RHO_ZZ_MIN
@@ -913,7 +918,6 @@ SPECIES_LOOP: DO N=1,N_TRACKED_SPECIES
             VC( 3)  = DX(I)  * VC1( 3)
 
             FACE_OPEN = CELL(IC)%WALL_INDEX(-3:3)==0
-            IF (CC_SKIP) CALL CC_CLOSE_FACES(I,J,K,FACE_OPEN)
             IF (FACE_OPEN(-1)) MASS_N(-1) = ABS(MIN(RHO_ZZ_MAX,MAX(RHO_ZZ_MIN,RHO_ZZ(I-1,J,K,N)))-RHO_ZZ_CUT)*VC(-1)
             IF (FACE_OPEN( 1)) MASS_N( 1) = ABS(MIN(RHO_ZZ_MAX,MAX(RHO_ZZ_MIN,RHO_ZZ(I+1,J,K,N)))-RHO_ZZ_CUT)*VC( 1)
             IF (FACE_OPEN(-2)) MASS_N(-2) = ABS(MIN(RHO_ZZ_MAX,MAX(RHO_ZZ_MIN,RHO_ZZ(I,J-1,K,N)))-RHO_ZZ_CUT)*VC(-2)
