@@ -2,6 +2,7 @@
 
 # The case geom_poiseuille_periodic_wall, 2 m long, on two meshes that meet at x=5 and across the periodic x boundary.
 # The top face of the slab lies on the periodic z boundary of both meshes. Same flow as geom_poiseuille_N10a_theta0_stm.
+# FDS does not copy a GEOM across a periodic boundary: the slab's image, from z=-0.2 to 0, is given for the cells below z=0.
 &MESH IJK=4,1,12, XB=4.0,5.0,-.125,.125,0.0,1.2 /
 &MESH IJK=4,1,12, XB=5.0,6.0,-.125,.125,0.0,1.2 /
 
@@ -20,6 +21,7 @@
 &VENT PBZ=1.2, SURF_ID='PERIODIC' /
 
 &GEOM XB=-1,11,-.5,.5, 1.0,1.2/
+&GEOM XB=-1,11,-.5,.5,-0.2,0.0/
 
 &SLCF PBY=0, QUANTITY='VELOCITY', VECTOR=.TRUE. /
 &DEVC ID='U_MEAN', XB=5.0,5.0, -0.5,0.5, 0.0,1.0, QUANTITY='U-VELOCITY', SPATIAL_STATISTIC='AREA INTEGRAL', CONVERSION_FACTOR=4. /

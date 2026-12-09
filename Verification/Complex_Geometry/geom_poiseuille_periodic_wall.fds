@@ -2,6 +2,7 @@
 
 # 10 cells in channel height (from 0 to 1). One slab from z=1 to z=1.2 makes both walls: its top face lies
 # on the periodic z boundary, so it bounds the channel at z=0. Same flow as geom_poiseuille_N10a_theta0_stm.
+# FDS does not copy a GEOM across a periodic boundary: the slab's image, from z=-0.2 to 0, is given for the cells below z=0.
 &MESH IJK=4,1,12, XB=4.5,5.5,-.125,.125,0.0,1.2 /
 
 &TIME T_END=60.0 / needs to be roughly (.5*H)^2/VISCOSITY (here H=1)
@@ -19,6 +20,7 @@
 &VENT MB='ZMAX', SURF_ID='PERIODIC' /
 
 &GEOM XB=-1,11,-.5,.5, 1.0,1.2/
+&GEOM XB=-1,11,-.5,.5,-0.2,0.0/
 
 &SLCF PBY=0, QUANTITY='VELOCITY', VECTOR=.TRUE. /
 &DEVC ID='U_MEAN', XB=5.0,5.0, -0.5,0.5, 0.0,1.0, QUANTITY='U-VELOCITY', SPATIAL_STATISTIC='AREA INTEGRAL', CONVERSION_FACTOR=4. /

@@ -8393,6 +8393,7 @@ The case \ct{geom_poiseuille_periodic_wall} is the Poiseuille flow of Section~\r
 Both channel walls are made by one \ct{GEOM} slab, from $z=1$~m to $z=1.2$~m, whose top face lies on the periodic $z$ boundary.
 Across that boundary the slab bounds the channel at $z=0$.
 A ghost cell whose periodic image is solid is treated as solid, so the cells above $z=0$ see the wall.
+FDS does not copy a \ct{GEOM} across a periodic boundary, so the case also gives the image of the slab, from $z=-0.2$~m to $z=0$, for the guard cells below $z=0$; without it FDS warns that the cells across the boundary do not see the slab.
 The case must give the same mean and center velocities as \ct{geom_poiseuille_N10a_theta0_stm}, which has two separate walls.
 The case \ct{geom_poiseuille_periodic_wall_2mesh} doubles the channel length to 2~m and splits it into two meshes at $x=5$~m, run on two processes, which also meet across the periodic $x$ boundary.
 It must give the same steady velocities.
