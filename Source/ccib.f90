@@ -8470,7 +8470,7 @@ GEOMETRY_LOOP: DO IG=1,N_GEOMETRY
          T3 = -T3; D3(:,1) = -D3(:,1)
       ENDIF
       CALL CROSS_PRODUCT(D3(:,2),T3,N3(:,2))
-      IF (DOT_PRODUCT(D3(:,1),N3(:,2))>=0._EB) CYCLE EDGE_LOOP           ! a flat or an inside edge: its weight is zero
+      IF (DOT_PRODUCT(D3(:,1),N3(:,2)-N3(:,1))>=0._EB) CYCLE EDGE_LOOP   ! flat (equal normals give zero) or inside: no weight
       ! The edge's cuts at the grid planes, in order along it.
       SC(1) = 0._EB; SC(2) = 1._EB; NCUT = 2
       DO K=IAXIS,KAXIS
