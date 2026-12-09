@@ -1608,6 +1608,22 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PS      !< The edge rotational terms in the faces' lists
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: Q       !< Rotational terms at the edges
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: F       !< Momentum force on each face of the cut-cell region (m/s2)
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: LPTR    !< Start of each face's list of links of the convective term in flux form
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: LG      !< Velocity value across each link: a face, a wall's component, or 0
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: LQ      !< (2,:) the values whose fluxes make the link's volume flux, or 0
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: LC      !< (2,:) their coefficients over twice the face's mass (1/m; 1/m3 of a flux)
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: KLH     !< (2,1:NB) kinetic-energy lists of the low and the high cell of each face
+   INTEGER :: NKC=0                                 !< Number of cells with a kinetic-energy list
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: KPTR    !< Start of each one's list
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: KS      !< The velocity values in those lists
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: KWT     !< Their weights in the cell's kinetic energy
+   INTEGER :: NWV=0                                 !< Wall values set per stage from moving CFACEs: places KP(11)+1:KP(11)+NWV
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WVP     !< Start of each one's list of CFACE velocity components
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WVJ     !< Their rows in UWC
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WVA     !< Their component
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WVW     !< Their weights
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: KEN     !< Kinetic energy of each cell with a list, per stage (m2/s2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: QX      !< Convective term in flux form of each face, per stage (m/s2)
    INTEGER :: NC=0                                  !< Number of control volumes on the two sides of the faces
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: LH      !< The two cells of each face
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: NIX     !< The two control volumes of each face
