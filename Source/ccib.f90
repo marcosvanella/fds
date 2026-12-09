@@ -1918,6 +1918,7 @@ SUBROUTINE CC_SET_WALL_ROWS
 INTEGER :: NM,IF_,ICFA,ICC,IS,L,K,N,NL,NR,NB,NQ,NVX,IPASS,POS(3)
 INTEGER, ALLOCATABLE :: SL(:),DST(:),SD(:),PTR(:),ORD(:),VP(:),VN(:),SQ(:),QPTR(:),QORD(:),KR(:)
 REAL(EB), ALLOCATABLE :: NV(:,:),PN(:,:),PV(:,:),RD(:),SB(:,:),RB(:,:),RT(:,:),XQ(:,:),WQ(:),DQ(:,:)
+REAL(EB) :: XI(3)
 LOGICAL, ALLOCATABLE :: ZL(:)
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CFACE_TYPE), POINTER :: CFA
@@ -2028,7 +2029,8 @@ DO IS=1,TH_NSLOT
       ALLOCATE(DQ(SIZE(O),SIZE(P)))
       DO K=1,SIZE(P)
          DO L=1,SIZE(O)
-            DQ(L,K) = O3E_NEAR(PV(:,VP(O(L)):VP(O(L))+VN(O(L))-1),PN(:,O(L)),XQ(:,P(K)))
+            XI = XQ(:,P(K))+O3E_IMAGE(XQ(:,P(K)),PV(:,VP(O(L))))
+            DQ(L,K) = O3E_NEAR(PV(:,VP(O(L)):VP(O(L))+VN(O(L))-1),PN(:,O(L)),XI)
          ENDDO
       ENDDO
       RD(O) = CC_WALL_RDW(NV(:,O),DQ,WQ(P))
@@ -5841,10 +5843,12 @@ END FUNCTION SLOT
 
 INTEGER FUNCTION SIDE_SLOT(IF_,E)
 ! Gradient slot of the CV on side E (1 owner, 2 neighbor) of row IF_ when this mesh computes it, else 0. A CV with cells
-! on other meshes takes the row here when its cell on that side is here.
+! on other meshes takes the row here when its cell on that side is here. The CV across a remote row takes the face from
+! its own row, on the other mesh or across a periodic boundary of this one.
 INTEGER, INTENT(IN) :: IF_,E
 INTEGER :: ENM,ECV,EG
 SIDE_SLOT = 0
+IF (E==2 .AND. M%FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE) RETURN
 IF (E==1) THEN
    ENM = M%FV%FACE%OWNER_CV_NM(IF_); ECV = M%FV%FACE%OWNER_CV(IF_); EG = M%FV%FACE%OWNER_GCELL(IF_)
 ELSE
@@ -7630,6 +7634,39 @@ IF (P>0._EB) O3E_WRAP = D-P*ANINT(D/P)
 END FUNCTION O3E_WRAP
 
 
+FUNCTION CV_CENTER_SHIFT(NM,IG,X) RESULT(SH)
+! The whole periods that move point X of GCELL IG of mesh NM next to the center of its control volume.
+INTEGER, INTENT(IN) :: NM,IG
+REAL(EB), INTENT(IN) :: X(3)
+REAL(EB) :: SH(3)
+TYPE(CC_FV_TYPE), POINTER :: FV
+SH = 0._EB
+IF (IG<1) RETURN
+FV => MESHES(NM)%FV
+IF (FV%CV%GCELL_TO_CV_NM(IG)==NM) THEN
+   SH = O3E_IMAGE(X,FV%CV%XCV(:,FV%CV%GCELL_TO_CV(IG)))
+ELSE
+   SH = O3E_IMAGE(X,FV%GCELL%XCV(:,IG))
+ENDIF
+END FUNCTION CV_CENTER_SHIFT
+
+
+SUBROUTINE REG_GCELL_MAP(NM,REG_IG)
+! The regular GCELL of each cell of mesh NM, 0 where none.
+INTEGER, INTENT(IN) :: NM
+INTEGER, ALLOCATABLE, INTENT(INOUT) :: REG_IG(:,:,:)
+INTEGER :: IG
+TYPE(MESH_TYPE), POINTER :: M
+M => MESHES(NM)
+IF (ALLOCATED(REG_IG)) DEALLOCATE(REG_IG)
+ALLOCATE(REG_IG(M%IBAR,M%JBAR,M%KBAR)); REG_IG = 0
+DO IG=1,M%FV%GCELL%N_INT
+   IF (M%FV%GCELL%CELL_TYPE(IG)/=CC_GCELL_REG) CYCLE
+   REG_IG(M%FV%GCELL%IJK(IAXIS,IG),M%FV%GCELL%IJK(JAXIS,IG),M%FV%GCELL%IJK(KAXIS,IG)) = IG
+ENDDO
+END SUBROUTINE REG_GCELL_MAP
+
+
 SUBROUTINE O3E_SEAM_WALLS
 ! Called by CC_O3E_SETUP before O3E_BUILD_VISC: for each face on a mesh interface, the CFACEs of the control volume across
 ! (normal, polygon), from the mesh that holds it, so that the wall distances of O3E_BUILD_WALL see the CFACEs of both
@@ -8564,7 +8601,7 @@ TYPE(CC_O3E_TYPE), POINTER :: O
 TYPE(O3E_SHARED_TYPE), POINTER :: XS
 INTEGER :: I,J,K,L,Q,R,S,A,IF_,NJ,NW,NP,NS,L0,NX,KM,N(3),NH(3)
 INTEGER, ALLOCATABLE :: CP(:),CR(:),SL(:),JR(:),JS(:),JF(:),PB(:),PA(:),PP(:),EC(:),ES(:),SB(:),SC(:,:),SHK(:)
-REAL(EB) :: RDW,W,X(3),UW(3)
+REAL(EB) :: RDW,W,X(3),UW(3),XW(3)
 REAL(EB), ALLOCATABLE :: NV(:,:),EK(:),EQ(:),SR(:),XQ(:,:),WQ(:),DQ(:,:),VV(:,:),RJ(:),AJ(:),CJ(:,:)
 LOGICAL, ALLOCATABLE :: SJ(:)
 LOGICAL :: TST
@@ -8637,7 +8674,8 @@ DO I=1,O%NB
          NV(:,J) = M%BOUNDARY_COORD(M%CFACE(JF(J))%BC_INDEX)%NVEC
          VV = O3E_POLYGON(M,F%SRC_ICF(JR(J)),F%SRC_JCF(JR(J)))
          DO Q=1,SIZE(WQ)
-            DQ(J,Q) = O3E_NEAR(VV,F%NVEC(:,JR(J)),XQ(:,Q))
+            XW = XQ(:,Q)+O3E_IMAGE(XQ(:,Q),VV(:,1))
+            DQ(J,Q) = O3E_NEAR(VV,F%NVEC(:,JR(J)),XW)
          ENDDO
          AJ(J) = F%AREA(JR(J)); CJ(:,J) = F%XYZCEN(:,JR(J)); SJ(J) = O3E_SLIP(M,JF(J))
       ELSE
@@ -13625,6 +13663,8 @@ REAL(EB), ALLOCATABLE, DIMENSION(:) :: DXN_UNKZ_LOC, AREA_UNKZ_LOC, VOL_UNKZ_LOC
 INTEGER, PARAMETER :: RDN_METHOD = 3 ! 1: VOL/SOLIDAREA, 2: bbox projection, 3: 2x normal distance to linked-CV centroid
 REAL(EB), PARAMETER :: RDN_STIFF_MAX = 4._EB/3._EB ! Method 3: largest RDN*AREA/(VOL*R_DX2); a Cartesian wall cell has 1/3
 REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: XYZMIN_UNKZ, XYZMAX_UNKZ, XYZC_UNKZ
+REAL(EB) :: XCV_W(IAXIS:KAXIS),XP(IAXIS:KAXIS)
+INTEGER, ALLOCATABLE, DIMENSION(:,:,:) :: REG_IG
 REAL(EB) :: DELTA_X, DELTA_Y, DELTA_Z, DXN, NVEC_ABS(MAX_DIM), R_DX2_CF
 TYPE(CFACE_TYPE), POINTER :: CFA
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
@@ -13703,6 +13743,7 @@ IF (RDN_METHOD==3) THEN
    ALLOCATE(XYZC_UNKZ(IAXIS:KAXIS,1:NROW_CV)); XYZC_UNKZ = 0._EB
    MESH_LOOP_03 : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       CALL POINT_TO_MESH(NM)
+      CALL REG_GCELL_MAP(NM,REG_IG)
       DO K=1,KBAR
          DO J=1,JBAR
             DO I=1,IBAR
@@ -13710,7 +13751,9 @@ IF (RDN_METHOD==3) THEN
                IROW = CCVAR(I,J,K,CC_UNKZ)
                IF (IROW<1 .OR. IROW>NROW_CV) CYCLE
                VOL_UNKZ_LOC(IROW) = VOL_UNKZ_LOC(IROW) + DX(I)*DY(J)*DZ(K)
-               XYZC_UNKZ(IAXIS:KAXIS,IROW) = XYZC_UNKZ(IAXIS:KAXIS,IROW) + DX(I)*DY(J)*DZ(K)*(/XC(I),YC(J),ZC(K)/)
+               XP = (/XC(I),YC(J),ZC(K)/)
+               XYZC_UNKZ(IAXIS:KAXIS,IROW) = XYZC_UNKZ(IAXIS:KAXIS,IROW) + &
+                                             DX(I)*DY(J)*DZ(K)*(XP+CV_CENTER_SHIFT(NM,REG_IG(I,J,K),XP))
             ENDDO
          ENDDO
       ENDDO
@@ -13722,7 +13765,8 @@ IF (RDN_METHOD==3) THEN
             IROW = CC%UNKZ(JCC)
             IF (IROW<1 .OR. IROW>NROW_CV) CYCLE
             VOL_UNKZ_LOC(IROW) = VOL_UNKZ_LOC(IROW) + CC%VOLUME(JCC)
-            XYZC_UNKZ(IAXIS:KAXIS,IROW) = XYZC_UNKZ(IAXIS:KAXIS,IROW) + CC%VOLUME(JCC)*CC%XYZCEN(IAXIS:KAXIS,JCC)
+            XYZC_UNKZ(IAXIS:KAXIS,IROW) = XYZC_UNKZ(IAXIS:KAXIS,IROW) + CC%VOLUME(JCC)* &
+               (CC%XYZCEN(IAXIS:KAXIS,JCC)+CV_CENTER_SHIFT(NM,CC%IG(JCC),CC%XYZCEN(IAXIS:KAXIS,JCC)))
             DO ICF_CELL=1,CC%CCELEM(1,JCC)
                IFACE_CELL = CC%CCELEM(ICF_CELL+1,JCC)
                IF (CC%FACE_LIST(1,IFACE_CELL) /= CC_FTYPE_CFINB) CYCLE
@@ -13775,8 +13819,10 @@ MESH_LOOP_02 : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             DELTA_Y = XYZMAX_UNKZ(JAXIS,IROW) - XYZMIN_UNKZ(JAXIS,IROW)
             DELTA_Z = XYZMAX_UNKZ(KAXIS,IROW) - XYZMIN_UNKZ(KAXIS,IROW)
             NVEC_ABS(IAXIS:KAXIS) = ABS(BC%NVEC(IAXIS:KAXIS))
-            DXN = 2._EB*( BC%NVEC(IAXIS)*(XYZC_UNKZ(IAXIS,IROW)-BC%X) + BC%NVEC(JAXIS)*(XYZC_UNKZ(JAXIS,IROW)-BC%Y) + &
-                          BC%NVEC(KAXIS)*(XYZC_UNKZ(KAXIS,IROW)-BC%Z) )
+            XP = (/BC%X,BC%Y,BC%Z/)
+            XCV_W = XYZC_UNKZ(IAXIS:KAXIS,IROW)+O3E_IMAGE(XYZC_UNKZ(IAXIS:KAXIS,IROW),XP)
+            DXN = 2._EB*( BC%NVEC(IAXIS)*(XCV_W(IAXIS)-BC%X) + BC%NVEC(JAXIS)*(XCV_W(JAXIS)-BC%Y) + &
+                          BC%NVEC(KAXIS)*(XCV_W(KAXIS)-BC%Z) )
             IF (TWO_D) THEN
                R_DX2_CF = RDX(I)**2 + RDZ(K)**2
             ELSE
@@ -13804,22 +13850,26 @@ USE MPI_F08
 ! Local Variables:
 INTEGER :: I,J,K,ICC,JCC,IROW,IERR,NROW_CV
 INTEGER :: IFACE, IFC, FTYPE, X1AXIS, LOWHIGH, ILH, IFC2, IFACE2, NVFACE, IPT, IVERT
-REAL(EB) :: XLO, XHI, YLO, YHI, ZLO, ZHI
+REAL(EB) :: XLO, XHI, YLO, YHI, ZLO, ZHI, SH(IAXIS:KAXIS), XP(IAXIS:KAXIS)
 REAL(EB), INTENT(OUT) :: XYZMIN_UNKZ(:,:),XYZMAX_UNKZ(:,:)
+INTEGER, ALLOCATABLE, DIMENSION(:,:,:) :: REG_IG
 
 NROW_CV=SIZE(XYZMIN_UNKZ,2)
 XYZMIN_UNKZ =  HUGE(1._EB); XYZMAX_UNKZ = -HUGE(1._EB)
 MESH_LOOP_01 : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL POINT_TO_MESH(NM)
+   CALL REG_GCELL_MAP(NM,REG_IG)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
             IF (CCVAR(I,J,K,CC_UNKZ) <= 0 ) CYCLE
             IROW=CCVAR(I,J,K,CC_UNKZ)
             IF (IROW<1 .OR. IROW>NROW_CV) CYCLE
-            XLO = X(I-1); XHI = X(I)
-            YLO = Y(J-1); YHI = Y(J)
-            ZLO = Z(K-1); ZHI = Z(K)
+            XP = (/XC(I),YC(J),ZC(K)/)
+            SH = CV_CENTER_SHIFT(NM,REG_IG(I,J,K),XP)
+            XLO = X(I-1)+SH(IAXIS); XHI = X(I)+SH(IAXIS)
+            YLO = Y(J-1)+SH(JAXIS); YHI = Y(J)+SH(JAXIS)
+            ZLO = Z(K-1)+SH(KAXIS); ZHI = Z(K)+SH(KAXIS)
             XYZMIN_UNKZ(IAXIS,IROW) = MIN(XYZMIN_UNKZ(IAXIS,IROW),XLO)
             XYZMIN_UNKZ(JAXIS,IROW) = MIN(XYZMIN_UNKZ(JAXIS,IROW),YLO)
             XYZMIN_UNKZ(KAXIS,IROW) = MIN(XYZMIN_UNKZ(KAXIS,IROW),ZLO)
@@ -13881,6 +13931,10 @@ MESH_LOOP_01 : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             YLO = Y(J-1); YHI = Y(J)
             ZLO = Z(K-1); ZHI = Z(K)
          ENDIF
+         SH = CV_CENTER_SHIFT(NM,CC%IG(JCC),CC%XYZCEN(IAXIS:KAXIS,JCC))
+         XLO = XLO+SH(IAXIS); XHI = XHI+SH(IAXIS)
+         YLO = YLO+SH(JAXIS); YHI = YHI+SH(JAXIS)
+         ZLO = ZLO+SH(KAXIS); ZHI = ZHI+SH(KAXIS)
          XYZMIN_UNKZ(IAXIS,IROW) = MIN(XYZMIN_UNKZ(IAXIS,IROW),XLO)
          XYZMIN_UNKZ(JAXIS,IROW) = MIN(XYZMIN_UNKZ(JAXIS,IROW),YLO)
          XYZMIN_UNKZ(KAXIS,IROW) = MIN(XYZMIN_UNKZ(KAXIS,IROW),ZLO)
@@ -18235,7 +18289,8 @@ DO IF_=1,FV%FACE%N_INT
    IF (FV%FACE%ROLE(IF_)/=CC_FACE_ROLE_EXTERNAL) CYCLE
    ! A remote face is added by the lower of the two meshes that hold it, a remote RC face by the mesh of its cut side
    ! (on the other it is an RGGAS row with no regular-face source, whose flux is zero).
-   IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. FV%FACE%FTYPE(IF_)/=CC_FTYPE_RCGAS .AND. NM>FV%FACE%PARTNER_NM(IF_)) CYCLE
+   IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. FV%FACE%FTYPE(IF_)/=CC_FTYPE_RCGAS .AND. FV_FACE_ADDED_BY_PARTNER(NM,IF_)) &
+      CYCLE
    IW = FV%FACE%IWC(IF_)
    IF (IW>0) THEN
       IF (WALL(IW)%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
@@ -25666,6 +25721,15 @@ IF (BIJ<=TWO_EPSILON_EB) RETURN
 FOUND = .TRUE.
 END SUBROUTINE FV_RC_LEGACY_ROW
 
+LOGICAL FUNCTION FV_FACE_ADDED_BY_PARTNER(NM,IF_)
+! A face on a mesh interface, a periodic one too, has a row on each side: the lower mesh adds it, on one mesh the
+! lower row.
+INTEGER, INTENT(IN) :: NM,IF_
+TYPE(CC_FACE_TYPE), POINTER :: F
+F => MESHES(NM)%FV%FACE
+FV_FACE_ADDED_BY_PARTNER = F%PARTNER_NM(IF_)<NM .OR. (F%PARTNER_NM(IF_)==NM .AND. F%PARTNER(IF_)<IF_)
+END FUNCTION FV_FACE_ADDED_BY_PARTNER
+
 LOGICAL FUNCTION FV_PRESSURE_NBR_IS_REMOTE(NM,IF_,H_PER_MEMBER)
 ! The other mesh writes this neighbour. Per GCELL a guard index is past N_INT.
 ! Per CV the neighbour CV lives on another mesh.
@@ -27571,7 +27635,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       IF (FV%FACE%FTYPE(IF_)==CC_FTYPE_RGGAS) CYCLE
       OWN_NM = FV%FACE%OWNER_CV_NM(IF_); NBR_NM = FV%FACE%NBR_CV_NM(IF_); NBR_CV = FV%FACE%NBR_CV(IF_)
       IF (NBR_NM<1 .OR. NBR_CV<1) CYCLE
-      IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. NM>FV%FACE%PARTNER_NM(IF_)) CYCLE   ! once, by the lower holder
+      IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. FV_FACE_ADDED_BY_PARTNER(NM,IF_)) CYCLE   ! once, by the lower holder
       IROW = FV%FACE%UNKH_OWN(IF_); ICOL = FV%FACE%UNKH_NBR(IF_)
       IF (MIN(IROW,ICOL)<1 .OR. IROW==ICOL) CYCLE
       IZ = FV%FACE%ZONE_OWN(IF_); JZ = FV%FACE%ZONE_NBR(IF_)
@@ -27839,7 +27903,7 @@ IF (FV%FACE%ROLE(IF_)/=CC_FACE_ROLE_EXTERNAL) RETURN
 ! A remote face is added by the lower of the two meshes that hold it, a remote RC face by the mesh of its cut side (on
 ! the other it is an RGGAS row with no regular-face source, which computes nothing).
 IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE .AND. FV%FACE%FTYPE(IF_)/=CC_FTYPE_RCGAS) THEN
-   IF (NM>FV%FACE%PARTNER_NM(IF_)) RETURN
+   IF (FV_FACE_ADDED_BY_PARTNER(NM,IF_)) RETURN
 ENDIF
 SELECT CASE(FV%FACE%FTYPE(IF_))
 CASE(CC_FTYPE_RGGAS)
@@ -27953,7 +28017,7 @@ NBR_NM=FV%FACE%NBR_CV_NM(IF_)
 NBR_CV=FV%FACE%NBR_CV(IF_)
 ! A remote face is added by the lower of the two meshes that hold it.
 IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE) THEN
-   IF (NM>FV%FACE%PARTNER_NM(IF_)) RETURN
+   IF (FV_FACE_ADDED_BY_PARTNER(NM,IF_)) RETURN
 ENDIF
 ORIENT=FV%FACE%NVEC(FV%FACE%X1AXIS(IF_),IF_)
 AF=FV%FACE%FLUX_AREA(IF_)
