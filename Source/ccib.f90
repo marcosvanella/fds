@@ -28015,14 +28015,19 @@ FV=>MESHES(NM)%FV
 IF (FV%FACE%ROLE(IF_)/=CC_FACE_ROLE_EXTERNAL) RETURN
 NBR_NM=FV%FACE%NBR_CV_NM(IF_)
 NBR_CV=FV%FACE%NBR_CV(IF_)
-! A remote face is added by the lower of the two meshes that hold it.
-IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE) THEN
-   IF (FV_FACE_ADDED_BY_PARTNER(NM,IF_)) RETURN
-ENDIF
 ORIENT=FV%FACE%NVEC(FV%FACE%X1AXIS(IF_),IF_)
 AF=FV%FACE%FLUX_AREA(IF_)
 ADV_RHS=ORIENT*FLUX*AF
 IUNK=FV%FACE%UNKZ_OWN(IF_)
+! A remote face is added by the lower of the two holders. Under ULMAT each holder's copy of the face velocity is
+! projected with its own cells only, so each holder adds its own side.
+IF (FV%FACE%KIND(IF_)==CC_FACE_KIND_REMOTE) THEN
+   IF (PRES_FLAG==ULMAT_FLAG) THEN
+      IF (IUNK>0) CALL ADD_FV_L2_SCALAR_RHS(IUNK,ADV_RHS)
+      RETURN
+   ENDIF
+   IF (FV_FACE_ADDED_BY_PARTNER(NM,IF_)) RETURN
+ENDIF
 IF (IUNK>0) CALL ADD_FV_L2_SCALAR_RHS(IUNK,ADV_RHS)
 IF (NBR_NM>0 .AND. NBR_CV>0) THEN
    IUNK=FV%FACE%UNKZ_NBR(IF_)
