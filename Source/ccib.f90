@@ -8926,19 +8926,19 @@ REAL(EB) FUNCTION O3E_CORNER_WEIGHT(NM,E)
 INTEGER, INTENT(IN) :: NM,E
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
-INTEGER :: J,LL,T,A,RA,ICC,QM(2),NC(3),NL(3)
+INTEGER :: J,LL,T,A,RA,ICC,QM(2),NC(3),NL(3),KE(4)
 REAL(EB) :: AO,AA,AT,DXC(3),V4(3),VN(3,2)
 LOGICAL :: HP(4)
 O3E_CORNER_WEIGHT = 0._EB
-M => MESHES(NM); ED => M%FV%EDGE; T = ED%AXIS(E)
+M => MESHES(NM); ED => M%FV%EDGE; T = ED%AXIS(E); KE = (/T,ED%IJK(:,E)/)
 HP = ED%FW(E,:)>0._EB
 IF (COUNT(HP)/=2 .OR. (HP(1).EQV.HP(2)) .OR. ANY(ED%GAP(E,:)>0._EB)) RETURN
 QM = (/MERGE(2,1,HP(1)),MERGE(4,3,HP(3))/)                  ! the missing faces
-CALL O3E_ARM((/T,ED%IJK(:,E)/),QM(1),A,NC)
+CALL O3E_ARM(KE,QM(1),A,NC)
 NC(A) = NC(A)+QM(2)-3                                       ! their common cell: the first one's low cell if QM(2) = 3
 IF (M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_CGSC)/=CC_SOLID) RETURN
 DO J=1,2
-   CALL O3E_ARM((/T,ED%IJK(:,E)/),QM(J),A,NC); RA = 6-T-A
+   CALL O3E_ARM(KE,QM(J),A,NC); RA = 6-T-A
    AO = 0._EB; AA = 0._EB; V4 = 0._EB; VN(:,J) = 0._EB
    DO LL=1,4
       NL = NC
