@@ -336,10 +336,12 @@ TYPE O3E_SHARED_TYPE
    INTEGER, ALLOCATABLE, DIMENSION(:) :: RW           !< Row of each moving wall face of R in the wall velocity lists
 END TYPE O3E_SHARED_TYPE
 TYPE(O3E_SHARED_TYPE), SAVE, ALLOCATABLE, DIMENSION(:), TARGET :: O3E_XS
-!< CC_O3E setup only (O3E_CELL_WALLS): per mesh, the CFACEs of each cut cell of the mesh and of its first guard layer.
+!< CC_O3E setup only (O3E_CELL_WALLS): per mesh, the walls of each cut cell of the mesh and of its first guard layer.
 TYPE O3E_CELL_WALL_TYPE
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CA      !< (5,cut cell) area of its CFACEs, their free-slip part and the sum of
-                                                    !< their areas times their normals BC%NVEC (m2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CA      !< (5,cut cell) area of its walls, their free-slip part and the sum of
+                                                    !< their areas times their normals (m2): its CFACEs with BC%NVEC in a
+                                                    !< cell of the mesh, its in-boundary cut faces with
+                                                    !< FV%FACE%NVEC_RAD in a guard cell
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MP      !< Start of each cut cell's list of moving CFACEs
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MJ      !< Those CFACEs, as rows of the wall velocity lists
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MA      !< Their areas (m2)
@@ -6005,9 +6007,10 @@ END SUBROUTINE O3E_BUILD_CFV
 SUBROUTINE O3E_CELL_WALLS
 ! Called by CC_O3E_SETUP after O3E_BUILD_CFV, for O3E_BUILD_ARMS: the CFACEs of each cut cell of each mesh and of its
 ! first guard layer, in the order of the cell's faces: their area, its free-slip part and the sum of their areas times
-! their normals, and the moving ones with area and area vector. A guard cell's come from the mesh that holds the cell
-! (its image across a periodic boundary). Its moving CFACEs take rows after CFV's in the wall velocity lists, whose
-! normal velocity that mesh sends per stage.
+! their normals, and the moving ones with area and area vector. A guard cell sums its own in-boundary cut faces, so that
+! next to a mesh of another cell size it sees the walls of its own volume. The mesh that holds the cell (its image across
+! a periodic boundary) tells whether the cell lies in an OBST there and sends its moving CFACEs, which take rows after
+! CFV's in the wall velocity lists, whose normal velocity that mesh sends per stage.
 INTEGER, PARAMETER :: NWR=14
 INTEGER :: NM,NO,ICC,I,J,K,L,N,NS,NR,P,NG,NC(3)
 INTEGER, ALLOCATABLE :: DEST(:),SL(:),MJ(:),XWS(:,:)
@@ -6065,14 +6068,14 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          END ASSOCIATE
       ENDDO
       IF (NO==0) CYCLE                                       ! outside the domain
+      CW%CA(:,ICC) = GUARD_WALLS(M,ICC)
       NS = NS+1; SB(:,NS) = (/REAL(NO,EB),X,REAL(NM,EB),REAL(ICC,EB)/); DEST(NS) = PROCESS(NO)
    ENDDO
 ENDDO
 CALL EXCHANGE(6)
 
-! The mesh that holds each requested cell answers with a record of the cell's two areas, the number of its moving CFACEs
-! and its sum of areas times normals, then one per moving CFACE: its place in CFV and mesh, area, area vector, normal
-! and jet.
+! The mesh that holds each requested cell answers with a record of whether the cell lies in an OBST there and the number
+! of its moving CFACEs, then one per moving CFACE: its place in CFV and mesh, area, area vector, normal and jet.
 N = 0
 DO K=1,NR
    ICC = OWNER_CELL(K); N = N+1
@@ -6081,9 +6084,9 @@ ENDDO
 DEALLOCATE(SB,DEST); ALLOCATE(SB(NWR,MAX(1,N)),DEST(MAX(1,N))); SB = 0._EB; NS = 0
 DO K=1,NR
    NO = NINT(RB(1,K)); CW => O3E_CW(NO); O => MESHES(NO)%FV%O3; ICC = OWNER_CELL(K); NM = NINT(RB(5,K))
-   NS = NS+1; DEST(NS) = PROCESS(NM); SB(1:2,NS) = RB(5:6,K)
-   IF (ICC<1) CYCLE                                          ! not cut there
-   SB(3:8,NS) = (/CW%CA(1:2,ICC),REAL(CW%MP(ICC+1)-CW%MP(ICC),EB),CW%CA(3:5,ICC)/)
+   NS = NS+1; DEST(NS) = PROCESS(NM); SB(1:2,NS) = RB(5:6,K); SB(3,NS) = MERGE(1._EB,0._EB,ICC<0)
+   IF (ICC<1) CYCLE                                          ! not cut there, or in an OBST
+   SB(5,NS) = REAL(CW%MP(ICC+1)-CW%MP(ICC),EB)
    DO J=CW%MP(ICC),CW%MP(ICC+1)-1
       NS = NS+1; DEST(NS) = PROCESS(NM)
       SB(:,NS) = (/RB(5:6,K),REAL(CW%MJ(J),EB),REAL(NO,EB),CW%MA(J),CW%MN(J,:),O%NJ(CW%MJ(J),:),O%TJ(CW%MJ(J),:)/)
@@ -6091,11 +6094,12 @@ DO K=1,NR
 ENDDO
 CALL EXCHANGE(NWR)
 
-! Each mesh: the areas of its guard cut cells, and their moving CFACEs as rows after CFV's, in the order of the cells.
+! Each mesh: no walls for a guard cut cell in an OBST, and the moving CFACEs as rows after CFV's, in the order of the cells.
 K = 1
 DO WHILE (K<=NR)
    CW => O3E_CW(NINT(RB(1,K))); ICC = NINT(RB(2,K)); N = NINT(RB(5,K))
-   CW%CA(:,ICC) = RB((/3,4,6,7,8/),K); CW%MP(ICC+1) = N; K = K+1+N
+   IF (RB(3,K)>0._EB) CW%CA(:,ICC) = 0._EB
+   CW%MP(ICC+1) = N; K = K+1+N
 ENDDO
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); O => M%FV%O3; CW => O3E_CW(NM); NG = M%N_CUTCELL_MESH+M%N_GCCUTCELL_MESH
@@ -6138,16 +6142,45 @@ RB = RESHAPE([RB,SB(:,NN+1:NS)],(/NWX,NR+NS-NN/)); NR = NR+NS-NN
 END SUBROUTINE EXCHANGE
 
 INTEGER FUNCTION OWNER_CELL(KR)
-! The cut cell at the point of request KR on its mesh, a mesh of this process; 0 if the cell there is not cut.
+! The cut cell at the point of request KR on its mesh, a mesh of this process; 0 if the cell there is not cut, -1 if it
+! lies in an OBST.
 INTEGER, INTENT(IN) :: KR
 INTEGER :: NN(3)
 TYPE(MESH_TYPE), POINTER :: MO
 MO => MESHES(NINT(RB(1,KR))); OWNER_CELL = 0
 IF (.NOT.ALLOCATED(MO%CCVAR)) RETURN
 NN = (/COUNT(MO%X(0:MO%IBAR)<RB(2,KR)),COUNT(MO%Y(0:MO%JBAR)<RB(3,KR)),COUNT(MO%Z(0:MO%KBAR)<RB(4,KR))/)
+OWNER_CELL = -1
+IF (MO%CELL(MO%CELL_INDEX(NN(IAXIS),NN(JAXIS),NN(KAXIS)))%SOLID) RETURN
+OWNER_CELL = 0
 IF (MO%CCVAR(NN(IAXIS),NN(JAXIS),NN(KAXIS),CC_CGSC)/=CC_CUTCFE) RETURN
 OWNER_CELL = MO%CCVAR(NN(IAXIS),NN(JAXIS),NN(KAXIS),CC_IDCC)
 END FUNCTION OWNER_CELL
+
+FUNCTION GUARD_WALLS(M,ICC) RESULT(CA)
+! The walls of guard cut cell ICC of mesh M from its own in-boundary cut faces, which have no CFACE: area, free-slip
+! area and area times the normal of the CFACE rule (FV%FACE%NVEC_RAD). None if blocking eliminated the cell.
+TYPE(MESH_TYPE), INTENT(IN) :: M
+INTEGER, INTENT(IN) :: ICC
+REAL(EB) :: CA(5)
+INTEGER :: JJ,KK,LL,JF
+CA = 0._EB
+ASSOCIATE (CC=>M%CUT_CELL(ICC))
+IF (M%CCVAR(CC%IJK(IAXIS),CC%IJK(JAXIS),CC%IJK(KAXIS),CC_CGSC)==CC_SOLID) RETURN
+DO JJ=1,CC%NCELL
+   DO KK=2,CC%CCELEM(1,JJ)+1
+      LL = CC%CCELEM(KK,JJ)
+      IF (CC%FACE_LIST(1,LL)/=CC_FTYPE_CFINB) CYCLE
+      ASSOCIATE (CF=>M%CUT_FACE(CC%FACE_LIST(4,LL)))
+      JF = CC%FACE_LIST(5,LL)
+      CA(1) = CA(1)+CF%AREA(JF)
+      IF (SURFACE(CF%SURF_INDEX(JF))%VELOCITY_BC_INDEX==FREE_SLIP_BC) CA(2) = CA(2)+CF%AREA(JF)
+      CA(3:5) = CA(3:5)+CF%AREA(JF)*M%FV%FACE%NVEC_RAD(:,CF%FC(JF))
+      END ASSOCIATE
+   ENDDO
+ENDDO
+END ASSOCIATE
+END FUNCTION GUARD_WALLS
 
 END SUBROUTINE O3E_CELL_WALLS
 
