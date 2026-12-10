@@ -8951,13 +8951,15 @@ END SUBROUTINE O3E_BUILD_ROT
 
 
 REAL(EB) FUNCTION O3E_CORNER_WEIGHT(NM,E)
-! Weight of the convex-corner row at wall edge E of mesh NM. It is zero unless one face of each pair is there and reaches
-! the edge and the cell the two missing faces share is solid. There it is 1-NA.NB, at most 1, where NA and NB are the unit
-! normals of the walls that the two missing faces see: for each the sum of area times BC%NVEC over the CFACEs of its two
-! cells, filled up to the area of the Cartesian face with the mean over the four cells around the edge, as its wall
-! velocity is taken (WALL_ROW). It is 1 at a right-angled or sharper corner of a body, 0 between walls of one normal, and
-! small beside a CFACE made from a blocked cut cell on an oblique wall. By this weight a missing face is read between the edge
-! and its centre, and shares its gas cell's volume as a gas face of that part of its area (O3E_BUILD_ARMS, O3E_BUILD_ROT).
+! Weight of the convex-corner row at wall edge E of mesh NM. It is zero unless one face of each pair is there and the cell
+! the two missing faces share is solid. There it is 1-NA.NB times the weights of the two faces, at most 1, where NA and NB
+! are the unit normals of the walls that the two missing faces see: for each the sum of area times BC%NVEC over the CFACEs
+! of its two cells, filled up to the area of the Cartesian face with the mean over the four cells around the edge, as its
+! wall velocity is taken (WALL_ROW). The weight of a face is 1 where its gas reaches the edge and falls to 0 as the gap
+! grows to half a cell (O3E_SLOT), so the corner weight changes with the gap without a step. It is 1 at a right-angled or
+! sharper corner of a body whose faces reach the edge, 0 between walls of one normal, and small beside a CFACE made from a
+! blocked cut cell on an oblique wall. By this weight a missing face is read between the edge and its centre, and shares
+! its gas cell's volume as a gas face of that part of its area (O3E_BUILD_ARMS, O3E_BUILD_ROT).
 INTEGER, INTENT(IN) :: NM,E
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
@@ -8967,7 +8969,7 @@ LOGICAL :: HP(4)
 O3E_CORNER_WEIGHT = 0._EB
 M => MESHES(NM); ED => M%FV%EDGE; T = ED%AXIS(E); KE = (/T,ED%IJK(:,E)/)
 HP = ED%FW(E,:)>0._EB
-IF (COUNT(HP)/=2 .OR. (HP(1).EQV.HP(2)) .OR. ANY(ED%GAP(E,:)>0._EB)) RETURN
+IF (COUNT(HP)/=2 .OR. (HP(1).EQV.HP(2))) RETURN
 QM = (/MERGE(2,1,HP(1)),MERGE(4,3,HP(3))/)                  ! the missing faces
 CALL O3E_ARM(KE,QM(1),A,NC)
 NC(A) = NC(A)+QM(2)-3                                       ! their common cell: the first one's low cell if QM(2) = 3
@@ -8992,6 +8994,7 @@ DO J=1,2
    VN(:,J) = VN(:,J)/NORM2(VN(:,J))
 ENDDO
 O3E_CORNER_WEIGHT = MIN(1._EB,0.5_EB*SUM((VN(:,1)-VN(:,2))**2))   ! 1-NA.NB in a form that is zero for equal normals
+O3E_CORNER_WEIGHT = O3E_CORNER_WEIGHT*PRODUCT(ED%FW(E,:),MASK=HP)
 END FUNCTION O3E_CORNER_WEIGHT
 
 

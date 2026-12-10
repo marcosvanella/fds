@@ -8579,6 +8579,21 @@ The first case has one mesh per level.
 The second case cuts the coarse level at $x=0.4$~m, through the sphere, one mesh per process, so that the cut cells that one coarse mesh blocks next to the fine mesh lie in the guard layers of the other.
 The pressure and viscous forces on the sphere along $x$ and twelve velocity components at six points within 2~cm of the plane $z=0.4$~m, four of them also within 1.5~cm of the plane $x=0.4$~m, are compared with those of the two-mesh case every 0.04~s from $t=0.04$~s, with a relative tolerance of $10^{-10}$; the observed differences are below $3 \times 10^{-11}$, and each case runs in about 75~s.
 
+\subsection{A Grid-Aligned Block Sucking at One End and Blowing at the Other, across a Mesh Interface}
+\label{sec:geom_block_blowing_suction}
+\label{geom_block_blowing_suction_N20_2mesh}
+
+Next to a \ct{GEOM}, the cut-cell momentum scheme of \ct{CC_O3E} computes the velocity gradients at each cell edge from the faces of the grid around it, and takes a cut face whose gas falls short of the edge at its gap; at a convex edge of the body where two of these faces are missing, the edge carries the corner treatment of the body.
+The weight of the corner treatment is the product of a weight of the two wall normals at the corner and the weights of the two faces of the edge, each 1 where the gas of the face reaches the edge and falling linearly to 0 as its gap grows to half a cell, so that the weight changes continuously with the position of the body relative to the grid.
+In the cases \ct{geom_block_blowing_suction_N20_1mesh} and \ct{geom_block_blowing_suction_N20_2mesh} a block 1~m by 0.25~m by 0.25~m, its faces on grid planes, sits in a closed box 2~m by 1~m by 1~m without gravity, on a grid of 5~cm cells.
+Its $-x$ face sucks and its $+x$ face blows at 1~m/s, reached over about 1~s through the default time ramp of the surface velocity; its other faces are walls.
+The gas has the molecular weight of air and a viscosity of 0.005~kg/(m\,s), so the flow is laminar.
+The time step is fixed at 0.01~s and the cases run for 1~s.
+The second case cuts the box into two meshes at $y=0.5$~m, through the block, one per process.
+The cases check that a block that sucks at one end and blows at the other gives the same flow on one mesh and on two, to round-off.
+Twenty velocity components at seven points beside the end faces, near their edges with the top face, and above the top face, the largest speed, the mass flows of the end faces, the $x$ forces on the blowing face and on the walls of the block, and the gas mass are compared with those of the one-mesh case every 0.05~s from $t=0.1$~s, with a relative tolerance of $10^{-9}$.
+The largest observed difference is $8.3 \times 10^{-12}$.
+
 \newpage
 
 \section{Geometry Tests Involving Heat and Mass Transfer}

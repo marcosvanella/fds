@@ -1,0 +1,80 @@
+&HEAD CHID='geom_block_blowing_suction_N20_1mesh', TITLE='GEOM block sucking at one end and blowing at the other, one mesh' /
+
+# A GEOM block 1 m by 0.25 m by 0.25 m with its faces on grid planes sits in a closed box 2 m by 1 m by 1 m without
+# gravity, on a grid of 5 cm cells. Its -x end face sucks and its +x end face blows at 1 m/s; the gas is laminar.
+# The two-mesh case cuts the box at y=0.5 m, through the block. The edges where the end faces meet the top face must give
+# the same flow on one mesh and on two, to round-off.
+
+&MESH IJK=40,20,20, XB=0.,2.,0.,1.,0.,1. /
+
+&TIME T_END=1., DT=0.01, LOCK_TIME_STEP=.TRUE. /
+&DUMP DT_DEVC=0.05, DT_HRR=0.05, SIG_FIGS=16, SIG_FIGS_EXP=3 /
+&MISC SIMULATION_MODE='DNS', NOISE=.FALSE., STRATIFICATION=.FALSE., GVEC=0.,0.,0., TMPA=20., CC_O3E=.TRUE. /
+&PRES SOLVER='UGLMAT' /
+&RADI RADIATION=.FALSE. /
+
+&SPEC ID='GAS', BACKGROUND=.TRUE., MW=28.97, VISCOSITY=0.005, CONDUCTIVITY=0.0075, DIFFUSIVITY=0.005 /
+
+&SURF ID='SUCK', VEL=1., COLOR='GREEN' /
+&SURF ID='BLOW', VEL=-1., COLOR='BLUE' /
+&SURF ID='SIDES', COLOR='GRAY' /
+
+&GEOM ID='BLOCK', SURF_ID='SUCK','BLOW','SIDES',
+      VERTS=0.5,0.4,0.35,
+            0.5,0.4,0.6,
+            0.5,0.65,0.35,
+            0.5,0.65,0.6,
+            1.5,0.4,0.35,
+            1.5,0.4,0.6,
+            1.5,0.65,0.35,
+            1.5,0.65,0.6,
+      FACES=1,4,3,1,
+            1,2,4,1,
+            5,7,8,2,
+            5,8,6,2,
+            1,6,2,3,
+            1,5,6,3,
+            3,4,8,3,
+            3,8,7,3,
+            1,7,5,3,
+            1,3,7,3,
+            2,6,8,3,
+            2,8,4,3 /
+
+# Velocities beside the end faces, near their edges with the top face, and above the top face near the sucking end.
+&DEVC ID='U_SC', XYZ=0.4625,0.53125,0.48125, QUANTITY='U-VELOCITY' /
+&DEVC ID='V_SC', XYZ=0.4625,0.53125,0.48125, QUANTITY='V-VELOCITY' /
+&DEVC ID='W_SC', XYZ=0.4625,0.53125,0.48125, QUANTITY='W-VELOCITY' /
+&DEVC ID='U_SY', XYZ=0.4625,0.63125,0.48125, QUANTITY='U-VELOCITY' /
+&DEVC ID='V_SY', XYZ=0.4625,0.63125,0.48125, QUANTITY='V-VELOCITY' /
+&DEVC ID='W_SY', XYZ=0.4625,0.63125,0.48125, QUANTITY='W-VELOCITY' /
+&DEVC ID='U_SK', XYZ=0.4625,0.63125,0.58125, QUANTITY='U-VELOCITY' /
+&DEVC ID='V_SK', XYZ=0.4625,0.63125,0.58125, QUANTITY='V-VELOCITY' /
+&DEVC ID='W_SK', XYZ=0.4625,0.63125,0.58125, QUANTITY='W-VELOCITY' /
+&DEVC ID='U_SA', XYZ=0.59375,0.6875,0.48125, QUANTITY='U-VELOCITY' /
+&DEVC ID='V_SA', XYZ=0.59375,0.6875,0.48125, QUANTITY='V-VELOCITY' /
+&DEVC ID='W_SA', XYZ=0.59375,0.6875,0.48125, QUANTITY='W-VELOCITY' /
+&DEVC ID='U_BC', XYZ=1.5375,0.53125,0.48125, QUANTITY='U-VELOCITY' /
+&DEVC ID='V_BC', XYZ=1.5375,0.53125,0.48125, QUANTITY='V-VELOCITY' /
+&DEVC ID='W_BC', XYZ=1.5375,0.53125,0.48125, QUANTITY='W-VELOCITY' /
+&DEVC ID='U_BY', XYZ=1.5375,0.63125,0.48125, QUANTITY='U-VELOCITY' /
+&DEVC ID='V_BY', XYZ=1.5375,0.63125,0.48125, QUANTITY='V-VELOCITY' /
+&DEVC ID='U_BK', XYZ=1.5375,0.63125,0.58125, QUANTITY='U-VELOCITY' /
+&DEVC ID='V_BK', XYZ=1.5375,0.63125,0.58125, QUANTITY='V-VELOCITY' /
+&DEVC ID='W_BK', XYZ=1.5375,0.63125,0.58125, QUANTITY='W-VELOCITY' /
+# Mass flows of the end faces, forces on the block, gas mass and largest speed.
+&DEVC ID='MF_SUCK', XB=0.,2.,0.,1.,0.,1., QUANTITY='MASS FLUX WALL', SURF_ID='SUCK', SPATIAL_STATISTIC='SURFACE INTEGRAL' /
+&DEVC ID='MF_BLOW', XB=0.,2.,0.,1.,0.,1., QUANTITY='MASS FLUX WALL', SURF_ID='BLOW', SPATIAL_STATISTIC='SURFACE INTEGRAL' /
+&DEVC ID='FP_X_BLOW', XB=0.,2.,0.,1.,0.,1., QUANTITY='WALL PRESSURE', SURF_ID='BLOW',
+      SPATIAL_STATISTIC='SURFACE INTEGRAL', FORCE_DIRECTION=1.,0.,0. /
+&DEVC ID='FV_X_SIDES', XB=0.,2.,0.,1.,0.,1., QUANTITY='VISCOUS STRESS WALL', SURF_ID='SIDES',
+      SPATIAL_STATISTIC='SURFACE INTEGRAL', FORCE_DIRECTION=1.,0.,0. /
+&DEVC ID='MASS', XB=0.,2.,0.,1.,0.,1., QUANTITY='DENSITY', SPATIAL_STATISTIC='VOLUME INTEGRAL' /
+&DEVC ID='UMAX', XB=0.,2.,0.,1.,0.,1., QUANTITY='VELOCITY', SPATIAL_STATISTIC='MAX' /
+
+# Velocity slices for viewing, through the middle of the block in y and in z; the second crosses the two-mesh case's
+# mesh interface at y=0.5 m.
+&SLCF PBY=0.525, QUANTITY='VELOCITY', VECTOR=.TRUE. /
+&SLCF PBZ=0.475, QUANTITY='VELOCITY', VECTOR=.TRUE. /
+
+&TAIL /
