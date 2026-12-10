@@ -8527,6 +8527,20 @@ In the case \ct{geom_heated_block_periodic_shift_N16_inside} the same block is s
 The gas has the molecular weight of air and a viscosity of 0.004~kg/(m\,s); the cut-cell momentum scheme \ct{CC_O3E} is used, the time step is fixed at 0.01~s and the cases run for 1~s.
 Twelve velocity components near the block, the vertical viscous and pressure forces on it, its convective heat flow and the kinetic energy of the gas are compared every 0.05~s from $t=0.1$~s, with a relative tolerance of $10^{-8}$; the observed differences are below $4 \times 10^{-10}$, and the cases run in about 2~s.
 
+\subsection{Flow around a Sphere across a Mesh Refinement Interface}
+\label{sec:geom_sphere_refinement_interface}
+\label{geom_sphere_refinement_interface}
+
+Where a \ct{GEOM} crosses the interface between a coarse and a fine mesh, the coarse mesh blocks its cut cells next to the fine mesh, and a coarse mesh beside it must block the same cells in its guard layers.
+A mesh reports these cells to its neighbours of the same cell size by the cell centre, or, for a cut cell that it removes, by the centroid of the cut cell.
+The neighbour finds the cell that holds the reported point among its guard cells and blocks it there as well, so that its first two guard layers, which take part in the blocking, agree with the mesh that owns the cells.
+In the cases \ct{geom_sphere_refinement_interface_N16_2mesh} and \ct{geom_sphere_refinement_interface_N16_3mesh} a sphere 0.4~m in diameter, centred at $x=0.4031$~m, $y=0.4017$~m and $z=0.4523$~m, crosses the plane $z=0.4$~m of a cube 0.8~m on a side; this plane is the interface between cells of 2.5~cm below and cells of 1.25~cm above.
+Air enters at 0.5~m/s from the start through the face $x=0$ and leaves through the open face $x=0.8$~m; the other faces are mirror planes.
+The gas has the molecular weight of air and a viscosity of $4 \times 10^{-4}$~kg/(m\,s); the cut-cell momentum scheme \ct{CC_O3E} is used, the time step is fixed at 0.008~s and the cases run for 0.4~s.
+The first case has one mesh per level.
+The second case cuts the coarse level at $x=0.4$~m, through the sphere, one mesh per process, so that the cut cells that one coarse mesh blocks next to the fine mesh lie in the guard layers of the other.
+The pressure and viscous forces on the sphere along $x$ and twelve velocity components at six points within 2~cm of the plane $z=0.4$~m, four of them also within 1.5~cm of the plane $x=0.4$~m, are compared with those of the two-mesh case every 0.04~s from $t=0.04$~s, with a relative tolerance of $10^{-10}$; the observed differences are below $3 \times 10^{-11}$, and each case runs in about 75~s.
+
 \newpage
 
 \section{Geometry Tests Involving Heat and Mass Transfer}
