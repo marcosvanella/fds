@@ -170,7 +170,8 @@ TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
 ! Baroclininc torque linking variables.
 REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:) :: F_LINK,A_LINK
 
-PUBLIC :: CC_CVCHEM_ROLE,CC_CVCHEM_FROM_OWNER,CC_CVCHEM_TO_OWNER,TH_NSLOT,GET_CUTCELL_RSUM
+PUBLIC :: CC_CVCHEM_ROLE,CC_CVCHEM_FROM_OWNER,CC_CVCHEM_TO_OWNER,TH_NSLOT,GET_CUTCELL_RSUM,&
+          CC_GET_H_AT_STARTUP
 PUBLIC :: FACE_SIDE_UNKH,ADD_CUTCELL_D_PBAR_DT, ADD_LINKEDCELL_D_PBAR_DT,ADD_CUTCELL_PSUM,ADD_LINKEDCELL_PSUM,&
           ADD_INPLACE_NNZ_H_WHLDOM,CALL_FOR_GLMAT,CALL_FROM_GLMAT_SETUP,&
           CCCOMPUTE_RADIATION,CC_DIVERGENCE_PART_1,CC_VEL_FACE_TO_SOLID_NODE,CC_BAROCLINIC_CORRECTION,&
@@ -300,6 +301,7 @@ REAL(EB), SAVE, ALLOCATABLE, DIMENSION(:) :: SR_ACT !< (neighbourhood, built or 
 REAL(EB), SAVE :: SR_DT=1._EB !< Time step of the stage, for the parts
 TYPE(CC_SEAM_PATTERN_TYPE), SAVE :: SR_PV,SR_PC !< Traffic of the values and of the planes
 REAL(EB), PARAMETER :: O3E_GR=1._EB-1._EB/SQRT(2._EB) ! gamma of the two-stage Rosenbrock step of CC_O3E
+LOGICAL, SAVE :: O3E_STARTUP=.FALSE. ! the start-up pass of a new run with CC_O3E
 ! Columns of the wall model's tables in FV%O3 (LES): MJR per CFACE, MJS per CFACE and stage, MER per face entry, and
 ! MSW per CFACE of a control volume on several meshes (this mesh's part of the sums, at setup).
 INTEGER, PARAMETER :: MJR_NORMAL=1,MJR_DIST=4,MJR_WSUM=7,MJR_ROUGH=10,MJR_AREA=11,MJR_SLIP=14,MJR_FAR=15,MJR_NCOL=15
@@ -10123,7 +10125,8 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
 ENDDO
 CALL CC_GRID_SEAM_EXCHANGE(4,NS,SB,DEST,NR,RB)
 ! The mesh of the edge or cell: send slots 1:NR in the order received, then those of this process. A cell is the owner
-! cell of the face row named, and its value is the stage's H.
+! cell of the face row named, and its value is the pressure of the last accepted stage (HS in the predictor, H in the
+! corrector).
 O3S_NREM = NR; O3S_NS = NR+NL; ALLOCATE(O3S_SDEST(NR)); O3S_SDEST = NINT(RB(4,1:NR))
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    O => MESHES(NM)%FV%O3
@@ -10729,9 +10732,9 @@ IF (O3S_ON) THEN
    DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       O => MESHES(NM)%FV%O3
       IF (PREDICTOR) THEN
-         H1(1:SIZE(MESHES(NM)%H)) => MESHES(NM)%H
-      ELSE
          H1(1:SIZE(MESHES(NM)%HS)) => MESHES(NM)%HS
+      ELSE
+         H1(1:SIZE(MESHES(NM)%H)) => MESHES(NM)%H
       ENDIF
       DO K=1,O%NSS
          IF (O%STS(1,K)==1) THEN
@@ -10796,7 +10799,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ! both; the implicit step of the summed wall coefficient and row excess, and its pressure term for CC_O3E_FORCE_B.
    ! Gravity and the direct force as in CC_O3E_FORCE_A, with the densities of both cells.
    DT = O%DT
-   GDT = MERGE(0._EB,O3E_GR*DT,ICYC==1)          ! the first step of a run has no previous H: explicit
+   GDT = MERGE(0._EB,O3E_GR*DT,O3E_STARTUP)      ! the start-up pass takes the wall force explicitly
    DO K=1,O%NSH
       I = O%SHB(K)
       IF (O%SHI(1,K)==1) THEN
@@ -15402,6 +15405,8 @@ REAL(EB) :: TNOW
 
 TNOW = CURRENT_TIME()
 
+IF (FIRST_CALL) O3E_STARTUP = CC_O3E .AND. .NOT.RESTART   ! a new run starts with the start-up pass
+
    NROW_CV=MAX(1,NUNKZ_TOTAL)
 ALLOCATE( ZZ_CC(1:N_TOTAL_SCALARS) )
 ALLOCATE(ZCEN_CV(1:NROW_CV),XCEN_CV(1:NROW_CV),YCEN_CV(1:NROW_CV),TMP_0_CV(1:NROW_CV), &
@@ -15742,6 +15747,28 @@ T_USED(14) = T_USED(14) + CURRENT_TIME() - TNOW
 IF (TIME_CC_IBM) T_CC_USED(INIT_CUTCELL_DATA_TIME_INDEX) = T_CC_USED(INIT_CUTCELL_DATA_TIME_INDEX) + CURRENT_TIME() - TNOW
 RETURN
 END SUBROUTINE INIT_CUTCELL_DATA
+
+
+! ---------------------------- CC_GET_H_AT_STARTUP -----------------------------
+
+!> \brief With CC_O3E, the first stage of a new run that moves the gas solves the pressure of the initial force once
+!> before the stage proper: that pressure goes to HS, which the lagged wall term of the repeated stage reads.
+!> \param CYCLE_COND True when the time step loop is to start the stage again
+
+SUBROUTINE CC_GET_H_AT_STARTUP(CYCLE_COND)
+
+LOGICAL, INTENT(OUT) :: CYCLE_COND
+INTEGER :: NM
+
+CYCLE_COND = O3E_STARTUP .AND. .NOT.(FREEZE_VELOCITY .OR. SOLID_PHASE_ONLY)
+IF (.NOT.CYCLE_COND) RETURN
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   MESHES(NM)%HS = MESHES(NM)%H
+ENDDO
+O3E_STARTUP = .FALSE.
+FIRST_PASS  = .FALSE.
+
+END SUBROUTINE CC_GET_H_AT_STARTUP
 
 
 ! ------------------------------ SET_EXIMDIFFLX_3D ------------------------------
@@ -21794,10 +21821,10 @@ CALL CC_O3E_WALL_VELOCITY(NM)
 IF (PERIODIC_TEST==37) CALL O3E_TEST_WALL_RATE(NM)
 IF (PREDICTOR) THEN
    VC => M%FV%FACE%VEL; U1(1:SIZE(M%U)) => M%U; V1(1:SIZE(M%V)) => M%V; W1(1:SIZE(M%W)) => M%W
-   DP1(1:SIZE(M%D)) => M%D; RH1(1:SIZE(M%RHO)) => M%RHO; H1(1:SIZE(M%H)) => M%H
+   DP1(1:SIZE(M%D)) => M%D; RH1(1:SIZE(M%RHO)) => M%RHO; H1(1:SIZE(M%HS)) => M%HS
 ELSE
    VC => M%FV%FACE%VELS; U1(1:SIZE(M%US)) => M%US; V1(1:SIZE(M%VS)) => M%VS; W1(1:SIZE(M%WS)) => M%WS
-   DP1(1:SIZE(M%DS)) => M%DS; RH1(1:SIZE(M%RHOS)) => M%RHOS; H1(1:SIZE(M%HS)) => M%HS
+   DP1(1:SIZE(M%DS)) => M%DS; RH1(1:SIZE(M%RHOS)) => M%RHOS; H1(1:SIZE(M%H)) => M%H
 ENDIF
 MU1(1:SIZE(M%MU)) => M%MU
 ! The stage's velocity of every listed face, from the array that holds it.
@@ -22025,7 +22052,7 @@ ENDDO
 ! direct force over the local density. The implicit step's factor 1/(1+gamma dt W), W the wall coefficient and the
 ! excess of the viscous row at the stage's viscosities, not below zero (1 on a regular row).
 BG => M%FV%O3%BG; BW => M%FV%O3%BW; GG => M%FV%O3%GG; R0F => M%FV%O3%R0F; RIM => M%FV%O3%RIM; EX => M%FV%O3%EX
-GDT = MERGE(0._EB,O3E_GR*DT,ICYC==1)          ! the first step of a run has no previous H: explicit
+GDT = MERGE(0._EB,O3E_GR*DT,O3E_STARTUP)      ! the start-up pass takes the wall force explicitly
 GG(1,1:M%IBAR+1) = GX(0:M%IBAR); GG(1,M%IBAR+2:2*M%IBAR+2) = GY(0:M%IBAR); GG(1,2*M%IBAR+3:3*M%IBAR+3) = GZ(0:M%IBAR)
 GG(2,1:M%IBAR+1) = FB(IAXIS); GG(2,M%IBAR+2:2*M%IBAR+2) = FB(JAXIS); GG(2,2*M%IBAR+3:3*M%IBAR+3) = FB(KAXIS)
 DO I=1,M%FV%O3%NB
@@ -22137,6 +22164,7 @@ TNOW = CURRENT_TIME()
 IF (NM==LOWER_MESH_INDEX .AND. .NOT.CC_O3E) CALL L2_CROSS_SUMS(MERGE(CC_FV_MOM_FN_B,CC_FV_MOM_FN,DO_BAROCLINIC))
 CALL POINT_TO_MESH(NM)
 IF (CC_O3E) THEN                     ! per piece: no means over link groups
+   IF (FREEZE_VELOCITY .OR. SOLID_PHASE_ONLY) RETURN     ! a frozen stage has no force, as in CC_VELOCITY_FLUX
    IF (.NOT.DO_BAROCLINIC .AND. NM==LOWER_MESH_INDEX) THEN
       CALL O3E_SEAM_SUMS                                   ! the interface faces of every mesh here
       IF (CC_O3E_STAB==1) CALL O3E_REDISTRIBUTE             ! the redistribution on every mesh here
@@ -22207,8 +22235,8 @@ SUBROUTINE CC_O3E_FORCE_B(NM)
 ! Called per stage by GET_LINKED_FV in place of the link means of FN: the force on the faces of the cut-cell region of
 ! mesh NM that makes FDS's velocity update give the explicit velocity (CC_O3E_FORCE_A, completed on mesh interfaces by
 ! O3E_SEAM_SUMS and redistributed by O3E_REDISTRIBUTE). The implicit step also scales each face's pressure gradient,
-! taken from the same stage of the previous step. The force goes into FN of the cut faces and into FVX, FVY, FVZ of the
-! regular faces.
+! taken from the pressure of the last accepted stage (in the first stage of a new run, that of the start-up pass).
+! The force goes into FN of the cut faces and into FVX, FVY, FVZ of the regular faces.
 INTEGER, INTENT(IN) :: NM
 TYPE(MESH_TYPE), POINTER :: M
 INTEGER :: I,L,K,NRE
@@ -22220,12 +22248,12 @@ IF (M%FV%O3%NB==0) RETURN
 UP => M%FV%O3%UP; UH => M%FV%O3%UH; UB => M%FV%O3%UB; FNE => M%FV%O3%FNE
 SH => M%FV%O3%SH; RIM => M%FV%O3%RIM; RDS => M%FV%O3%RDS; RDT = 1._EB/M%FV%O3%DT
 IF (PREDICTOR) THEN
-   H1(1:SIZE(M%H)) => M%H
+   H1(1:SIZE(M%HS)) => M%HS
    DO I=1,M%FV%O3%NB
       FNE(I) = (UP(I)-UH(I))*RDT+(RIM(I)-1._EB)*RDS(I)*(H1(SH(I,2))-H1(SH(I,1)))
    ENDDO
 ELSE
-   H1(1:SIZE(M%HS)) => M%HS
+   H1(1:SIZE(M%H)) => M%H
    DO I=1,M%FV%O3%NB
       FNE(I) = (UB(I)+UP(I)-2._EB*UH(I))*RDT+(RIM(I)-1._EB)*RDS(I)*(H1(SH(I,2))-H1(SH(I,1)))
    ENDDO
