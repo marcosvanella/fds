@@ -1772,14 +1772,14 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MVQ     !< Their weights in the mean velocity of the control volume
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MJI     !< Per CFACE: its cell in arrays shaped like MU and like RHO; its UWC row
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MJR     !< Per CFACE: normal, sample distances, weights, roughness, area vector, slip
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MJS     !< Per CFACE and stage: coefficient, sample's normal part, sample, wall velocity
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MJS     !< Per CFACE and stage: coefficient, wall velocity
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MFB     !< Faces with wall-model entries; on a mesh interface their index there
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MFA     !< Their axis
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MFP     !< Start of each one's list of entries
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MFS     !< Per face and stage: wall term's diagonal, explicit part, cross sum
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MFS     !< Per face and stage: wall term's diagonal, explicit part
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MEJ     !< The CFACE of each entry
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MEN     !< The viscosity of its control volume, as a place in MUC
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MER     !< Its weights: wall model, corner part, no-slip law, normal, cross
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MER     !< Its weights: wall model, corner part, no-slip law
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MEW     !< Corner weight of the rotational products of each wall edge
    INTEGER :: NMS=0                                 !< Wall-model CFACEs of control volumes with cells on other meshes too
    INTEGER :: NMX=0                                 !< Of them, the CFACEs of other meshes

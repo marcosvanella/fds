@@ -305,8 +305,8 @@ LOGICAL, SAVE :: O3E_STARTUP=.FALSE. ! the start-up pass of a new run with CC_O3
 ! Columns of the wall model's tables in FV%O3 (LES): MJR per CFACE, MJS per CFACE and stage, MER per face entry, and
 ! MSW per CFACE of a control volume on several meshes (this mesh's part of the sums, at setup).
 INTEGER, PARAMETER :: MJR_NORMAL=1,MJR_DIST=4,MJR_WSUM=7,MJR_ROUGH=10,MJR_AREA=11,MJR_SLIP=14,MJR_FAR=15,MJR_NCOL=15
-INTEGER, PARAMETER :: MJS_COEF=1,MJS_UN=2,MJS_REL=3,MJS_WALL=6,MJS_NCOL=8
-INTEGER, PARAMETER :: MER_MODEL=1,MER_CORNER=2,MER_NOSLIP=3,MER_NA=4,MER_CROSS=5,MER_NCOL=5
+INTEGER, PARAMETER :: MJS_COEF=1,MJS_WALL=2,MJS_NCOL=4
+INTEGER, PARAMETER :: MER_MODEL=1,MER_CORNER=2,MER_NOSLIP=3,MER_NCOL=3
 INTEGER, PARAMETER :: MSW_DIST=1,MSW_FAR=7,MSW_CORNER=8,MSW_NCOL=9
 ! Requests of O3E_SEAM_SETUP for the wall model: MU_DNS and density at a CFACE's cell; a shared volume's XPS holds the
 ! parts of its sample (one per axis) after the five parts of its sums, requested as kinds RQ_RHO-1 to RQ_RHO-3.
@@ -9615,7 +9615,7 @@ DO I=1,O%NB
       IF (KJ>0) THEN                                ! an entry of the wall model, with its corner weight
          XW = X-NV(:,J)/RDW; WE = CC_CORNER_WEIGHT(NM,X,XW)
          NE = NE+1; FC(I) = FC(I)+1; EJ(NE) = KJ; EN(NE) = O%NIX(I,S)
-         ER(NE,:) = (/2._EB*W*(1._EB-WE),WE*(1._EB+WE),2._EB*W*RDW,NV(A,J),ABS(NV(A,J))*(SUM(ABS(NV(:,J)))-ABS(NV(A,J)))/)
+         ER(NE,:) = (/2._EB*W*(1._EB-WE),WE*(1._EB+WE),2._EB*W*RDW/)
          O%MJR(KJ,MJR_DIST-1+A) = O%MJR(KJ,MJR_DIST-1+A)+QS(I,S)/RDW
          O%MJR(KJ,MJR_WSUM-1+A) = O%MJR(KJ,MJR_WSUM-1+A)+QS(I,S)
          O%MJR(KJ,MJR_FAR) = MAX(O%MJR(KJ,MJR_FAR),1._EB/RDW)
@@ -9657,11 +9657,11 @@ ALLOCATE(O%WIN(SIZE(O%UWC,1)-1))
 IF (.NOT.LWM) RETURN
 
 ! In LES: each face's wall-model entries, faces on a mesh interface last; one less each CFACE's corner weight, the mean
-! of its entries' by their faces' sample weights QS (the same on every mesh), for its slip velocity (a CFACE without an
-! entry here takes 1, which the sum over the meshes of a shared control volume replaces); each wall edge's corner
-! weight (O3E_CORNER_WEIGHT). The no-slip law's sums of the faces go: the entries replace them.
+! of its entries' by their faces' sample weights QS (the same on every mesh), for its wall value in the normal stresses
+! (a CFACE without an entry here takes 1, which the sum over the meshes of a shared control volume replaces); each wall
+! edge's corner weight (O3E_CORNER_WEIGHT). The no-slip law's sums of the faces go: the entries replace them.
 O%NMF = COUNT(FC>0); O%NMH = COUNT(FC>0 .AND. SHK>0)
-ALLOCATE(O%MFB(O%NMF),O%MFA(O%NMF),O%MFP(O%NMF+1),O%MFS(O%NMF,3),O%MEJ(NE),O%MEN(NE),O%MER(NE,MER_NCOL),FP(O%NB+1))
+ALLOCATE(O%MFB(O%NMF),O%MFA(O%NMF),O%MFP(O%NMF+1),O%MFS(O%NMF,2),O%MEJ(NE),O%MEN(NE),O%MER(NE,MER_NCOL),FP(O%NB+1))
 FP(1) = 1
 DO I=1,O%NB
    FP(I+1) = FP(I)+FC(I)
@@ -21834,7 +21834,7 @@ REAL(EB), POINTER, CONTIGUOUS :: WCA(:),WCN(:,:),SW(:,:),GV(:),SHV(:,:),H1(:),BW
 REAL(EB) :: DCB,DBC,MC,DC,G(3),H(3),U(3),S,OME,RS,WQ,QF,RL,RU,RF,GDT
 INTEGER, POINTER, CONTIGUOUS :: MVR(:),MVP(:),MVI(:),MVJ(:),MJI(:,:),MFB(:),MFA(:),MFP(:),MEJ(:),MEN(:)
 REAL(EB), POINTER, CONTIGUOUS :: MVQ(:),MJR(:,:),MJS(:,:),MFS(:,:),MER(:,:),MEW(:),MUD(:)
-REAL(EB) :: V(3),T2(3),UN,U2,QD,YJ,UT,RJ,SFJ,U_TAU,Y_PLUS,CN,CT,DK,DW,XW,XA
+REAL(EB) :: V(3),T2(3),UN,U2,QD,YJ,UT,RJ,SFJ,U_TAU,Y_PLUS,CN,CT,DW,XW
 INTEGER :: NXP
 INTEGER, POINTER, CONTIGUOUS :: MVX(:),MXJ(:),MXG(:)
 REAL(EB), POINTER, CONTIGUOUS :: MVU(:,:),MJV(:,:)
@@ -22005,8 +22005,8 @@ DO I=K+1,NC
 ENDDO
 ! In LES the wall model, once per CFACE that does not slip freely: the mean velocity of its control volume less the
 ! wall's, its part along the wall, at the mean distance of the volume's faces along that direction, and the coefficient
-! RHO U_TAU**2 over its speed for the wall entries; its slip velocity enters the volume's normal stresses. The rotational
-! products at wall edges carry the edge's corner weight.
+! RHO U_TAU**2 over its speed for the wall entries; its part along the wall is the wall face's value in the volume's normal
+! stresses. The rotational products at wall edges carry the edge's corner weight.
 IF (SIM_MODE/=DNS_MODE) THEN
    MVR => M%FV%O3%MVR; MVP => M%FV%O3%MVP; MVI => M%FV%O3%MVI; MVQ => M%FV%O3%MVQ; MVJ => M%FV%O3%MVJ
    MJI => M%FV%O3%MJI; MJR => M%FV%O3%MJR; MJS => M%FV%O3%MJS; MEW => M%FV%O3%MEW; MUD(1:SIZE(M%MU_DNS)) => M%MU_DNS
@@ -22044,8 +22044,8 @@ IF (SIM_MODE/=DNS_MODE) THEN
          UT = SQRT(U2); RJ = MJV(2,J)
          CALL WALL_MODEL(SFJ,U_TAU,Y_PLUS,MJV(1,J)/RJ,MJR(J,MJR_ROUGH),YJ,UT)
          MJS(MJS_COEF,J) = MERGE(MERGE(RJ*U_TAU**2/MAX(UT,TINY_EB),MJV(1,J)/YJ,U2>0._EB),0._EB,QD>0._EB)
-         MJS(MJS_UN,J) = UN; MJS(MJS_REL:MJS_REL+2,J) = H; MJS(MJS_WALL:MJS_WALL+2,J) = UWC(MJI(J,3),:)
-         G = G+(0.5_EB*(1._EB+SFJ)*MJR(J,MJR_SLIP))*MJR(J,MJR_AREA:MJR_AREA+2)*V
+         MJS(MJS_WALL:MJS_WALL+2,J) = UWC(MJI(J,3),:)
+         G = G+MJR(J,MJR_SLIP)*MJR(J,MJR_AREA:MJR_AREA+2)*V
       ENDDO
       I = MVR(K); MC = 2._EB*MUC(I)
       TN(I) = TN(I)-MC*(G(2)+G(3)); TN(NC+I) = TN(NC+I)-MC*(G(1)+G(3)); TN(2*NC+I) = TN(2*NC+I)-MC*(G(1)+G(2))
@@ -22115,30 +22115,27 @@ DO K=1,M%FV%O3%NSH
    SHV(6,K) = MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2)
    SHV(3,K) = KIN(I); SHV(4,K) = BIN(I); SHV(7,K) = RH1(LH(I,SHI(1,K))); SHV(8,K) = H1(SHI(2,K)); SHV(9,K) = QF
 ENDDO
-! In LES each face's wall entries: the wall model's coefficient on its velocity along the wall, the no-slip law on the
-! part normal to the wall, the face's own velocity on the diagonal and the sample's other components explicit, whose
-! absolute sum joins the row's excess in the implicit factor; on a mesh interface they go into the half held here.
+! In LES each face's wall entries: the wall model's coefficient on the face's own velocity less the wall's; on a mesh
+! interface they go into the half held here.
 IF (SIM_MODE/=DNS_MODE) THEN
    MFB => M%FV%O3%MFB; MFA => M%FV%O3%MFA; MFP => M%FV%O3%MFP; MFS => M%FV%O3%MFS
    MEJ => M%FV%O3%MEJ; MEN => M%FV%O3%MEN; MER => M%FV%O3%MER
    DO L=1,M%FV%O3%NMF
-      A = MFA(L); DW = 0._EB; XW = 0._EB; XA = 0._EB
+      A = MFA(L); DW = 0._EB; XW = 0._EB
       DO K=MFP(L),MFP(L+1)-1
          J = MEJ(K)
          CN = MER(K,MER_NOSLIP)*MUC(MEN(K)); CT = MER(K,MER_MODEL)*MJS(MJS_COEF,J)+MER(K,MER_CORNER)*CN
-         DK = CT+(CN-CT)*MER(K,MER_NA)**2; DW = DW+DK
-         XW = XW+(CN-CT)*MER(K,MER_NA)*(MJS(MJS_UN,J)-MER(K,MER_NA)*MJS(MJS_REL-1+A,J))-DK*MJS(MJS_WALL-1+A,J)
-         XA = XA+ABS(CN-CT)*MER(K,MER_CROSS)
+         DW = DW+CT; XW = XW-CT*MJS(MJS_WALL-1+A,J)
       ENDDO
-      MFS(L,1) = DW; MFS(L,2) = XW; MFS(L,3) = XA
+      MFS(L,1) = DW; MFS(L,2) = XW
    ENDDO
    DO L=1,M%FV%O3%NMF-M%FV%O3%NMH
       I = MFB(L); RS = RH1(LH(I,1))+RH1(LH(I,2))
       KW(I) = KW(I)+MFS(L,1)/RS; F(I) = F(I)+(MFS(L,1)*UP(I)+MFS(L,2))/RS
-      RIM(I) = RS/(RS+GDT*MAX(KW(I)*RS+MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2)+MFS(L,3),0._EB))
+      RIM(I) = RS/(RS+GDT*MAX(KW(I)*RS+MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2),0._EB))
    ENDDO
    DO L=M%FV%O3%NMF-M%FV%O3%NMH+1,M%FV%O3%NMF
-      K = MFB(L); SHV(1,K) = SHV(1,K)-MFS(L,2); SHV(2,K) = SHV(2,K)+MFS(L,1); SHV(6,K) = SHV(6,K)+MFS(L,3)
+      K = MFB(L); SHV(1,K) = SHV(1,K)-MFS(L,2); SHV(2,K) = SHV(2,K)+MFS(L,1)
    ENDDO
 ENDIF
 ! The velocity without the pressure term, by the implicit step (the explicit one where RIM is 1).
