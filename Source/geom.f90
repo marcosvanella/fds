@@ -30174,7 +30174,7 @@ PURE REAL(EB) FUNCTION CC_BALL_SOLID_FRACTION(NM,XC,R)
 ! are counter-clockwise about its normal into the gas, built or blocked, so the normal is taken from them. Per
 ! polygon its solid angle OM and area AR inside the ball are sums over its edges, and the solid volume is
 ! (R^3 SUM sgn(h)OM - SUM h AR)/3, with 3 ATAN2 per edge by the difference identities, and sgn(0)=0: an edge or a
-! polygon seen edge-on adds nothing.
+! polygon seen edge-on adds nothing. A polygon without area has no normal and is left out.
 
 INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: XC(IAXIS:KAXIS),R
@@ -30188,7 +30188,7 @@ DO J=CEILING((XC(JAXIS)-R-MM%YS)*MM%RDETA),FLOOR((XC(JAXIS)+R-MM%YS)*MM%RDETA)+1
 DO I=CEILING((XC(IAXIS)-R-MM%XS)*MM%RDXI),FLOOR((XC(IAXIS)+R-MM%XS)*MM%RDXI)+1
    IF (MM%CCVAR(I,J,K,CC_IDCF)<1) CYCLE
    ASSOCIATE(CF=>MM%CUT_FACE(MM%CCVAR(I,J,K,CC_IDCF)))
-   DO JCF=1,CF%NFACE
+   POLYGON_LOOP: DO JCF=1,CF%NFACE
       ! Shared by the edges: the unit normal (fan about vertex 1), the height of XC, the disc's squared radius.
       NP = CF%CFELEM(1,JCF)
       N = 0._EB
@@ -30197,6 +30197,7 @@ DO I=CEILING((XC(IAXIS)-R-MM%XS)*MM%RDXI),FLOOR((XC(IAXIS)+R-MM%XS)*MM%RDXI)+1
          D = CF%XYZVERT(:,CF%CFELEM(IE+1,JCF))-CF%XYZVERT(:,CF%CFELEM(2,JCF))
          N = N+(/A(JAXIS)*D(KAXIS)-A(KAXIS)*D(JAXIS),A(KAXIS)*D(IAXIS)-A(IAXIS)*D(KAXIS),A(IAXIS)*D(JAXIS)-A(JAXIS)*D(IAXIS)/)
       ENDDO
+      IF (NORM2(N)<=0._EB) CYCLE POLYGON_LOOP
       N  = N/NORM2(N)
       H  = DOT_PRODUCT(XC-CF%XYZVERT(:,CF%CFELEM(2,JCF)),N)
       RT2= MAX(R*R-H*H,0._EB)
@@ -30220,7 +30221,7 @@ DO I=CEILING((XC(IAXIS)-R-MM%XS)*MM%RDXI),FLOOR((XC(IAXIS)+R-MM%XS)*MM%RDXI)+1
       ENDDO
       OS = OS+MERGE(SIGN(1._EB,H),0._EB,H/=0._EB)*OM
       HA = HA+H*AR
-   ENDDO
+   ENDDO POLYGON_LOOP
    END ASSOCIATE
 ENDDO
 ENDDO
