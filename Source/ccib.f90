@@ -9659,7 +9659,7 @@ IF (.NOT.LWM) RETURN
 ! In LES: each face's wall-model entries, faces on a mesh interface last; one less each CFACE's corner weight, the mean
 ! of its entries' by their faces' sample weights QS (the same on every mesh), for its slip velocity (a CFACE without an
 ! entry here takes 1, which the sum over the meshes of a shared control volume replaces); each wall edge's corner
-! weight (EDGE_CORNER_WEIGHT). The no-slip law's sums of the faces go: the entries replace them.
+! weight (O3E_CORNER_WEIGHT). The no-slip law's sums of the faces go: the entries replace them.
 O%NMF = COUNT(FC>0); O%NMH = COUNT(FC>0 .AND. SHK>0)
 ALLOCATE(O%MFB(O%NMF),O%MFA(O%NMF),O%MFP(O%NMF+1),O%MFS(O%NMF,3),O%MEJ(NE),O%MEN(NE),O%MER(NE,MER_NCOL),FP(O%NB+1))
 FP(1) = 1
@@ -9683,59 +9683,11 @@ DO K=1,O%NMS                                       ! this mesh's part of the sum
 ENDDO
 ED => M%FV%EDGE; ALLOCATE(O%MEW(ED%N_GAS+1:ED%N),O%MJS(MJS_NCOL,O%NMJ))
 DO L=ED%N_GAS+1,ED%N
-   O%MEW(L) = EDGE_CORNER_WEIGHT(L)
+   O%MEW(L) = O3E_CORNER_WEIGHT(NM,L)
 ENDDO
 O%WK = 0._EB; O%WKU = 0._EB; O%WKE = 0._EB
 
 CONTAINS
-
-REAL(EB) FUNCTION EDGE_CORNER_WEIGHT(E)
-! Corner weight of wall edge E, alike on every mesh that holds it: per gas face around it whose two cells hold CFACE
-! polygons that take the wall model (cut cells of this mesh or of its guard layer), the area mean of their corner
-! weights seen from the face's centroid; the mean over those faces; 1 where there is none.
-INTEGER, INTENT(IN) :: E
-INTEGER :: QE,AE,SE,IC,JC,IV,NF,KE(4),NE(3),NC(3)
-REAL(EB) :: XE(3),PN(3),A1(3),B1(3),AR,SA,SW,WS,DE
-REAL(EB), ALLOCATABLE :: VE(:,:)
-KE = (/ED%AXIS(E),ED%IJK(:,E)/); WS = 0._EB; NF = 0
-DO QE=1,4
-   CALL O3E_ARM(KE,QE,AE,NE)
-   SELECT CASE(M%FCVAR(NE(IAXIS),NE(JAXIS),NE(KAXIS),CC_FGSC,AE))
-      CASE(CC_GASPHASE)
-         XE = (/M%XC(NE(IAXIS)),M%YC(NE(JAXIS)),M%ZC(NE(KAXIS))/)
-         XE(AE) = MERGE(M%X(NE(IAXIS)),MERGE(M%Y(NE(JAXIS)),M%Z(NE(KAXIS)),AE==JAXIS),AE==IAXIS)
-      CASE(CC_CUTCFE)
-         ASSOCIATE (CF=>M%CUT_FACE(M%FCVAR(NE(IAXIS),NE(JAXIS),NE(KAXIS),CC_IDCF,AE)))
-         XE = MATMUL(CF%XYZCEN(IAXIS:KAXIS,1:CF%NFACE),CF%AREA(1:CF%NFACE))/SUM(CF%AREA(1:CF%NFACE))
-         END ASSOCIATE
-      CASE DEFAULT
-         CYCLE
-   END SELECT
-   SA = 0._EB; SW = 0._EB
-   DO SE=0,1
-      NC = NE; NC(AE) = NE(AE)+SE
-      IC = M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_IDCF)
-      IF (IC<1) CYCLE
-      DO JC=1,M%CUT_FACE(IC)%NFACE                     ! as the wall model's: with area, not free slip
-         IF (M%CUT_FACE(IC)%AREA(JC)<=TWO_EPSILON_EB) CYCLE
-         IF (SURFACE(M%CUT_FACE(IC)%SURF_INDEX(JC))%VELOCITY_BC_INDEX==FREE_SLIP_BC) CYCLE
-         VE = O3E_POLYGON(M,IC,JC); PN = 0._EB
-         DO IV=3,SIZE(VE,2)                            ! the polygon's normal, turned towards the face's centroid
-            A1 = VE(:,IV-1)-VE(:,1); B1 = VE(:,IV)-VE(:,1)
-            PN = PN+(/A1(JAXIS)*B1(KAXIS)-A1(KAXIS)*B1(JAXIS),A1(KAXIS)*B1(IAXIS)-A1(IAXIS)*B1(KAXIS), &
-                      A1(IAXIS)*B1(JAXIS)-A1(JAXIS)*B1(IAXIS)/)
-         ENDDO
-         PN = PN/NORM2(PN); PN = SIGN(1._EB,DOT_PRODUCT(XE-VE(:,1),PN))*PN
-         DE = O3E_NEAR(VE,PN,XE); AR = M%CUT_FACE(IC)%AREA(JC)
-         SA = SA+AR; SW = SW+AR*CC_CORNER_WEIGHT(NM,XE,XE-DE*PN)
-      ENDDO
-   ENDDO
-   IF (SA<=0._EB) CYCLE
-   NF = NF+1; WS = WS+SW/SA
-ENDDO
-EDGE_CORNER_WEIGHT = 1._EB
-IF (NF>0) EDGE_CORNER_WEIGHT = WS/REAL(NF,EB)
-END FUNCTION EDGE_CORNER_WEIGHT
 
 SUBROUTINE ADD_CFACE(LF)
 ! Adds face LF of this mesh to the control volume's CFACEs if it is one with area.
