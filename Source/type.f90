@@ -1697,8 +1697,9 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PPTR    !< Start of each face's list of edge rotational terms
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: IXF     !< Where each face's force is written: cut-face row, or index in FVX, FVY, FVZ
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: FR      !< Row in FV%FACE of each face of the cut-cell region
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: BG      !< Place of each face's gravity component in the stage's list
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: BG      !< (NB,3) places of gravity in GG: along each face's axis, then the next two
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: BW      !< Weight of the low cell's density at each face; the high cell has the rest
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: BE      !< (NB,2) slopes of the line between the two cells' centroids to the next axes
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: R0F     !< Background density at each face, from its two cells (kg/m3)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: GG      !< Gravity (m/s2) and direct force (N/m3) of the stage by axis and index I
    INTEGER :: NRN=0                                 !< Number of neighbourhoods that redistribute the explicit velocity
