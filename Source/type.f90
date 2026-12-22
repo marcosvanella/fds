@@ -1650,7 +1650,9 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: TN      !< Normal viscous stress of each control volume, by axis
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CFV     !< CFACEs whose SURF blows or sucks
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: NJ      !< Their normal, into the gas
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: TJ      !< Their jet's tangential direction per unit of normal velocity
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: NT      !< The normal of the GEOM triangle each one takes its SURF from
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: TJ      !< Their tangential velocity per unit of normal velocity
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: BT      !< 1 where TJ is also for suction: CFACEs off their triangle; else 0
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: UWC     !< Their wall velocity, per stage (m/s)
    REAL(EB) :: DT=0._EB                             !< Time step of the stage (s)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WK      !< Wall-law coefficient of each face, by side

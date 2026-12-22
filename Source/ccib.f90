@@ -28,7 +28,7 @@ USE COMPLEX_GEOMETRY_GRID, ONLY: DELTA_INT,DELTA_VERT,DIST_THRES,FDS_AREA_GEOM,I
      GET_SOLID_CUTCELL_EDGES_BC,GET_BACK_CFACE_INDEX,CC_CV_GET_SOLVER_KEY,CC_CV_CELL_IS_CV_MASTER, &
      CC_GRID_SET_CV_CANON_XYZ_TOL,CC_GRID_WALL_IS_THIN_BARRIER,CC_GRID_APPEND_REGFACE_TAIL,CC_GRID_INB_AREA_VECTOR, &
      CC_GRID_APPEND_SEAM_RCFACE,CC_GRID_SEAM_EXCHANGE,CC_SEAM_PATTERN_TYPE,CC_CV_CANON_XYZ_TOL,CC_GRID_WALL_CONFORMS, &
-     CC_BALL_SOLID_FRACTION
+     CC_BALL_SOLID_FRACTION,CC_CFACE_WALL_DIRECTION
 USE PRECISION_PARAMETERS
 USE GLOBAL_CONSTANTS
 USE MESH_POINTERS
@@ -5947,9 +5947,10 @@ END SUBROUTINE PINV3
 
 
 SUBROUTINE O3E_BUILD_CFV(NM)
-! Called by CC_O3E_SETUP: lists the CFACEs of mesh NM whose SURF blows or sucks, with their normal and, where the SURF
-! gives a jet direction (UVW), the tangential part of the jet. The jet's speed is set on the GEOM triangle, whose normal
-! a CFACE made from a blocked cut-cell does not share. Walls at rest are not listed.
+! Called by CC_O3E_SETUP: lists the CFACEs of mesh NM whose SURF blows or sucks, with their normal, that of their GEOM
+! triangle and, where the SURF gives a jet direction (UVW), the tangential part of the jet. The jet's speed is set on the
+! triangle. A CFACE made from a blocked cut-cell does not share the triangle's normal: it takes the triangle's velocity, so
+! that it has a tangential part both when it blows and when it sucks. Walls at rest are not listed.
 INTEGER, INTENT(IN) :: NM
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_O3E_TYPE), POINTER :: O
@@ -5957,7 +5958,7 @@ TYPE(SURFACE_TYPE), POINTER :: SF
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 INTEGER :: ICF,I,N
 INTEGER, ALLOCATABLE :: IX(:)
-REAL(EB) :: DN
+REAL(EB) :: DN,FN,SW(IAXIS:KAXIS)
 
 M => MESHES(NM); O => M%FV%O3
 ALLOCATE(IX(M%N_EXTERNAL_CFACE_CELLS+M%N_INTWALL_CFACE_CELLS+M%N_INTERNAL_CFACE_CELLS)); N = 0
@@ -5966,18 +5967,22 @@ DO ICF=1,SIZE(IX)
    IF (M%CFACE(ICF)%BOUNDARY_TYPE/=SOLID_BOUNDARY .OR. (SF%SPECIES_BC_INDEX==NO_MASS_FLUX .AND. ALL(SF%LEAK_PATH<1))) CYCLE
    N = N+1; IX(N) = ICF
 ENDDO
-ALLOCATE(O%CFV(N),O%NJ(N,3),O%TJ(N,3),O%UWC(0:N,3)); O%TJ = 0._EB; O%UWC = 0._EB
+ALLOCATE(O%CFV(N),O%NJ(N,3),O%NT(N,3),O%TJ(N,3),O%UWC(0:N,3)); O%TJ = 0._EB; O%UWC = 0._EB
 DO I=1,N
    SF => SURFACE(M%CFACE(IX(I))%SURF_INDEX); BC => M%BOUNDARY_COORD(M%CFACE(IX(I))%BC_INDEX)
-   O%CFV(I) = M%CFACE(IX(I))%B1_INDEX; O%NJ(I,:) = BC%NVEC
-   IF (.NOT.ALL(SF%UVW>-1.E12_EB)) CYCLE
-   DN = DOT_PRODUCT(SF%UVW,GET_CFACE_TRIANGLE_NVEC(NM,IX(I)))
-   IF (DN<=0._EB) THEN
-      WRITE(LU_ERR,'(3A,3F12.4,A)') 'ERROR: SURF ',TRIM(SF%ID),' has a face at',BC%X,BC%Y,BC%Z, &
-                                    ' that looks away from its UVW. Split the SURF so that each part faces its jet.'
-      STOP_STATUS = SETUP_STOP; RETURN
+   O%CFV(I) = M%CFACE(IX(I))%B1_INDEX; O%NJ(I,:) = BC%NVEC; O%NT(I,:) = BC%NVEC
+   IF (IX(I)>M%N_EXTERNAL_CFACE_CELLS+M%N_INTWALL_CFACE_CELLS) O%NT(I,:) = GET_CFACE_TRIANGLE_NVEC(NM,IX(I))
+   IF (ALL(SF%UVW>-1.E12_EB)) THEN
+      DN = DOT_PRODUCT(SF%UVW,GET_CFACE_TRIANGLE_NVEC(NM,IX(I)))
+      IF (DN<=0._EB) THEN
+         WRITE(LU_ERR,'(3A,3F12.4,A)') 'ERROR: SURF ',TRIM(SF%ID),' has a face at',BC%X,BC%Y,BC%Z, &
+                                       ' that looks away from its UVW. Split the SURF so that each part faces its jet.'
+         STOP_STATUS = SETUP_STOP; RETURN
+      ENDIF
+      O%TJ(I,:) = (SF%UVW-DOT_PRODUCT(SF%UVW,BC%NVEC)*BC%NVEC)/DN
    ENDIF
-   O%TJ(I,:) = (SF%UVW-DOT_PRODUCT(SF%UVW,BC%NVEC)*BC%NVEC)/DN
+   CALL CC_CFACE_WALL_DIRECTION(M,M%CFACE(IX(I)),FN,SW)
+   IF (ANY(ABS(SW-BC%NVEC)>TWO_EPSILON_EB)) O%TJ(I,:) = (SW-DOT_PRODUCT(SW,BC%NVEC)*BC%NVEC)/FN
 ENDDO
 END SUBROUTINE O3E_BUILD_CFV
 
@@ -5989,11 +5994,11 @@ SUBROUTINE O3E_CELL_WALLS
 ! next to a mesh of another cell size it sees the walls of its own volume. The mesh that holds the cell (its image across
 ! a periodic boundary) tells whether the cell lies in an OBST there and sends its moving CFACEs, which take rows after
 ! CFV's in the wall velocity lists, whose normal velocity that mesh sends per stage.
-INTEGER, PARAMETER :: NWR=14
+INTEGER, PARAMETER :: NWR=17
 INTEGER :: NM,NO,ICC,I,J,K,L,N,NS,NR,P,NG,NC(3)
 INTEGER, ALLOCATABLE :: DEST(:),SL(:),MJ(:),XWS(:,:)
 REAL(EB) :: X(3),SH(3),LO(3),HI(3)
-REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:),MA(:),MN(:,:),NJX(:,:),TJX(:,:)
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:),MA(:),MN(:,:),NJX(:,:),NTX(:,:),TJX(:,:)
 LOGICAL :: PER(3)
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_O3E_TYPE), POINTER :: O
@@ -6053,7 +6058,8 @@ ENDDO
 CALL EXCHANGE(6)
 
 ! The mesh that holds each requested cell answers with a record of whether the cell lies in an OBST there and the number
-! of its moving CFACEs, then one per moving CFACE: its place in CFV and mesh, area, area vector, normal and jet.
+! of its moving CFACEs, then one per moving CFACE: its place in CFV and mesh, area, area vector, normal, jet and the normal
+! of its triangle.
 N = 0
 DO K=1,NR
    ICC = OWNER_CELL(K); N = N+1
@@ -6067,7 +6073,8 @@ DO K=1,NR
    SB(5,NS) = REAL(CW%MP(ICC+1)-CW%MP(ICC),EB)
    DO J=CW%MP(ICC),CW%MP(ICC+1)-1
       NS = NS+1; DEST(NS) = PROCESS(NM)
-      SB(:,NS) = (/RB(5:6,K),REAL(CW%MJ(J),EB),REAL(NO,EB),CW%MA(J),CW%MN(J,:),O%NJ(CW%MJ(J),:),O%TJ(CW%MJ(J),:)/)
+      SB(:,NS) = (/RB(5:6,K),REAL(CW%MJ(J),EB),REAL(NO,EB),CW%MA(J),CW%MN(J,:),O%NJ(CW%MJ(J),:),O%TJ(CW%MJ(J),:), &
+                   O%NT(CW%MJ(J),:)/)
    ENDDO
 ENDDO
 CALL EXCHANGE(NWR)
@@ -6085,11 +6092,11 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       CW%MP(ICC+1) = CW%MP(ICC+1)+CW%MP(ICC)
    ENDDO
    L = CW%MP(M%N_CUTCELL_MESH+1)-1; O%NRW = CW%MP(NG+1)-1-L; N = SIZE(O%CFV)
-   ALLOCATE(MJ(L+O%NRW),MA(L+O%NRW),MN(L+O%NRW,3),NJX(N+O%NRW,3),TJX(N+O%NRW,3),XWS(2,O%NRW))
+   ALLOCATE(MJ(L+O%NRW),MA(L+O%NRW),MN(L+O%NRW,3),NJX(N+O%NRW,3),NTX(N+O%NRW,3),TJX(N+O%NRW,3),XWS(2,O%NRW))
    MJ(1:L) = CW%MJ(1:L); MA(1:L) = CW%MA(1:L); MN(1:L,:) = CW%MN(1:L,:); MJ(L+1:) = (/(N+J,J=1,O%NRW)/)
-   NJX(1:N,:) = O%NJ; TJX(1:N,:) = O%TJ
+   NJX(1:N,:) = O%NJ; NTX(1:N,:) = O%NT; TJX(1:N,:) = O%TJ
    CALL MOVE_ALLOC(MJ,CW%MJ); CALL MOVE_ALLOC(MA,CW%MA); CALL MOVE_ALLOC(MN,CW%MN)
-   CALL MOVE_ALLOC(NJX,O%NJ); CALL MOVE_ALLOC(TJX,O%TJ); CALL MOVE_ALLOC(XWS,O%XWS)
+   CALL MOVE_ALLOC(NJX,O%NJ); CALL MOVE_ALLOC(NTX,O%NT); CALL MOVE_ALLOC(TJX,O%TJ); CALL MOVE_ALLOC(XWS,O%XWS)
    DEALLOCATE(O%UWC); ALLOCATE(O%UWC(0:N+O%NRW,3)); O%UWC = 0._EB
 ENDDO
 K = 1
@@ -6097,10 +6104,15 @@ DO WHILE (K<=NR)
    NM = NINT(RB(1,K)); CW => O3E_CW(NM); O => MESHES(NM)%FV%O3; ICC = NINT(RB(2,K)); N = CW%MP(ICC+1)-CW%MP(ICC)
    DO J=1,N
       P = CW%MP(ICC)+J-1; L = CW%MJ(P)
-      CW%MA(P) = RB(5,K+J); CW%MN(P,:) = RB(6:8,K+J); O%NJ(L,:) = RB(9:11,K+J); O%TJ(L,:) = RB(12:14,K+J)
+      CW%MA(P) = RB(5,K+J); CW%MN(P,:) = RB(6:8,K+J)
+      O%NJ(L,:) = RB(9:11,K+J); O%TJ(L,:) = RB(12:14,K+J); O%NT(L,:) = RB(15:17,K+J)
       O%XWS(:,L-SIZE(O%CFV)) = (/NINT(RB(4,K+J)),NINT(RB(3,K+J))/)
    ENDDO
    K = K+1+N
+ENDDO
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   O => MESHES(NM)%FV%O3
+   ALLOCATE(O%BT(SIZE(O%NJ,1))); O%BT = MERGE(1._EB,0._EB,ANY(ABS(O%NT-O%NJ)>TWO_EPSILON_EB,DIM=2))
 ENDDO
 DEALLOCATE(SB,DEST,RB)
 
@@ -21703,15 +21715,17 @@ END SUBROUTINE O3E_REDISTRIBUTE
 
 SUBROUTINE CC_O3E_WALL_VELOCITY(NM)
 ! Called per stage by CC_O3E_FORCE_A: the wall velocity of the CFACEs of mesh NM that blow or suck, from the normal
-! velocity FDS has set (ramps and HVAC included) at the stage's time level; a blowing jet also gets its tangential part.
+! velocity FDS has set (ramps and HVAC included) at the stage's time level, with the tangential part that a blowing jet, or
+! a CFACE made from a blocked cut-cell, has.
 ! Then that of the moving CFACEs of other meshes read here, from the normal velocity their meshes sent (O3E_GUARD_FILL).
 INTEGER, INTENT(IN) :: NM
 INTEGER :: I,N
 INTEGER, POINTER, CONTIGUOUS :: CFV(:),XWG(:)
-REAL(EB), POINTER, CONTIGUOUS :: NJ(:,:),TJ(:,:),UWC(:,:),GV(:)
+REAL(EB), POINTER, CONTIGUOUS :: NJ(:,:),TJ(:,:),BT(:),UWC(:,:),GV(:)
 REAL(EB), POINTER :: UN(:)
 REAL(EB) :: W
 CFV => MESHES(NM)%FV%O3%CFV; NJ => MESHES(NM)%FV%O3%NJ; TJ => MESHES(NM)%FV%O3%TJ; UWC => MESHES(NM)%FV%O3%UWC
+BT => MESHES(NM)%FV%O3%BT
 IF (PREDICTOR) THEN
    UN => MESHES(NM)%BOUNDARY_PROP1%U_NORMAL
 ELSE
@@ -21719,12 +21733,12 @@ ELSE
 ENDIF
 DO I=1,SIZE(CFV)
    W = -UN(CFV(I))
-   UWC(I,:) = W*NJ(I,:)+MAX(W,0._EB)*TJ(I,:)
+   UWC(I,:) = W*NJ(I,:)+MAX(W,BT(I)*W)*TJ(I,:)
 ENDDO
 N = SIZE(CFV); XWG => MESHES(NM)%FV%O3%XWG; GV => MESHES(NM)%FV%EDGE%GUARD_VAL
 DO I=N+1,N+MESHES(NM)%FV%O3%NRW
    W = GV(XWG(I-N))
-   UWC(I,:) = W*NJ(I,:)+MAX(W,0._EB)*TJ(I,:)
+   UWC(I,:) = W*NJ(I,:)+MAX(W,BT(I)*W)*TJ(I,:)
 ENDDO
 END SUBROUTINE CC_O3E_WALL_VELOCITY
 
@@ -21733,11 +21747,15 @@ FUNCTION CFACE_WALL_VELOCITY(UN,NVEC,UVW,NM,ICFA) RESULT(UW)
 ! The velocity of CFACE ICFA of mesh NM, as CC_O3E_WALL_VELOCITY gives it, for particle insertion and output: the
 ! normal velocity UN (positive into the body) along NVEC (into the gas) and, when the wall blows and the SURF has a jet
 ! direction UVW, the tangential part of the jet, scaled as in O3E_BUILD_CFV by the jet's normal speed on the CFACE's
-! GEOM triangle (normal NT, UVW.NT > 0 checked at setup). Where NT = NVEC this is UN along UVW.
+! GEOM triangle (normal NT, UVW.NT > 0 checked at setup). Where NT = NVEC this is UN along UVW. A CFACE made from a blocked
+! cut-cell has the velocity of its triangle (CC_CFACE_WALL_DIRECTION).
 REAL(EB), INTENT(IN) :: UN,NVEC(3),UVW(3)
 INTEGER, INTENT(IN) :: NM,ICFA
-REAL(EB) :: UW(3),NT(3)
-IF (UN<0._EB .AND. ALL(UVW>-1.E12_EB)) THEN
+REAL(EB) :: UW(3),NT(3),FN
+CALL CC_CFACE_WALL_DIRECTION(MESHES(NM),MESHES(NM)%CFACE(ICFA),FN,NT)
+IF (ABS(FN-1._EB)>TWO_EPSILON_EB) THEN
+   UW = -UN*NT/FN
+ELSEIF (UN<0._EB .AND. ALL(UVW>-1.E12_EB)) THEN
    NT = GET_CFACE_TRIANGLE_NVEC(NM,ICFA)
    UW = -UN*(UVW+(DOT_PRODUCT(UVW,NT)-DOT_PRODUCT(UVW,NVEC))*NVEC)/DOT_PRODUCT(UVW,NT)
 ELSE
