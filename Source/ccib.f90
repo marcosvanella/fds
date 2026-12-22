@@ -6259,39 +6259,43 @@ END SUBROUTINE CC_O3E_SETUP
 SUBROUTINE O3E_BUILD_BODY
 ! Called by INIT_CUTCELL_DATA once the background density of the cut cells is set: for the body force of each face of the
 ! cut-cell region of each mesh, taken along the line between the centroids of its two cells, where the pressures are, so
-! that a gas at rest stays at rest: where the gravity components are in the stage's list, the slopes of that line, the
-! weight of each cell's density and the background density with these weights. A cell's weight is the part of the line on
-! its side of the middle between the two Cartesian cell centers, as for whole cells. A face on a mesh or periodic
-! interface takes the cell across as the mesh across has it. Then the regular faces outside the region beside a linked
-! volume (LEVEL_FACES).
+! that a gas at rest stays at rest: where the gravity components are in the stage's list, the slopes of that line and the
+! background densities of the two cells. A cell's density stands at the mean of the centers of the cells of its linked
+! volume (DENSITY_POINTS), a whole cell's at its center. Gravity goes from the low cell's centroid to the middle of the
+! two cells' density points with the low cell's density, and from there to the high cell's centroid with the high cell's.
+! A face on a mesh or periodic interface takes the cell across as the mesh across has it. Then the regular faces outside
+! the region beside a linked volume (LEVEL_FACES).
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FACE_TYPE), POINTER :: F
 TYPE(CC_O3E_TYPE), POINTER :: O
 INTEGER :: NM,NOM,I,K,L,P,A,S,NS,NR,NL,N(3),NH(3)
 INTEGER, ALLOCATABLE :: DEST(:)
+INTEGER, ALLOCATABLE :: GR(:)
 LOGICAL, ALLOCATABLE :: SEEN(:)
-REAL(EB) :: CB(6,2),XD(3)
-REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
+REAL(EB) :: CB(8,2),XD(3)
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:),XV(:,:),GX(:,:)
 TYPE O3E_BODY_TYPE
    INTEGER, ALLOCATABLE :: KF(:)
    REAL(EB), ALLOCATABLE :: CB(:,:,:)
 END TYPE O3E_BODY_TYPE
 TYPE(O3E_BODY_TYPE), ALLOCATABLE :: X(:)
 
-! Per face, for its low and its high cell as this mesh has them: along its axis the centroid and the center of the
-! Cartesian cell, the background density between them, then the centroid.
+! Per face, for its low and its high cell as this mesh has them: the background density, the center of the Cartesian cell
+! along the axis, the centroid and the density point.
+CALL DENSITY_POINTS
 ALLOCATE(X(LOWER_MESH_INDEX:UPPER_MESH_INDEX)); NS = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3
-   ALLOCATE(O%BG(O%NB,3),O%BW(O%NB),O%BE(O%NB,2),O%R0F(O%NB),O%BL(O%NB),O%GG(2,3*(M%IBAR+1)),X(NM)%CB(6,2,O%NB), &
+   ALLOCATE(O%BG(O%NB,3),O%BE(O%NB,2),O%GL(O%NB,3),O%RC0(O%NB,2),O%BL(O%NB),O%GG(2,3*(M%IBAR+1)),X(NM)%CB(8,2,O%NB), &
             X(NM)%KF(F%N))
    O%GG = 0._EB; O%BL = 0._EB
    DO I=1,O%NB
       P = O%FR(I); A = F%X1AXIS(P); N = F%IJK_FACE(:,P)
       IF (F%FTYPE(P)==CC_FTYPE_CFGAS) N = M%CUT_FACE(F%SRC_ICF(P))%IJK(IAXIS:KAXIS)
-      NH = N; NH(A) = N(A)+1
-      X(NM)%CB(1:3,1,I) = GAS_CELL(N); X(NM)%CB(1:3,2,I) = GAS_CELL(NH)
-      X(NM)%CB(4:6,:,I) = RESHAPE((/((O3E_SIDE_CENTROID(M,P,S,K),K=IAXIS,KAXIS),S=1,2)/),(/3,2/))
+      DO S=1,2
+         NH = N; NH(A) = N(A)+S-1; XD = CELL_MIDDLE(NH)
+         X(NM)%CB(:,S,I) = (/BACKGROUND_DENSITY(NH),XD(A),(O3E_SIDE_CENTROID(M,P,S,K),K=IAXIS,KAXIS),DENSITY_POINT(NH)/)
+      ENDDO
       O%BG(I,:) = MODULO((/A-1,A,A+1/),3)*(M%IBAR+1)+N(IAXIS)+1
       IF (F%PARTNER(P)>0) NS = NS+1
    ENDDO
@@ -6299,7 +6303,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
 ENDDO
 ! A face on an interface sends its partner the cell on its side (the low one if it is in the mesh): the points' offsets
 ! from the face, which are the same across a periodic boundary, and the background density.
-ALLOCATE(SB(8,MAX(1,NS)),DEST(MAX(1,NS))); NS = 0
+ALLOCATE(SB(10,MAX(1,NS)),DEST(MAX(1,NS))); NS = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3
    DO I=1,O%NB
@@ -6308,27 +6312,26 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       S = SIDE(M,L); A = F%X1AXIS(L)
       NS = NS+1; DEST(NS) = PROCESS(F%PARTNER_NM(L))
       SB(1:2,NS) = REAL((/F%PARTNER_NM(L),F%PARTNER(L)/),EB)
-      SB(3:8,NS) = X(NM)%CB(:,S,I)-(/F%XYZCEN(A,L),0._EB,F%XYZCEN(A,L),F%XYZCEN(:,L)/)
+      SB(3:10,NS) = X(NM)%CB(:,S,I)-(/0._EB,F%XYZCEN(A,L),F%XYZCEN(:,L),F%XYZCEN(:,L)/)
    ENDDO
 ENDDO
 NL = COUNT(DEST(1:NS)/=MY_RANK)
 SB(:,1:NS) = SB(:,[PACK((/(K,K=1,NS)/),DEST(1:NS)/=MY_RANK),PACK((/(K,K=1,NS)/),DEST(1:NS)==MY_RANK)])
 DEST(1:NS) = [PACK(DEST(1:NS),DEST(1:NS)/=MY_RANK),PACK(DEST(1:NS),DEST(1:NS)==MY_RANK)]
-CALL CC_GRID_SEAM_EXCHANGE(8,NL,SB,DEST,NR,RB)
-RB = RESHAPE([RB,SB(:,NL+1:NS)],(/8,NR+NS-NL/)); NR = NR+NS-NL
+CALL CC_GRID_SEAM_EXCHANGE(10,NL,SB,DEST,NR,RB)
+RB = RESHAPE([RB,SB(:,NL+1:NS)],(/10,NR+NS-NL/)); NR = NR+NS-NL
 DO K=1,NR
    NOM = NINT(RB(1,K)); L = NINT(RB(2,K)); I = X(NOM)%KF(L)
    IF (I<1) CYCLE
    F => MESHES(NOM)%FV%FACE; A = F%X1AXIS(L)
-   X(NOM)%CB(:,3-SIDE(MESHES(NOM),L),I) = (/F%XYZCEN(A,L),0._EB,F%XYZCEN(A,L),F%XYZCEN(:,L)/)+RB(3:8,K)
+   X(NOM)%CB(:,3-SIDE(MESHES(NOM),L),I) = (/0._EB,F%XYZCEN(A,L),F%XYZCEN(:,L),F%XYZCEN(:,L)/)+RB(3:10,K)
 ENDDO
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3
    DO I=1,O%NB
       CB = X(NM)%CB(:,:,I); A = F%X1AXIS(O%FR(I))
-      O%BW(I) = (0.5_EB*(CB(3,1)+CB(3,2))-CB(1,1))/(CB(1,2)-CB(1,1))
-      O%R0F(I) = CB(2,2)+O%BW(I)*(CB(2,1)-CB(2,2))
-      XD = CSHIFT(CB(4:6,2)-CB(4:6,1),A-1); O%BE(I,:) = XD(2:3)/XD(1)
+      XD = CSHIFT(CB(3:5,2)-CB(3:5,1),A-1); O%BE(I,:) = XD(2:3)/XD(1); O%RC0(I,:) = CB(1,:)
+      O%GL(I,:) = CSHIFT(0.5_EB*(CB(6:8,1)+CB(6:8,2))-CB(3:5,1),A-1)/XD(1)
    ENDDO
 ENDDO
 ! For the start of a new run (O3E_START_H): each cell beside a face of the region, once.
@@ -6341,10 +6344,10 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       IF (F%FTYPE(P)==CC_FTYPE_CFGAS) N = M%CUT_FACE(F%SRC_ICF(P))%IJK(IAXIS:KAXIS)
       DO S=1,2
          IF (SEEN(O%SH(I,S))) CYCLE
-         NH = N; NH(A) = N(A)+S-1; XD = (/M%XC(NH(IAXIS)),M%YC(NH(JAXIS)),M%ZC(NH(KAXIS))/); XD(A) = X(NM)%CB(3,S,I)
+         NH = N; NH(A) = N(A)+S-1; XD = CELL_MIDDLE(NH); XD(A) = X(NM)%CB(2,S,I)
          SEEN(O%SH(I,S)) = .TRUE.; NS = NS+1
          O%OFI(NS,:) = (/O%SH(I,S),O%LH(I,S),MIN(NH(IAXIS),M%IBAR)/)
-         O%OFX(NS,:) = (/X(NM)%CB(4:6,S,I)-XD,X(NM)%CB(2,S,I)/)
+         O%OFX(NS,:) = (/X(NM)%CB(3:5,S,I)-XD,X(NM)%CB(1,S,I)/)
       ENDDO
    ENDDO
    O%OFI = O%OFI(1:NS,:); O%OFX = O%OFX(1:NS,:); DEALLOCATE(SEEN)
@@ -6356,15 +6359,99 @@ ENDDO
 
 CONTAINS
 
+SUBROUTINE DENSITY_POINTS
+! XV: for each scalar control volume that this process touches, the mean of the centers of its cells, weighted with their
+! gas. Its owner adds the parts of the other processes and returns the mean; a cell across a periodic boundary counts at
+! its image. GR, GX: rows and points of the volumes only seen in a whole guard cell, from the mesh of that cell.
+INTEGER :: NM,IW,L,ICC,IS,NG,NR,NB,K,PASS
+REAL(EB) :: XC3(3),V
+REAL(EB), ALLOCATABLE :: SM(:,:),SB(:,:),RB(:,:)
+INTEGER, ALLOCATABLE :: DEST(:)
+TYPE(MESH_TYPE), POINTER :: M
+ALLOCATE(XV(3,MAX(1,TH_NSLOT)),SM(4,MAX(1,TH_NSLOT))); XV = 0._EB; SM = 0._EB
+DO PASS=1,2                                          ! a cell of each volume, then the sums about it
+   DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+      M => MESHES(NM)
+      DO L=1,SIZE(M%TH_REG,2)
+         XC3 = (/M%XC(M%TH_REG(IAXIS,L)),M%YC(M%TH_REG(JAXIS,L)),M%ZC(M%TH_REG(KAXIS,L))/); IS = M%TH_REG(4,L)
+         V = M%DX(M%TH_REG(IAXIS,L))*M%DY(M%TH_REG(JAXIS,L))*M%DZ(M%TH_REG(KAXIS,L))
+         IF (PASS==1) XV(:,IS) = XC3
+         IF (PASS==2) SM(:,IS) = SM(:,IS)+V*(/XC3+O3E_IMAGE(XC3,XV(:,IS))-XV(:,IS),1._EB/)
+      ENDDO
+      DO ICC=1,M%N_CUTCELL_MESH
+         ASSOCIATE (IJK=>M%CUT_CELL(ICC)%IJK)
+         XC3 = (/M%XC(IJK(IAXIS)),M%YC(IJK(JAXIS)),M%ZC(IJK(KAXIS))/)
+         END ASSOCIATE
+         DO L=M%TH_CPTR(ICC),M%TH_CPTR(ICC+1)-1
+            IS = M%TH_CUT(2,L); V = M%CUT_CELL(ICC)%VOLUME(M%TH_CUT(1,L))
+            IF (PASS==1) XV(:,IS) = XC3
+            IF (PASS==2) SM(:,IS) = SM(:,IS)+V*(/XC3+O3E_IMAGE(XC3,XV(:,IS))-XV(:,IS),1._EB/)
+         ENDDO
+      ENDDO
+   ENDDO
+   IF (PASS==1) CALL CC_CVCHEM_FROM_OWNER(XV)
+ENDDO
+CALL CC_CVCHEM_TO_OWNER(SM)
+DO IS=1,TH_NSLOT
+   IF (SM(4,IS)>TWO_EPSILON_EB) XV(:,IS) = XV(:,IS)+SM(1:3,IS)/SM(4,IS)
+ENDDO
+CALL CC_CVCHEM_FROM_OWNER(XV)
+DO PASS=1,2                                          ! count, then fill
+   NG = 0
+   DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+      M => MESHES(NM)
+      DO IW=1,M%N_EXTERNAL_WALL_CELLS
+         IF (M%EXTERNAL_WALL(IW)%NOM<1) CYCLE
+         ASSOCIATE (BC=>M%BOUNDARY_COORD(M%WALL(IW)%BC_INDEX))
+            IF (M%CCVAR(BC%II,BC%JJ,BC%KK,CC_CGSC)/=CC_GASPHASE .OR. M%CCVAR(BC%II,BC%JJ,BC%KK,CC_UNKZ)<1) CYCLE
+            IF (TH_ROW_SLOT(M%CCVAR(BC%II,BC%JJ,BC%KK,CC_UNKZ))>0) CYCLE
+            NG = NG+1
+            IF (PASS==1) CYCLE
+            GR(NG) = M%CCVAR(BC%II,BC%JJ,BC%KK,CC_UNKZ); DEST(NG) = PROCESS(M%EXTERNAL_WALL(IW)%NOM)
+            SB(:,NG) = REAL((/GR(NG),NG,MY_RANK/),EB)
+         END ASSOCIATE
+      ENDDO
+   ENDDO
+   IF (PASS==1) ALLOCATE(GR(NG),GX(3,NG),DEST(MAX(1,NG)),SB(3,MAX(1,NG)))
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(3,NG,SB,DEST,NR,RB)
+DEALLOCATE(SB,DEST); ALLOCATE(SB(4,MAX(1,NR)),DEST(MAX(1,NR)))
+DO K=1,NR
+   SB(:,K) = (/RB(2,K),XV(:,TH_ROW_SLOT(NINT(RB(1,K))))/); DEST(K) = NINT(RB(3,K))
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(4,NR,SB,DEST,NB,RB)
+DO K=1,NB
+   GX(:,NINT(RB(1,K))) = RB(2:4,K)
+ENDDO
+END SUBROUTINE DENSITY_POINTS
+
+FUNCTION DENSITY_POINT(NC) RESULT(XS)
+! Where the density of gas cell NC of mesh M stands: the mean point of the cells of its linked volume, else its center.
+INTEGER, INTENT(IN) :: NC(3)
+REAL(EB) :: XS(3),XP(3)
+INTEGER :: IU,L
+XS = CELL_MIDDLE(NC); IU = M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_UNKZ)
+IF (M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_CGSC)==CC_CUTCFE) &
+   IU = M%CUT_CELL(M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_IDCC))%UNKZ(1)
+IF (IU<1) RETURN
+L = TH_ROW_SLOT(IU)
+IF (L>0) THEN
+   XP = XV(:,L)
+ELSE
+   L = FINDLOC(GR,IU,DIM=1); IF (L<1) RETURN         ! a cut guard cell: its mesh sends the point with the face
+   XP = GX(:,L)
+ENDIF
+XS = XP+O3E_IMAGE(XP,XS)
+END FUNCTION DENSITY_POINT
+
 SUBROUTINE LEVEL_FACES(NM)
 ! Lists the faces of mesh NM between two whole gas cells that are not in the cut-cell region and have a cell of a linked
-! volume of several cells: that cell's density is its volume's, so its background density is that of the volume's
-! centroid. FDS's force on the face has the background density of the cells' levels; the list holds the difference.
+! volume of several cells. That cell's density is its volume's: it stands at the volume's density point, and its background
+! density is the volume's. FDS's force on the face has them at the cells' centers and levels; the list holds the difference.
 INTEGER, INTENT(IN) :: NM
 INTEGER :: I,J,K,L,AX,PASS,NG,N(3),NH(3),LO(3)
-REAL(EB) :: D
+REAL(EB) :: D(3),R0(2),XL(3),XH(3)
 LOGICAL, ALLOCATABLE :: BAND(:)
-TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_O3E_TYPE), POINTER :: O
 M => MESHES(NM); O => M%FV%O3; ALLOCATE(BAND(SIZE(M%FVX)))
 DO PASS=1,2                                          ! count, then fill
@@ -6378,48 +6465,43 @@ DO PASS=1,2                                          ! count, then fill
                IF (BAND(L)) CYCLE
                IF (M%CCVAR(I,J,K,CC_CGSC)/=CC_GASPHASE .OR. &
                    M%CCVAR(NH(IAXIS),NH(JAXIS),NH(KAXIS),CC_CGSC)/=CC_GASPHASE) CYCLE
-               D = OFF_LEVEL(M,N)+OFF_LEVEL(M,NH)
-               IF (ABS(D)<=TWENTY_EPSILON_EB*M%RHO_0(K)) CYCLE
+               XL = CELL_MIDDLE(N); XH = CELL_MIDDLE(NH); D = DENSITY_POINT(N)-XL+DENSITY_POINT(NH)-XH
+               R0 = (/BACKGROUND_DENSITY(N),BACKGROUND_DENSITY(NH)/)
+               IF (ALL(ABS(R0-M%RHO_0((/K,NH(KAXIS)/)))<=TWENTY_EPSILON_EB*M%RHO_0(K)) .AND. &
+                   ALL(ABS(D)<=TWENTY_EPSILON_EB*(ABS(XL)+ABS(XH-XL)))) CYCLE
                NG = NG+1
                IF (PASS==1) CYCLE
-               O%GFI(NG) = L; O%GFB(NG) = (AX-1)*(M%IBAR+1)+I+1; O%GFD(NG) = D
+               O%GFI(NG) = L; O%GFB(NG) = I+1; O%GFR(NG,:) = R0; O%GFO(NG,:) = D/(XH(AX)-XL(AX))
+               O%GFD(NG) = (R0(1)-M%RHO_0(K))+(R0(2)-M%RHO_0(NH(KAXIS)))
                O%GFC(NG,:) = (/O3E_FLAT(M,N,-1),O3E_FLAT(M,NH,-1)/)
             ENDDO
          ENDDO
       ENDDO
    ENDDO
    O%GFP(KAXIS+1) = NG+1
-   IF (PASS==1) ALLOCATE(O%GFI(NG),O%GFB(NG),O%GFC(NG,2),O%GFD(NG))
+   IF (PASS==1) ALLOCATE(O%GFI(NG),O%GFB(NG),O%GFC(NG,2),O%GFD(NG),O%GFO(NG,3),O%GFR(NG,2))
 ENDDO
 END SUBROUTINE LEVEL_FACES
 
-REAL(EB) FUNCTION OFF_LEVEL(M,N)
-! The background density of whole cell N, that of its linked volume, less that of its level.
-TYPE(MESH_TYPE), INTENT(IN) :: M
-INTEGER, INTENT(IN) :: N(3)
-INTEGER :: ICV
-ICV = M%CCVAR(N(IAXIS),N(JAXIS),N(KAXIS),CC_UNKZ); OFF_LEVEL = 0._EB
-IF (ICV>0) OFF_LEVEL = RHO_0_CV(ICV)-M%RHO_0(N(KAXIS))
-END FUNCTION OFF_LEVEL
-
-FUNCTION GAS_CELL(NC) RESULT(CB)
-! Of the gas cell NC, along the face's axis the coordinate of its centroid (1) and of the center of its Cartesian cell
-! (3), and its background density (2): that of the cell's control volume where the cut-cell region gives it one, else that
-! of its level.
+REAL(EB) FUNCTION BACKGROUND_DENSITY(NC)
+! Of gas cell NC of mesh M: that of the cell's control volume where the cut-cell region gives it one, else that of its level.
 INTEGER, INTENT(IN) :: NC(3)
-REAL(EB) :: CB(3),XC3(3)
 INTEGER :: IG
-XC3 = (/M%XC(NC(IAXIS)),M%YC(NC(JAXIS)),M%ZC(NC(KAXIS))/); CB(2:3) = (/M%RHO_0(NC(KAXIS)),XC3(A)/)
+BACKGROUND_DENSITY = M%RHO_0(NC(KAXIS))
 IF (M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_CGSC)==CC_CUTCFE) THEN
-   ASSOCIATE (CC=>M%CUT_CELL(M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_IDCC)))
-   XC3 = CC%XYZCEN(IAXIS:KAXIS,1); IG = CC%IG(1)
-   END ASSOCIATE
-   IF (IG>=1 .AND. IG<=M%FV%GCELL%N_INT) CB(2) = M%FV%CV%RHO_0(IG)
+   IG = M%CUT_CELL(M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_IDCC))%IG(1)
+   IF (IG>=1 .AND. IG<=M%FV%GCELL%N_INT) BACKGROUND_DENSITY = M%FV%CV%RHO_0(IG)
 ELSEIF (M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_UNKZ)>0) THEN
-   CB(2) = RHO_0_CV(M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_UNKZ))
+   BACKGROUND_DENSITY = RHO_0_CV(M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_UNKZ))
 ENDIF
-CB(1) = XC3(A)
-END FUNCTION GAS_CELL
+END FUNCTION BACKGROUND_DENSITY
+
+FUNCTION CELL_MIDDLE(NC) RESULT(XS)
+! The center of Cartesian cell NC of mesh M.
+INTEGER, INTENT(IN) :: NC(3)
+REAL(EB) :: XS(3)
+XS = (/M%XC(NC(IAXIS)),M%YC(NC(JAXIS)),M%ZC(NC(KAXIS))/)
+END FUNCTION CELL_MIDDLE
 
 INTEGER FUNCTION SIDE(MX,LF)
 ! The side of face LF of mesh MX on a mesh interface whose cell is in the mesh: 1 low, 2 high.
@@ -9862,7 +9944,7 @@ SUBROUTINE O3E_SEAM_SUMS
 ! Called by GET_LINKED_FV with CC_O3E once per stage, for the first mesh of this process: the half of each interface
 ! face goes to the mesh across (O3E_SEAM_SETUP), and the halves of both meshes complete the face.
 INTEGER :: NM,K,NR,I
-REAL(EB) :: DT,GDT,DM,RS,RM,GE,FE,HL(8),HH(8)
+REAL(EB) :: DT,GDT,DM,RS,RM,GL,GE,FE,HL(8),HH(8)
 REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
 TYPE(CC_O3E_TYPE), POINTER :: O
 IF (.NOT.ALLOCATED(O3H_PAT%PEER)) RETURN          ! called before CC_O3E_SETUP
@@ -9897,10 +9979,11 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       ENDIF
       DM = HL(5)+HH(5); RS = HL(7)+HH(7)
       O%KW(I) = (HL(2)+HH(2))/DM/RS+(HL(3)+HH(3))/DM
-      GE = O%GG(1,O%BG(I,1))+O%GG(1,O%BG(I,2))*O%BE(I,1)+O%GG(1,O%BG(I,3))*O%BE(I,2)
+      GL = O%GG(1,O%BG(I,1))*O%GL(I,1)+O%GG(1,O%BG(I,2))*O%GL(I,2)+O%GG(1,O%BG(I,3))*O%GL(I,3)
+      GE = O%GG(1,O%BG(I,1))+O%GG(1,O%BG(I,2))*O%BE(I,1)+O%GG(1,O%BG(I,3))*O%BE(I,2)-GL
       FE = O%GG(2,O%BG(I,1))+O%GG(2,O%BG(I,2))*O%BE(I,1)+O%GG(2,O%BG(I,3))*O%BE(I,2)
       O%F(I) = O%SHV(9,K)-(HL(1)+HH(1))/DM/RS+O%KW(I)*O%UP(I)-(HL(4)+HH(4))/DM &
-               +2._EB*(GE*(O%R0F(I)-(HH(7)+O%BW(I)*(HL(7)-HH(7))))-FE)/RS
+               +2._EB*(GL*(O%RC0(I,1)-HL(7))+GE*(O%RC0(I,2)-HH(7))-FE)/RS
       IF (PERIODIC_TEST==37) O%F(I) = O%F(I)-O3E_TEST_ACCEL(NM,I)
       RM = 1._EB/(1._EB+GDT*MAX(O%KW(I)+(HL(6)+HH(6))/DM/RS,0._EB))
       IF (PREDICTOR) THEN
@@ -14489,6 +14572,7 @@ REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZCEN_CV,XCEN_CV,YCEN_CV,TMP_0_CV,TMP_CV,R
 REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: ZZ_ROW
 REAL(EB), DIMENSION(N_TRACKED_SPECIES) :: VF
 INTEGER :: IW,IROW_LOC,NROW_CV,IERR,NS
+LOGICAL :: LEVEL_STATES
 TYPE(CC_FV_TYPE), POINTER :: FV
 
 REAL(EB) :: TNOW
@@ -14505,6 +14589,10 @@ ALLOCATE(ZCEN_CV(1:NROW_CV),XCEN_CV(1:NROW_CV),YCEN_CV(1:NROW_CV),TMP_0_CV(1:NRO
 ! Loop Meshes:
 ! Get Z location of linked cells centroids, then P_0_CV for the control volumes:
 ZCEN_CV=0._EB; XCEN_CV=0._EB; YCEN_CV=0._EB; VOL_CV=0._EB
+LEVEL_STATES = CC_O3E .AND. STRATIFICATION   ! the background state is the mean of the levels of the volume's cells
+IF (LEVEL_STATES) THEN
+   P_0_CV = 0._EB; TMP_0_CV = 0._EB
+ENDIF
 MESH_LOOP_0 : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
 
    CALL POINT_TO_MESH(NM)
@@ -14519,6 +14607,9 @@ MESH_LOOP_0 : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             XCEN_CV(IROW_LOC) = XCEN_CV(IROW_LOC) + XC(I)*DX(I)*DY(J)*DZ(K)
             YCEN_CV(IROW_LOC) = YCEN_CV(IROW_LOC) + YC(J)*DX(I)*DY(J)*DZ(K)
             ZCEN_CV(IROW_LOC) = ZCEN_CV(IROW_LOC) + ZC(K)*DX(I)*DY(J)*DZ(K)
+            IF (.NOT.LEVEL_STATES) CYCLE
+            P_0_CV(IROW_LOC)   = P_0_CV(IROW_LOC)   + DX(I)*DY(J)*DZ(K)*P_0(K)
+            TMP_0_CV(IROW_LOC) = TMP_0_CV(IROW_LOC) + DX(I)*DY(J)*DZ(K)*TMP_0(K)
          ENDDO
       ENDDO
    ENDDO
@@ -14531,7 +14622,14 @@ MESH_LOOP_0 : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          VOL_CV(IROW_LOC)=VOL_CV(IROW_LOC)+CC%VOLUME(JCC)
          XCEN_CV(IROW_LOC) = XCEN_CV(IROW_LOC) + CC%XYZCEN(IAXIS,JCC)*CC%VOLUME(JCC)
          YCEN_CV(IROW_LOC) = YCEN_CV(IROW_LOC) + CC%XYZCEN(JAXIS,JCC)*CC%VOLUME(JCC)
-         ZCEN_CV(IROW_LOC) = ZCEN_CV(IROW_LOC) + CC%XYZCEN(KAXIS,JCC)*CC%VOLUME(JCC)
+         IF (CC_O3E) THEN   ! the level of the cell, as for whole cells
+            ZCEN_CV(IROW_LOC) = ZCEN_CV(IROW_LOC) + ZC(CC%IJK(KAXIS))*CC%VOLUME(JCC)
+         ELSE
+            ZCEN_CV(IROW_LOC) = ZCEN_CV(IROW_LOC) + CC%XYZCEN(KAXIS,JCC)*CC%VOLUME(JCC)
+         ENDIF
+         IF (.NOT.LEVEL_STATES) CYCLE
+         P_0_CV(IROW_LOC)   = P_0_CV(IROW_LOC)   + CC%VOLUME(JCC)*P_0(CC%IJK(KAXIS))
+         TMP_0_CV(IROW_LOC) = TMP_0_CV(IROW_LOC) + CC%VOLUME(JCC)*TMP_0(CC%IJK(KAXIS))
       ENDDO
    ENDDO
 ENDDO MESH_LOOP_0
@@ -14539,6 +14637,10 @@ ENDDO MESH_LOOP_0
    CALL MPI_ALLREDUCE(MPI_IN_PLACE,XCEN_CV,SIZE(XCEN_CV),MPI_DOUBLE_PRECISION,MPI_SUM,MPI_COMM_WORLD,IERR)
    CALL MPI_ALLREDUCE(MPI_IN_PLACE,YCEN_CV,SIZE(YCEN_CV),MPI_DOUBLE_PRECISION,MPI_SUM,MPI_COMM_WORLD,IERR)
    CALL MPI_ALLREDUCE(MPI_IN_PLACE,ZCEN_CV,SIZE(ZCEN_CV),MPI_DOUBLE_PRECISION,MPI_SUM,MPI_COMM_WORLD,IERR)
+IF (LEVEL_STATES) THEN
+   CALL MPI_ALLREDUCE(MPI_IN_PLACE,P_0_CV,SIZE(P_0_CV),MPI_DOUBLE_PRECISION,MPI_SUM,MPI_COMM_WORLD,IERR)
+   CALL MPI_ALLREDUCE(MPI_IN_PLACE,TMP_0_CV,SIZE(TMP_0_CV),MPI_DOUBLE_PRECISION,MPI_SUM,MPI_COMM_WORLD,IERR)
+ENDIF
 DO IROW_LOC=1,NROW_CV
    IF (VOL_CV(IROW_LOC)<=TWO_EPSILON_EB) CYCLE
    XCEN_CV(IROW_LOC)=XCEN_CV(IROW_LOC)/VOL_CV(IROW_LOC)
@@ -14548,13 +14650,21 @@ ENDDO
 
 ! Reference (hydrostatic background) state per control volume, sampled at the CV centroid.
 ! Used as the buoyancy/pressure baseline (CV%RHO_0, P_BAR_CV). Keep ambient/stratification.
-P_0_CV(:)  = P_INF
-TMP_0_CV(:)= TMPA
-IF (STRATIFICATION) THEN
-   DO IROW_LOC=1,NROW_CV
-      P_0_CV(IROW_LOC)  = EVALUATE_RAMP(ZCEN_CV(IROW_LOC),I_RAMP_P0_Z)
-      TMP_0_CV(IROW_LOC)= TMPA*EVALUATE_RAMP(ZCEN_CV(IROW_LOC),I_RAMP_TMP0_Z)
-   ENDDO
+IF (LEVEL_STATES) THEN
+   WHERE (VOL_CV>TWO_EPSILON_EB)
+      P_0_CV = P_0_CV/VOL_CV; TMP_0_CV = TMP_0_CV/VOL_CV
+   ELSEWHERE
+      P_0_CV = P_INF; TMP_0_CV = TMPA
+   ENDWHERE
+ELSE
+   P_0_CV(:)  = P_INF
+   TMP_0_CV(:)= TMPA
+   IF (STRATIFICATION) THEN
+      DO IROW_LOC=1,NROW_CV
+         P_0_CV(IROW_LOC)  = EVALUATE_RAMP(ZCEN_CV(IROW_LOC),I_RAMP_P0_Z)
+         TMP_0_CV(IROW_LOC)= TMPA*EVALUATE_RAMP(ZCEN_CV(IROW_LOC),I_RAMP_TMP0_Z)
+      ENDDO
+   ENDIF
 ENDIF
 DO IROW_LOC=1,NROW_CV
    RHO_0_CV(IROW_LOC) = P_0_CV(IROW_LOC)/(TMP_0_CV(IROW_LOC)*RSUM0)
@@ -20934,16 +21044,16 @@ USE TURBULENCE, ONLY: WALL_MODEL
 INTEGER, INTENT(IN) :: NM
 TYPE(MESH_TYPE), POINTER :: M
 REAL(EB), INTENT(IN) :: DT,GX(0:IBAR_MAX),GY(0:IBAR_MAX),GZ(0:IBAR_MAX),FB(3)
-INTEGER :: I,J,K,L,A,NE,NG,NC
+INTEGER :: I,J,K,L,A,NE,NG,NC,N1
 INTEGER, POINTER, CONTIGUOUS :: IX(:),EP(:,:),ENB(:,:),PS(:),PPTR(:),ECL(:,:),MIX(:),GPTR(:),GIX(:),NIX(:,:), &
                                 VPTR(:),VED(:),LH(:,:),WPB(:),WPA(:),WPTR(:),WCF(:),WS(:),WRP(:),WRA(:),WRJ(:)
 REAL(EB), POINTER, CONTIGUOUS :: UP(:),VC(:),U1(:),V1(:),W1(:),WA(:,:),RD(:,:),RDP(:,:),OM(:),ST(:),TW(:,:),Q(:),PW(:),F(:), &
                                  EMW(:,:),MU1(:),DP1(:),RH1(:),GW(:),TN(:),NW(:,:),VW(:),MUC(:),WK(:,:), &
                                  WKU(:,:),KIN(:),BIN(:),KW(:),WKE(:),WQE(:),UWC(:,:),NJ(:,:),UH(:),UB(:),RIM(:),WIN(:),WRW(:)
 INTEGER, POINTER, CONTIGUOUS :: WCP(:),WCJ(:),GT(:),SHB(:),SHI(:,:),BG(:,:),GFI(:),GFB(:),GFC(:,:)
-REAL(EB), POINTER, CONTIGUOUS :: WCA(:),WCN(:,:),SW(:,:),GV(:),SHV(:,:),H1(:),BW(:),BE(:,:),GG(:,:),R0F(:),EX(:,:),BL(:), &
-                                 GFD(:),FA(:)
-REAL(EB) :: DCB,DBC,MC,DC,G(3),H(3),U(3),S,OME,RS,WQ,QF,RL,RU,RF,GDT,GE,FE
+REAL(EB), POINTER, CONTIGUOUS :: WCA(:),WCN(:,:),SW(:,:),GV(:),SHV(:,:),H1(:),BE(:,:),GG(:,:),GL(:,:),RC0(:,:),EX(:,:),BL(:), &
+                                 GFD(:),GFO(:,:),GFR(:,:),FA(:)
+REAL(EB) :: DCB,DBC,MC,DC,G(3),H(3),U(3),S,OME,RS,WQ,QF,RL,RU,GDT,GLO,GE,FE
 INTEGER, POINTER, CONTIGUOUS :: MVR(:),MVP(:),MVI(:),MVJ(:),MJI(:,:),MFB(:),MFA(:),MFP(:),MEJ(:),MEN(:)
 REAL(EB), POINTER, CONTIGUOUS :: MVQ(:),MJR(:,:),MJS(:,:),MFS(:,:),MER(:,:),MEW(:),MUD(:)
 REAL(EB) :: V(3),T2(3),UN,U2,QD,YJ,UT,RJ,MJ,SFJ,U_TAU,Y_PLUS,CN,CT,DW,XW
@@ -21146,19 +21256,21 @@ DO L=1,SIZE(WPB)
    ENDDO
 ENDDO
 ! The force on each face: rotational term, minus the viscous stresses over the density, plus the wall term, plus the
-! body force along the line between its two cells' centroids (O3E_BUILD_BODY): gravity GE times the background less the
-! local density, minus the direct force FE, over the mean density of the two cells. The implicit step's factor
+! body force along the line between its two cells' centroids (O3E_BUILD_BODY): gravity times the background less the
+! local density, GLO on the low cell's part of the line and GE on the high cell's, minus the direct force FE, over the
+! mean density of the two cells. The implicit step's factor
 ! 1/(1+gamma dt W), W the wall coefficient and the excess of the viscous row at the stage's viscosities, not below zero
 ! (1 on a regular row).
-BG => M%FV%O3%BG; BW => M%FV%O3%BW; BE => M%FV%O3%BE; GG => M%FV%O3%GG; R0F => M%FV%O3%R0F; RIM => M%FV%O3%RIM
+BG => M%FV%O3%BG; BE => M%FV%O3%BE; GG => M%FV%O3%GG; GL => M%FV%O3%GL; RC0 => M%FV%O3%RC0; RIM => M%FV%O3%RIM
 EX => M%FV%O3%EX
 GDT = MERGE(0._EB,O3E_GR*DT,O3E_STARTUP)      ! the start-up pass takes the wall force explicitly
 GG(1,1:M%IBAR+1) = GX(0:M%IBAR); GG(1,M%IBAR+2:2*M%IBAR+2) = GY(0:M%IBAR); GG(1,2*M%IBAR+3:3*M%IBAR+3) = GZ(0:M%IBAR)
 GG(2,1:M%IBAR+1) = FB(IAXIS); GG(2,M%IBAR+2:2*M%IBAR+2) = FB(JAXIS); GG(2,2*M%IBAR+3:3*M%IBAR+3) = FB(KAXIS)
 IF (O3E_STARTUP) CALL O3E_START_H(NM)
-! The regular faces outside the region beside a linked volume: gravity times their cells' background densities less their
-! levels' (LEVEL_FACES), over the two densities.
-GFI => M%FV%O3%GFI; GFB => M%FV%O3%GFB; GFC => M%FV%O3%GFC; GFD => M%FV%O3%GFD
+! The regular faces outside the region beside a linked volume (LEVEL_FACES): gravity times their cells' background densities
+! less their levels', and along the way from the middle of the centers to that of the density points.
+GFI => M%FV%O3%GFI; GFB => M%FV%O3%GFB; GFC => M%FV%O3%GFC; GFD => M%FV%O3%GFD; GFO => M%FV%O3%GFO; GFR => M%FV%O3%GFR
+N1 = M%IBAR+1
 DO A=IAXIS,KAXIS
    SELECT CASE(A)
       CASE(IAXIS); FA(1:SIZE(M%FVX)) => M%FVX
@@ -21166,7 +21278,9 @@ DO A=IAXIS,KAXIS
       CASE(KAXIS); FA(1:SIZE(M%FVZ)) => M%FVZ
    END SELECT
    DO L=M%FV%O3%GFP(A),M%FV%O3%GFP(A+1)-1
-      FA(GFI(L)) = FA(GFI(L))+GG(1,GFB(L))*GFD(L)/(RH1(GFC(L,1))+RH1(GFC(L,2)))
+      RL = RH1(GFC(L,1)); RU = RH1(GFC(L,2))
+      GLO = GG(1,GFB(L))*GFO(L,1)+GG(1,GFB(L)+N1)*GFO(L,2)+GG(1,GFB(L)+2*N1)*GFO(L,3)
+      FA(GFI(L)) = FA(GFI(L))+(GG(1,GFB(L)+(A-1)*N1)*GFD(L)+GLO*((GFR(L,1)-RL)-(GFR(L,2)-RU)))/(RL+RU)
    ENDDO
 ENDDO
 DO I=1,M%FV%O3%NB
@@ -21179,12 +21293,13 @@ DO I=1,M%FV%O3%NB
       QF = QF+PW(K)*Q(PS(K))
    ENDDO
    IF (CC_O3E_FLUX) QF = M%FV%O3%QX(I)*M%FV%O3%RDS(I)+M%FV%O3%QC(I)
-   RL = RH1(LH(I,1)); RU = RH1(LH(I,2)); RS = RL+RU; RF = RU+BW(I)*(RL-RU)
+   RL = RH1(LH(I,1)); RU = RH1(LH(I,2)); RS = RL+RU
    KW(I) = (MUC(NIX(I,1))*WK(I,1)+MUC(NIX(I,2))*WK(I,2))/RS+KIN(I)
-   GE = GG(1,BG(I,1))+GG(1,BG(I,2))*BE(I,1)+GG(1,BG(I,3))*BE(I,2)
+   GLO = GG(1,BG(I,1))*GL(I,1)+GG(1,BG(I,2))*GL(I,2)+GG(1,BG(I,3))*GL(I,3)
+   GE = GG(1,BG(I,1))+GG(1,BG(I,2))*BE(I,1)+GG(1,BG(I,3))*BE(I,2)-GLO
    FE = GG(2,BG(I,1))+GG(2,BG(I,2))*BE(I,1)+GG(2,BG(I,3))*BE(I,2)
    F(I) = QF-(S+MUC(NIX(I,1))*WKU(I,1)+MUC(NIX(I,2))*WKU(I,2))/RS+KW(I)*UP(I)-BIN(I) &
-          +2._EB*(GE*(R0F(I)-RF)-FE)/RS
+          +2._EB*(GLO*(RC0(I,1)-RL)+GE*(RC0(I,2)-RU)-FE)/RS
    RIM(I) = RS/(RS+GDT*MAX(KW(I)*RS+MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2),0._EB))
 ENDDO
 IF (PERIODIC_TEST==37) CALL O3E_TEST_BAND_FORCE(NM)

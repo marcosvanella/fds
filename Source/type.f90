@@ -1692,14 +1692,16 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: IXF     !< Where each face's force is written: cut-face row, or index in FVX, FVY, FVZ
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: FR      !< Row in FV%FACE of each face of the cut-cell region
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: BG      !< (NB,3) places of gravity in GG: along each face's axis, then the next two
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: BW      !< Weight of the low cell's density at each face; the high cell has the rest
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: BE      !< (NB,2) slopes of the line between the two cells' centroids to the next axes
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: R0F     !< Background density at each face, from its two cells (kg/m3)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: GL      !< (NB,3) low cell's part of that line over its length along the axis, as BG
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RC0     !< (NB,2) background density of the two cells of each face (kg/m3)
    INTEGER :: GFP(4)=1                              !< Start by axis of the list of regular faces beside a linked volume
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GFI     !< Their index in FVX, FVY, FVZ
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GFB     !< Place of their gravity component in GG
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GFB     !< Place of the first component of gravity in GG
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: GFC     !< Their two cells, as indices in RHO
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: GFD     !< Their cells' background densities less their levels', sum (kg/m3)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: GFO     !< Their density points less their centers, sum, over the centers' distance
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: GFR     !< Their cells' background densities (kg/m3)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: BL      !< Baroclinic term of the last pressure solve at each face (m/s2)
    LOGICAL :: BLK=.FALSE.                           !< BL is kept by the next predictor stage: a repeated one, or after a restart
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: OFI     !< Start of a new run, cells beside the faces: index in H, in RHO, and I
