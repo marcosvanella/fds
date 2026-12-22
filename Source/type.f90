@@ -1701,6 +1701,10 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: BW      !< Weight of the low cell's density at each face; the high cell has the rest
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: BE      !< (NB,2) slopes of the line between the two cells' centroids to the next axes
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: R0F     !< Background density at each face, from its two cells (kg/m3)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: BL      !< Baroclinic term of the last pressure solve at each face (m/s2)
+   LOGICAL :: BLK=.FALSE.                           !< BL is kept by the next predictor stage: a repeated one, or after a restart
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: OFI     !< Start of a new run, cells beside the faces: index in H, in RHO, and I
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: OFX     !< Centroid of those cells from their Cartesian center (m), background density
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: GG      !< Gravity (m/s2) and direct force (N/m3) of the stage by axis and index I
    INTEGER :: NRN=0                                 !< Number of neighbourhoods that redistribute the explicit velocity
    INTEGER :: KR(0:4)=0                             !< Last place of each kind of face in the redistributed list

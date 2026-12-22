@@ -6304,6 +6304,7 @@ TYPE(CC_FACE_TYPE), POINTER :: F
 TYPE(CC_O3E_TYPE), POINTER :: O
 INTEGER :: NM,NOM,I,K,L,P,A,S,NS,NR,NL,N(3),NH(3)
 INTEGER, ALLOCATABLE :: DEST(:)
+LOGICAL, ALLOCATABLE :: SEEN(:)
 REAL(EB) :: CB(6,2),XD(3)
 REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
 TYPE O3E_BODY_TYPE
@@ -6317,8 +6318,9 @@ TYPE(O3E_BODY_TYPE), ALLOCATABLE :: X(:)
 ALLOCATE(X(LOWER_MESH_INDEX:UPPER_MESH_INDEX)); NS = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3
-   ALLOCATE(O%BG(O%NB,3),O%BW(O%NB),O%BE(O%NB,2),O%R0F(O%NB),O%GG(2,3*(M%IBAR+1)),X(NM)%CB(6,2,O%NB),X(NM)%KF(F%N))
-   O%GG = 0._EB
+   ALLOCATE(O%BG(O%NB,3),O%BW(O%NB),O%BE(O%NB,2),O%R0F(O%NB),O%BL(O%NB),O%GG(2,3*(M%IBAR+1)),X(NM)%CB(6,2,O%NB), &
+            X(NM)%KF(F%N))
+   O%GG = 0._EB; O%BL = 0._EB
    DO I=1,O%NB
       P = O%FR(I); A = F%X1AXIS(P); N = F%IJK_FACE(:,P)
       IF (F%FTYPE(P)==CC_FTYPE_CFGAS) N = M%CUT_FACE(F%SRC_ICF(P))%IJK(IAXIS:KAXIS)
@@ -6363,6 +6365,24 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       O%R0F(I) = CB(2,2)+O%BW(I)*(CB(2,1)-CB(2,2))
       XD = CSHIFT(CB(4:6,2)-CB(4:6,1),A-1); O%BE(I,:) = XD(2:3)/XD(1)
    ENDDO
+ENDDO
+! For the start of a new run (O3E_START_H): each cell beside a face of the region, once.
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   IF (.NOT.O3E_STARTUP) EXIT
+   M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3
+   ALLOCATE(O%OFI(2*O%NB,3),O%OFX(2*O%NB,4),SEEN(SIZE(M%H))); SEEN = .FALSE.; NS = 0
+   DO I=1,O%NB
+      P = O%FR(I); A = F%X1AXIS(P); N = F%IJK_FACE(:,P)
+      IF (F%FTYPE(P)==CC_FTYPE_CFGAS) N = M%CUT_FACE(F%SRC_ICF(P))%IJK(IAXIS:KAXIS)
+      DO S=1,2
+         IF (SEEN(O%SH(I,S))) CYCLE
+         NH = N; NH(A) = N(A)+S-1; XD = (/M%XC(NH(IAXIS)),M%YC(NH(JAXIS)),M%ZC(NH(KAXIS))/); XD(A) = X(NM)%CB(3,S,I)
+         SEEN(O%SH(I,S)) = .TRUE.; NS = NS+1
+         O%OFI(NS,:) = (/O%SH(I,S),O%LH(I,S),MIN(NH(IAXIS),M%IBAR)/)
+         O%OFX(NS,:) = (/X(NM)%CB(4:6,S,I)-XD,X(NM)%CB(2,S,I)/)
+      ENDDO
+   ENDDO
+   O%OFI = O%OFI(1:NS,:); O%OFX = O%OFX(1:NS,:); DEALLOCATE(SEEN)
 ENDDO
 DEALLOCATE(X,SB,DEST)
 
@@ -15791,6 +15811,10 @@ INTEGER, INTENT(IN) :: NM,LU
 
 WRITE(LU) O3E_STARTUP
 IF (ALLOCATED(MESHES(NM)%FV%FACE%VEL)) WRITE(LU) MESHES(NM)%FV%FACE%VEL
+IF (ALLOCATED(MESHES(NM)%FV%O3%BL)) THEN              ! the baroclinic term for the implicit wall step of the next stage
+   CALL O3E_LAST_BAROCLINIC(NM)
+   WRITE(LU) MESHES(NM)%FV%O3%BL
+ENDIF
 
 END SUBROUTINE CC_O3E_DUMP_RESTART
 
@@ -15807,6 +15831,10 @@ INTEGER, INTENT(IN) :: NM,LU
 
 READ(LU) O3E_STARTUP
 IF (ALLOCATED(MESHES(NM)%FV%FACE%VEL)) READ(LU) MESHES(NM)%FV%FACE%VEL
+IF (ALLOCATED(MESHES(NM)%FV%O3%BL)) THEN
+   READ(LU) MESHES(NM)%FV%O3%BL
+   MESHES(NM)%FV%O3%BLK = .TRUE.
+ENDIF
 
 END SUBROUTINE CC_O3E_READ_RESTART
 
@@ -21849,7 +21877,7 @@ REAL(EB), POINTER, CONTIGUOUS :: UP(:),VC(:),U1(:),V1(:),W1(:),WA(:,:),RD(:,:),R
                                  EMW(:,:),MU1(:),DP1(:),RH1(:),MW(:),GW(:),TN(:),NW(:,:),VW(:),MUC(:),WK(:,:), &
                                  WKU(:,:),KIN(:),BIN(:),KW(:),WKE(:),WQE(:),UWC(:,:),NJ(:,:),UH(:),UB(:),RIM(:),WIN(:),WRW(:)
 INTEGER, POINTER, CONTIGUOUS :: WCP(:),WCJ(:),GT(:),SHB(:),SHI(:,:),XGB(:),XNH(:),BG(:,:)
-REAL(EB), POINTER, CONTIGUOUS :: WCA(:),WCN(:,:),SW(:,:),GV(:),SHV(:,:),H1(:),BW(:),BE(:,:),GG(:,:),R0F(:),EX(:,:)
+REAL(EB), POINTER, CONTIGUOUS :: WCA(:),WCN(:,:),SW(:,:),GV(:),SHV(:,:),H1(:),BW(:),BE(:,:),GG(:,:),R0F(:),EX(:,:),BL(:)
 REAL(EB) :: DCB,DBC,MC,DC,G(3),H(3),U(3),S,OME,RS,WQ,QF,RL,RU,RF,GDT,GE,FE
 INTEGER, POINTER, CONTIGUOUS :: MVR(:),MVP(:),MVI(:),MVJ(:),MJI(:,:),MFB(:),MFA(:),MFP(:),MEJ(:),MEN(:)
 REAL(EB), POINTER, CONTIGUOUS :: MVQ(:),MJR(:,:),MJS(:,:),MFS(:,:),MER(:,:),MEW(:),MUD(:)
@@ -22100,6 +22128,7 @@ EX => M%FV%O3%EX
 GDT = MERGE(0._EB,O3E_GR*DT,O3E_STARTUP)      ! the start-up pass takes the wall force explicitly
 GG(1,1:M%IBAR+1) = GX(0:M%IBAR); GG(1,M%IBAR+2:2*M%IBAR+2) = GY(0:M%IBAR); GG(1,2*M%IBAR+3:3*M%IBAR+3) = GZ(0:M%IBAR)
 GG(2,1:M%IBAR+1) = FB(IAXIS); GG(2,M%IBAR+2:2*M%IBAR+2) = FB(JAXIS); GG(2,2*M%IBAR+3:3*M%IBAR+3) = FB(KAXIS)
+IF (O3E_STARTUP) CALL O3E_START_H(NM)
 DO I=1,M%FV%O3%NB
    S = NW(I,1)*TN(NIX(I,1))+NW(I,2)*TN(NIX(I,2))
    DO K=VPTR(I),VPTR(I+1)-1
@@ -22119,9 +22148,14 @@ DO I=1,M%FV%O3%NB
    RIM(I) = RS/(RS+GDT*MAX(KW(I)*RS+MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2),0._EB))
 ENDDO
 IF (PERIODIC_TEST==37) CALL O3E_TEST_BAND_FORCE(NM)
-! Faces on a mesh interface: the half held here (its side's terms over its side's mass), the density and pressure at
-! its cell, and the rotational term; CC_O3E_FORCE_B adds the half of the mesh across.
-SHB => M%FV%O3%SHB; SHI => M%FV%O3%SHI; SHV => M%FV%O3%SHV
+! The baroclinic term of the last pressure solve, for the implicit step in CC_O3E_FORCE_B. A predictor stage repeated with a
+! shorter time step keeps it: FDS's arrays then have the rejected stage's.
+IF (.NOT.(PREDICTOR .AND. M%FV%O3%BLK)) CALL O3E_LAST_BAROCLINIC(NM)
+M%FV%O3%BLK = PREDICTOR .AND. .NOT.O3E_STARTUP
+! Faces on a mesh interface: the half held here (its side's terms over its side's mass), the density at its cell, H there
+! with half of the baroclinic term, so that the difference of the two H has the mean of both meshes' terms, and the
+! rotational term; CC_O3E_FORCE_B adds the half of the mesh across.
+SHB => M%FV%O3%SHB; SHI => M%FV%O3%SHI; SHV => M%FV%O3%SHV; BL => M%FV%O3%BL
 DO K=1,M%FV%O3%NSH
    I = SHB(K)
    S = NW(I,1)*TN(NIX(I,1))+NW(I,2)*TN(NIX(I,2))
@@ -22136,7 +22170,8 @@ DO K=1,M%FV%O3%NSH
    SHV(1,K) = S+MUC(NIX(I,1))*WKU(I,1)+MUC(NIX(I,2))*WKU(I,2)
    SHV(2,K) = MUC(NIX(I,1))*WK(I,1)+MUC(NIX(I,2))*WK(I,2)
    SHV(6,K) = MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2)
-   SHV(3,K) = KIN(I); SHV(4,K) = BIN(I); SHV(7,K) = RH1(LH(I,SHI(1,K))); SHV(8,K) = H1(SHI(2,K)); SHV(9,K) = QF
+   SHV(3,K) = KIN(I); SHV(4,K) = BIN(I); SHV(7,K) = RH1(LH(I,SHI(1,K))); SHV(9,K) = QF
+   SHV(8,K) = H1(SHI(2,K))+REAL(2*SHI(1,K)-3,EB)*0.5_EB*BL(I)/M%FV%O3%SHRD(K)
 ENDDO
 ! In LES each face's wall entries: the wall model's coefficient on the face's own velocity less the wall's; on a mesh
 ! interface they go into the half held here.
@@ -22275,31 +22310,83 @@ T_USED(14) = T_USED(14) + CURRENT_TIME() - TNOW
 END SUBROUTINE GET_LINKED_FV
 
 
+SUBROUTINE O3E_LAST_BAROCLINIC(NM)
+! Copies the baroclinic term of the last pressure solve at the faces of the cut-cell region of mesh NM to BL. FN_B, FVX_B,
+! FVY_B and FVZ_B hold it until BAROCLINIC_CORRECTION.
+INTEGER, INTENT(IN) :: NM
+INTEGER :: I
+INTEGER, POINTER, CONTIGUOUS :: IXF(:)
+REAL(EB), POINTER, CONTIGUOUS :: BL(:),FNB(:),BX(:),BY(:),BZ(:)
+IF (MESHES(NM)%FV%O3%NB==0) RETURN
+ASSOCIATE (M=>MESHES(NM),KP=>MESHES(NM)%FV%O3%KP)
+BL => MESHES(NM)%FV%O3%BL; IXF => MESHES(NM)%FV%O3%IXF; FNB => MESHES(NM)%FV%FACE%FN_B
+BX(1:SIZE(M%FVX_B)) => MESHES(NM)%FVX_B; BY(1:SIZE(M%FVY_B)) => MESHES(NM)%FVY_B
+BZ(1:SIZE(M%FVZ_B)) => MESHES(NM)%FVZ_B
+DO I=KP(0)+1,KP(1)
+   BL(I) = FNB(IXF(I))
+ENDDO
+DO I=KP(1)+1,KP(2)
+   BL(I) = BX(IXF(I))
+ENDDO
+DO I=KP(2)+1,KP(3)
+   BL(I) = BY(IXF(I))
+ENDDO
+DO I=KP(3)+1,KP(4)
+   BL(I) = BZ(IXF(I))
+ENDDO
+END ASSOCIATE
+END SUBROUTINE O3E_LAST_BAROCLINIC
+
+
+SUBROUTINE O3E_START_H(NM)
+! Called by CC_O3E_FORCE_A in the start-up pass of a new run: H of the cells beside the faces of the cut-cell region of
+! mesh NM starts with the pressure, over the density, that a gas at rest has at the cell's centroid above that at the
+! center of its Cartesian cell.
+INTEGER, INTENT(IN) :: NM
+INTEGER :: L,A,K
+REAL(EB) :: R,DP
+REAL(EB), POINTER, CONTIGUOUS :: R1(:),H1(:)
+R1(1:SIZE(MESHES(NM)%RHO)) => MESHES(NM)%RHO; H1(1:SIZE(MESHES(NM)%H)) => MESHES(NM)%H
+ASSOCIATE (O=>MESHES(NM)%FV%O3)
+DO L=1,SIZE(O%OFI,1)
+   R = R1(O%OFI(L,2)); DP = 0._EB
+   DO A=IAXIS,KAXIS
+      K = (A-1)*(MESHES(NM)%IBAR+1)+O%OFI(L,3)+1
+      DP = DP+(O%GG(1,K)*(R-O%OFX(L,4))+O%GG(2,K))*O%OFX(L,A)
+   ENDDO
+   H1(O%OFI(L,1)) = H1(O%OFI(L,1))+DP/R
+ENDDO
+DEALLOCATE(O%OFI,O%OFX)
+END ASSOCIATE
+END SUBROUTINE O3E_START_H
+
+
 SUBROUTINE CC_O3E_FORCE_B(NM)
 ! Called per stage by GET_LINKED_FV in place of the link means of FN: the force on the faces of the cut-cell region of
 ! mesh NM that makes FDS's velocity update give the explicit velocity (CC_O3E_FORCE_A, completed on mesh interfaces by
-! O3E_SEAM_SUMS and redistributed by O3E_REDISTRIBUTE). The implicit step also scales each face's pressure gradient,
-! taken from the pressure of the last accepted stage (in the first stage of a new run, that of the start-up pass).
+! O3E_SEAM_SUMS and redistributed by O3E_REDISTRIBUTE). The implicit step also scales each face's pressure force, the
+! gradient of H and the baroclinic term BL, both of the last accepted stage (in the first stage of a new run, of the
+! start-up pass).
 ! The force goes into FN of the cut faces and into FVX, FVY, FVZ of the regular faces.
 INTEGER, INTENT(IN) :: NM
 TYPE(MESH_TYPE), POINTER :: M
 INTEGER :: I,L,K,NRE
 REAL(EB) :: RDT,HX
 INTEGER, POINTER, CONTIGUOUS :: SXF(:),SH(:,:),IXF(:),SXA(:)
-REAL(EB), POINTER, CONTIGUOUS :: UP(:),UH(:),UB(:),FNE(:),RIM(:),RDS(:),H1(:),FN(:),FX(:),FY(:),FZ(:),STR(:)
+REAL(EB), POINTER, CONTIGUOUS :: UP(:),UH(:),UB(:),FNE(:),RIM(:),RDS(:),H1(:),FN(:),FX(:),FY(:),FZ(:),STR(:),BL(:)
 M => MESHES(NM)
 IF (M%FV%O3%NB==0) RETURN
 UP => M%FV%O3%UP; UH => M%FV%O3%UH; UB => M%FV%O3%UB; FNE => M%FV%O3%FNE
-SH => M%FV%O3%SH; RIM => M%FV%O3%RIM; RDS => M%FV%O3%RDS; RDT = 1._EB/M%FV%O3%DT
+SH => M%FV%O3%SH; RIM => M%FV%O3%RIM; RDS => M%FV%O3%RDS; RDT = 1._EB/M%FV%O3%DT; BL => M%FV%O3%BL
 IF (PREDICTOR) THEN
    H1(1:SIZE(M%HS)) => M%HS
    DO I=1,M%FV%O3%NB
-      FNE(I) = (UP(I)-UH(I))*RDT+(RIM(I)-1._EB)*RDS(I)*(H1(SH(I,2))-H1(SH(I,1)))
+      FNE(I) = (UP(I)-UH(I))*RDT+(RIM(I)-1._EB)*(RDS(I)*(H1(SH(I,2))-H1(SH(I,1)))+BL(I))
    ENDDO
 ELSE
    H1(1:SIZE(M%H)) => M%H
    DO I=1,M%FV%O3%NB
-      FNE(I) = (UB(I)+UP(I)-2._EB*UH(I))*RDT+(RIM(I)-1._EB)*RDS(I)*(H1(SH(I,2))-H1(SH(I,1)))
+      FNE(I) = (UB(I)+UP(I)-2._EB*UH(I))*RDT+(RIM(I)-1._EB)*(RDS(I)*(H1(SH(I,2))-H1(SH(I,1)))+BL(I))
    ENDDO
 ENDIF
 ! On a mesh interface inside one control volume: the H of the cell across, from its mesh (O3E_SEAM_SUMS), in place of
