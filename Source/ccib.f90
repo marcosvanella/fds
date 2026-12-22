@@ -20509,11 +20509,11 @@ CUTFACE_LOOP : DO LCF=MESHES(NM)%CF_GSV_G,SIZE(MESHES(NM)%CF_GSV)
    ENDDO
 ENDDO CUTFACE_LOOP
 
-! Dump cut-face velocities in UU, VV, WW arrays in case of unstructured projection:
-CALL CUTFACE_VELOCITIES(NM,UU,VV,WW,CUTFACES=.TRUE.)
-
 ! The edge stresses of the cut-cell momentum without CC_O3E (CC_O3E_FORCE_A has its own, from the seam exchange).
 EDGE_STRESS_IF: IF (.NOT.CC_O3E) THEN
+
+   ! Dump cut-face velocities in UU, VV, WW arrays in case of unstructured projection:
+   CALL CUTFACE_VELOCITIES(NM,UU,VV,WW,CUTFACES=.TRUE.)
 
    ! Compute initial DUIDXJ, MUDUIDXJ in RCEDGES:
    IS_RCEDGE = .TRUE.
@@ -20546,8 +20546,9 @@ EDGE_STRESS_IF: IF (.NOT.CC_O3E) THEN
 
 ENDIF EDGE_STRESS_IF
 
-! Retrieve cartesian velocities in UU, VV, WW arrays in case of unstructured projection:
-CALL CUTFACE_VELOCITIES(NM,UU,VV,WW,CUTFACES=.FALSE.)
+! Retrieve cartesian velocities in UU, VV, WW arrays in case of unstructured projection. With CC_O3E only the guard cells need it,
+! after the exchange of cut-face velocities:
+IF (.NOT.CC_O3E .OR. PRE_GHOST) CALL CUTFACE_VELOCITIES(NM,UU,VV,WW,CUTFACES=.FALSE.)
 
 DEALLOCATE(UVW_EP,DUVW_EP)
 
