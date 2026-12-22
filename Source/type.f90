@@ -1637,18 +1637,16 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CTJ     !< Arms of the returns
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: CTW     !< Their weights (1/m)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: QC      !< Corner term of each face of the region, per stage (m/s2)
-   INTEGER :: NC=0                                  !< Number of control volumes on the two sides of the faces
+   INTEGER :: NC=0                                  !< Number of control volumes on the two sides of the faces: gas cells
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: LH      !< The two cells of each face
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: NIX     !< The two control volumes of each face
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: NW      !< Weights of the two control volumes' normal stress on a face
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: VPTR    !< Start of each face's list of edge shear stresses
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: VED     !< The edges in those lists
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MPTR    !< Start of each control volume's list of member cells
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MIX     !< The member cells in those lists
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MIX     !< Each control volume's cell, as an index in MU (none for guard cut cells)
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GPTR    !< Start of each control volume's velocity-gradient list, by axis
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GIX     !< The velocity values in those lists
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: VW      !< Weights of the edge shear stresses
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MW      !< Volume fractions of the member cells
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: GW      !< Weights of the velocity-gradient lists (area over volume)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: TN      !< Normal viscous stress of each control volume, by axis
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CFV     !< CFACEs whose SURF blows or sucks
@@ -1701,6 +1699,11 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: BW      !< Weight of the low cell's density at each face; the high cell has the rest
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: BE      !< (NB,2) slopes of the line between the two cells' centroids to the next axes
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: R0F     !< Background density at each face, from its two cells (kg/m3)
+   INTEGER :: GFP(4)=1                              !< Start by axis of the list of regular faces beside a linked volume
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GFI     !< Their index in FVX, FVY, FVZ
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GFB     !< Place of their gravity component in GG
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: GFC     !< Their two cells, as indices in RHO
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: GFD     !< Their cells' background densities less their levels', sum (kg/m3)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: BL      !< Baroclinic term of the last pressure solve at each face (m/s2)
    LOGICAL :: BLK=.FALSE.                           !< BL is kept by the next predictor stage: a repeated one, or after a restart
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: OFI     !< Start of a new run, cells beside the faces: index in H, in RHO, and I
