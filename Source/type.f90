@@ -1685,6 +1685,20 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: VW      !< Weights of the edge shear stresses
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: GW      !< Weights of the velocity-gradient lists (area over volume)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: TN      !< (0:NC,3) normal viscous stresses of each control volume
+   INTEGER :: NPN=0                                 !< Edges on plain walls beside a cut piece without slip: ST after N_GAS
+   INTEGER :: NPC=0                                 !< Those and the ones beside a cut piece with the wall model
+   INTEGER :: NPE=0                                 !< Edges on plain walls that take the stress of VELOCITY_BC: ST after those
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PWB     !< (1:NPC) the cut piece
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: PWM     !< (NPC,2) its two cells, as indices in MU
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PWS     !< (1:NPC) the SURF of the wall
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: PWC     !< (1:NPC) sign of the stress; without slip over twice the distance (1/m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: PWY     !< (1:NPC) distance of the piece's centroid from the wall (m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: PWR     !< (1:NPC) roughness of the wall (m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: PWT     !< (1:NPC) tangential velocity of the SURF along the piece's axis (m/s)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: PWU     !< (1:NPC) the wall's velocity along that axis, per stage (m/s)
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PWE     !< (1:NPE) index in EDGE
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PWI     !< (1:NPE) side of that edge in its TAU and OMEGA
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PWG     !< (1:NPE) place in ST of the row that stands in for it
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CFV     !< CFACEs whose SURF blows or sucks
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: NJ      !< Their normal, into the gas
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: NT      !< The normal of the GEOM triangle each one takes its SURF from

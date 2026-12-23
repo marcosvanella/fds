@@ -9108,22 +9108,25 @@ SUBROUTINE O3E_BUILD_VISC(NM,NP,BAND)
 ! volume takes half of every side face, with the shear stress at the edge at its end, and half of every wall, with the wall's
 ! whole traction: the drag along it (O3E_BUILD_WALL) and n (n.tau.n), the only normal viscous traction a wall has, where
 ! n.tau.n comes from the control volume's mean stresses. A uniform stress then leaves no force on a half, and on a grid plane
-! the rows are those of a plain wall. A face takes the force of its half by its area over the larger open-plus-wall area of
-! the two sides. What falls on the walls of a side goes back, its part along them, to the faces of all axes by their share of
-! the open area. Then builds the wall law (O3E_BUILD_WALL).
+! the rows are those of a plain wall. Plain walls, of a mesh boundary or an OBST, take the shear stress of VELOCITY_BC, or
+! for cut pieces its wall law at their own velocity and distance (PLAIN_EDGES). A face takes the force of its half by its
+! area over the larger open-plus-wall area of the two sides. What falls on the walls of a side goes back, its part along
+! them, to the faces of all axes by their share of the open area. Then builds the wall law (O3E_BUILD_WALL).
 INTEGER, INTENT(IN) :: NM
 LOGICAL, INTENT(IN) :: NP(0:,0:,0:),BAND(:)
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FACE_TYPE), POINTER :: F
 TYPE(CC_O3E_TYPE), POINTER :: O
 TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
-INTEGER :: I,J,K,L,R,P,S,A,B,T,IF_,IW,NC,NV,NQ,NWR,OFF(4),N(3),NL(3),NB(3),NH(3),NOM
+INTEGER :: I,J,K,L,R,P,S,A,B,T,IF_,IW,NC,NV,NQ,NWR,OFF(4),N(3),NL(3),NB(3),NH(3)
 REAL(EB) :: DM,CR
 INTEGER, ALLOCATABLE :: RW(:),SE(:,:),LCG(:),LCP(:,:,:),CS(:,:),PC(:,:),BX(:),PP(:),PR(:),PX(:),PD(:),MK(:), &
                         MC(:),TE(:),VE(:),FR(:),WI(:),QP(:),QJ(:),LP(:),LA(:),LJ(:),SHK(:),PE(:,:),GP(:),GF(:)
 REAL(EB), ALLOCATABLE :: BA(:),VR(:),AS(:,:,:),PAR(:),UW(:,:),VV(:),UP(:),LW(:),QS(:,:),SD(:,:),SH(:,:),SV(:,:), &
-                         AW(:,:,:),PN(:,:,:,:,:),AT(:,:),AO(:,:),CN(:,:,:),CO(:,:,:)
-LOGICAL, ALLOCATABLE :: WAX(:,:)
+                         AW(:,:,:),PN(:,:,:,:,:),AT(:,:),AO(:,:),CN(:,:,:),CO(:,:,:),WA(:)
+LOGICAL, ALLOCATABLE :: WAX(:,:),PWJ(:)
+INTEGER, ALLOCATABLE :: WP(:),WC(:,:),WX(:),WS(:),PQ(:),PT(:),PS(:),PJ(:,:),PE1(:),PM(:,:)
+INTEGER :: NW
 LOGICAL :: SPD(3)
 
 M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3; ED => M%FV%EDGE
@@ -9131,7 +9134,7 @@ M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3; ED => M%FV%EDGE
 ! faces of each GCELL.
 CALL O3E_PLACES(M,OFF,RW,SE)
 CALL O3E_CELL_FACES(M,GP,GF)
-ALLOCATE(MK(ED%N),MC(ED%N),TE(ED%N)); MK = 0; MC = 0
+ALLOCATE(MC(ED%N),TE(ED%N)); MC = 0
 
 ! The control volumes on the two sides of each face: a cell that is not cut, whose key in CS is 0 and its indices, or a
 ! cut piece, whose key is its GCELL. A face with a partner on a mesh interface takes none across it: that side's half comes
@@ -9183,35 +9186,27 @@ DO K=1,O%NSH
    O%SHI(1:2,K) = (/S,O3E_FLAT(M,NL,0)/)
 ENDDO
 
-! The gas faces that bound each control volume, with their area and side, and the cut cells of its moving walls.
+! The gas faces that bound each control volume, with their area and side, and the cut cells of its moving walls; and its
+! faces on plain walls: their cell WC, axis WX, side WS and area WA.
 I = 6*NC+SIZE(GF)
 ALLOCATE(PP(NC+1),PR(I),PX(I),PD(I),PAR(I),PE(4,I),VR(0:NC),AS(0:NC,3,0:1),UW(3,NC),QP(NC+1), &
-         QJ(I),WI(0:M%N_CUTCELL_MESH),WAX(O%NWC,3))
-VR(0) = 1._EB; AS = 1._EB; AS(1:NC,:,:) = 0._EB; UW = 0._EB; J = 0; NQ = 0
+         QJ(I),WI(0:M%N_CUTCELL_MESH),WAX(O%NWC,3),PWJ(I),WP(NC+1),WC(3,I),WX(I),WS(I),WA(I)); PWJ = .FALSE.
+VR(0) = 1._EB; AS = 1._EB; AS(1:NC,:,:) = 0._EB; UW = 0._EB; J = 0; NQ = 0; NW = 0
 WI = 0; WI(PACK(O%WCC,O%WCC<=M%N_CUTCELL_MESH)) = PACK((/(L,L=1,O%NWC)/),O%WCC<=M%N_CUTCELL_MESH)   ! this mesh's cut cells
 DO L=1,O%NWC
    WAX(L,:) = ANY(O%WCN(O%WCP(L):O%WCP(L+1)-1,:)/=0._EB,DIM=1)
 ENDDO
 DO R=1,NC
-   PP(R) = J+1; QP(R) = NQ+1
+   PP(R) = J+1; QP(R) = NQ+1; WP(R) = NW+1
    IF (CS(1,R)==0) THEN
       NL = CS(2:4,R); VR(R) = M%DX(NL(1))*M%DY(NL(2))*M%DZ(NL(3))
-      ! A guard cell across a mesh interface has no wall cells here (FDS keeps none at the faces of a guard cell): it is
-      ! the first cell across the interface's wall cell on the mesh across, whose walls are where the cell across is solid.
-      NOM = 0
-      DO A=1,3
-         IF (NL(A)>=1 .AND. NL(A)<=NB(A)) CYCLE
-         N = NL; N(A) = MIN(MAX(NL(A),1),NB(A))
-         IW = M%CELL(M%CELL_INDEX(N(1),N(2),N(3)))%WALL_INDEX(SIGN(A,NL(A)-N(A)))
-         NOM = M%EXTERNAL_WALL(IW)%NOM
-         NH = (/M%EXTERNAL_WALL(IW)%IIO_MIN,M%EXTERNAL_WALL(IW)%JJO_MIN,M%EXTERNAL_WALL(IW)%KKO_MIN/)
-      ENDDO
       DO A=1,3
          DO S=0,1
-            IF (NOM>0) THEN
-               N = NH; N(A) = NH(A)+2*S-1
-               IF (MESHES(NOM)%CELL(MESHES(NOM)%CELL_INDEX(N(1),N(2),N(3)))%SOLID) CYCLE
-            ELSE
+            IF (PLAIN_WALL(NL,A,2*S-1)) THEN
+               CALL PLAIN_FACE(NL,A,2*S-1,VR(R)/CELL_WIDTH(A,NL(A)))
+               CYCLE
+            ENDIF
+            IF (ALL(NL>=1 .AND. NL<=NB)) THEN
                IW = M%CELL(M%CELL_INDEX(NL(1),NL(2),NL(3)))%WALL_INDEX((2*S-1)*A)
                IF (IW>0) THEN
                   IF (M%WALL(IW)%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) CYCLE
@@ -9219,7 +9214,7 @@ DO R=1,NC
             ENDIF
             N = NL; N(A) = NL(A)-1+S
             J = J+1; PR(J) = ROW(0,A,N); PX(J) = A; PD(J) = S; PE(:,J) = SE(PR(J),:)
-            PAR(J) = VR(R)/MERGE(M%DX(NL(1)),MERGE(M%DY(NL(2)),M%DZ(NL(3)),A==JAXIS),A==IAXIS)
+            PAR(J) = VR(R)/CELL_WIDTH(A,NL(A))
          ENDDO
       ENDDO
    ELSE
@@ -9232,8 +9227,9 @@ DO R=1,NC
       AS(R,PX(K),PD(K)) = AS(R,PX(K),PD(K))+PAR(K)
    ENDDO
 ENDDO
-PP(NC+1) = J+1; QP(NC+1) = NQ+1
+PP(NC+1) = J+1; QP(NC+1) = NQ+1; WP(NC+1) = NW+1
 CALL WALL_SIDES
+CALL PLAIN_EDGES
 
 ! Per control volume and axis, the Gauss-theorem weights of the velocity derivative along that axis, moving walls
 ! included; and the cell that gives its viscosity and divergence.
@@ -9273,8 +9269,8 @@ ENDIF
 ! Per face the row of its viscous term. SH: the face's share of its half of each control volume; SV: its shares of a force
 ! on the walls of each, by axis; SD: its shares by open area.
 ALLOCATE(O%VPTR(O%NB+1),O%NIX(O%NB,2),O%WT(O%NB,6),VE(8*O%NB),VV(8*O%NB),QS(O%NB,2),SD(O%NB,2),SH(O%NB,2), &
-         SV(O%NB,6))
-O%NIX = PC; O%WT = 0._EB; SD = 0._EB; SH = 0._EB; SV = 0._EB; K = 0
+         SV(O%NB,6),MK(ED%N_GAS+O%NPC+SIZE(O%PWE)))
+MK = 0; O%NIX = PC; O%WT = 0._EB; SD = 0._EB; SH = 0._EB; SV = 0._EB; K = 0
 FACE_LOOP: DO I=1,O%NB
    O%VPTR(I) = K+1; A = BX(I)
    DM = MERGE(1._EB,BA(I)/O%RDS(I),SHK(I)>0)        ! the halves of both meshes are divided by their summed mass per stage
@@ -9302,7 +9298,9 @@ FACE_LOOP: DO I=1,O%NB
    QS(I,:) = BA(I)/AO(PC(I,:),A)
    MK(VE(O%VPTR(I):K)) = 0
 ENDDO FACE_LOOP
-O%VPTR(O%NB+1) = K+1; O%VED = VE(1:K); O%VW = VV(1:K)
+O%VPTR(O%NB+1) = K+1; O%VED = VE(1:K); O%VW = VV(1:K); K = ED%N_GAS+O%NPC+O%NPE+1     ! the last place holds zero
+O%PWE = O%PWE(1:O%NPE); O%PWI = O%PWI(1:O%NPE); O%PWG = MERGE(O%PWG(1:O%NPE),K,O%PWG(1:O%NPE)>0)
+DEALLOCATE(O%ST); ALLOCATE(O%ST(K)); O%ST = 0._EB
 CALL O3E_BUILD_WALL(NM,FR,PC,CS(1,1:NC),GP,GF,QS,SD,SH,SV)
 CALL MOVE_ALLOC(FR,O%FR)
 
@@ -9327,9 +9325,11 @@ ROW = RW(OFF(AX+1)+O3E_FLAT(M,NF,AX))
 END FUNCTION ROW
 
 SUBROUTINE CV_FACE(IFC)
-! Adds face IFC of control volume R to its lists; a wall face only to the moving walls and the test's wall velocities.
+! Adds face IFC of control volume R to its lists; a wall face only to the moving or the plain walls and the test's wall
+! velocities.
 INTEGER, INTENT(IN) :: IFC
-INTEGER :: LL,AA
+INTEGER :: LL,AA,C(3)
+LOGICAL :: HI,ON_WALL
 IF (F%KIND(IFC)==CC_FACE_KIND_WALL .AND. PERIODIC_TEST>=31 .AND. PERIODIC_TEST<=37) UW(:,R) = UW(:,R) + &
    F%AREA(IFC)*F%NVEC(:,IFC)*O3E_TEST_WALL_VELOCITY(F%XYZCEN(IAXIS,IFC),F%XYZCEN(JAXIS,IFC),F%XYZCEN(KAXIS,IFC))/VR(R)
 LL = 0
@@ -9340,10 +9340,216 @@ IF (LL>0) THEN                                       ! a cut cell with moving CF
       NQ = NQ+1; QJ(NQ) = LL
    ENDIF
 ENDIF
+AA = F%X1AXIS(IFC); IF (AA<IAXIS) RETURN
+HI = (F%OWNER_GCELL(IFC)==CS(1,R)).EQV.(F%NVEC(AA,IFC)>0._EB); C = KEY(IFC); IF (.NOT.HI) C(AA) = C(AA)+1
+ON_WALL = PLAIN_WALL(C,AA,MERGE(1,-1,HI))
+IF (ON_WALL) CALL PLAIN_FACE(C,AA,MERGE(1,-1,HI),F%AREA(IFC))
 IF (ALL(F%KIND(IFC)/=(/CC_FACE_KIND_GAS,CC_FACE_KIND_COUPLING,CC_FACE_KIND_REMOTE/))) RETURN
-AA = F%X1AXIS(IFC); J = J+1; PR(J) = ROW(IFC,AA,KEY(IFC)); PX(J) = AA; PAR(J) = F%AREA(IFC); PE(:,J) = SE(PR(J),:)
-PD(J) = MERGE(1,0,(F%OWNER_GCELL(IFC)==CS(1,R)).EQV.(F%NVEC(AA,IFC)>0._EB))
+J = J+1; PR(J) = ROW(IFC,AA,KEY(IFC)); PX(J) = AA; PAR(J) = F%AREA(IFC); PE(:,J) = SE(PR(J),:); PD(J) = MERGE(1,0,HI)
+PWJ(J) = ON_WALL
 END SUBROUTINE CV_FACE
+
+SUBROUTINE PLAIN_FACE(C,AA,SS,AR)
+! Adds the face of area AR on side SS (-1 or 1) of axis AA of cell C to the plain walls of control volume R.
+INTEGER, INTENT(IN) :: C(3),AA,SS
+REAL(EB), INTENT(IN) :: AR
+IF (TWO_D .AND. AA==JAXIS) RETURN
+NW = NW+1; WC(:,NW) = C; WX(NW) = AA; WS(NW) = SS; WA(NW) = AR
+END SUBROUTINE PLAIN_FACE
+
+SUBROUTINE PLAIN_EDGES
+! The edges on plain walls (a mesh boundary or an OBST) at the sides of the faces, where a solid wall cell bounds one of a
+! face's two cells. Each pair of a face and such an edge has a place of its own in ST after the edges with gas all around: first
+! cut pieces without slip, then cut pieces with the wall model, whose stress comes from their own velocity and distance, then
+! those that take the stress of VELOCITY_BC. PQ(I) starts face I's pairs; PT: the edge's direction; PS: the side of the wall;
+! PJ: the edge's place; PE1: its place in ST, 0 where the wall slips freely.
+INTEGER :: II,AA,BB,TT,SS,IFC,IL,IH,LE,LL,QQ,SQ,N1(3),N2(3),KP(3)
+INTEGER, ALLOCATABLE :: KD(:),QF(:),QE(:),QS(:),QR(:)
+ALLOCATE(PQ(O%NB+1),PT(4*O%NB),PS(4*O%NB),PJ(3,4*O%NB),PE1(4*O%NB),KD(4*O%NB),QF(4*O%NB),QE(4*O%NB),QS(4*O%NB),QR(4*O%NB))
+LL = 0
+DO II=1,O%NB
+   PQ(II) = LL+1; IFC = FR(II); AA = BX(II); N1 = KEY(IFC); N2 = N1; N2(AA) = N1(AA)+1
+   DO TT=IAXIS,KAXIS
+      IF (TT==AA .OR. (TWO_D .AND. TT/=JAXIS)) CYCLE
+      BB = 6-AA-TT
+      DO SS=-1,1,2
+         IL = M%CELL(M%CELL_INDEX(N1(1),N1(2),N1(3)))%WALL_INDEX(SS*BB)
+         IH = M%CELL(M%CELL_INDEX(N2(1),N2(2),N2(3)))%WALL_INDEX(SS*BB)
+         IF (.NOT.SOLID_WALL(IL) .AND. .NOT.SOLID_WALL(IH)) CYCLE
+         LE = M%CELL(M%CELL_INDEX(N1(1),N1(2),N1(3)))%EDGE_INDEX(4*TT-3+MERGE(1,2,AA<BB)+MERGE(2,1,AA<BB)*((SS+1)/2))
+         IF (LE==0) CYCLE
+         LL = LL+1; PT(LL) = TT; PS(LL) = SS; PJ(:,LL) = N1; PJ(BB,LL) = N1(BB)+(SS-1)/2; QF(LL) = II; QE(LL) = LE; QS(LL) = 0
+         KD(LL) = 3; QR(LL) = 0
+         IF (F%FTYPE(IFC)==CC_FTYPE_CFGAS) CALL PIECE_LAW(IL,IH,LE,KD(LL),QS(LL))
+         DO SQ=1,4
+            IF (IS_EDGE(SE(II,SQ),TT,PJ(:,LL))) QR(LL) = SE(II,SQ)
+         ENDDO
+      ENDDO
+   ENDDO
+ENDDO
+PQ(O%NB+1) = LL+1
+O%NPN = COUNT(KD(1:LL)==1); O%NPC = O%NPN+COUNT(KD(1:LL)==2); O%NPE = COUNT(KD(1:LL)==3); QQ = O%NPE+4*NW
+ALLOCATE(O%PWB(O%NPC),O%PWM(O%NPC,2),O%PWC(O%NPC),O%PWY(O%NPC),O%PWR(O%NPC),O%PWU(O%NPC),O%PWS(O%NPC),O%PWT(O%NPC), &
+         O%PWE(QQ),O%PWI(QQ),O%PWG(QQ),PM(-2:2,0:UBOUND(M%EDGE,1)))
+O%PWU = 0._EB; PM = 0; KP = (/0,O%NPN,0/)
+DO SQ=1,LL
+   PE1(SQ) = 0
+   IF (KD(SQ)==0) CYCLE
+   KP(KD(SQ)) = KP(KD(SQ))+1; QQ = KP(KD(SQ)); II = QF(SQ); AA = BX(II); BB = 6-AA-PT(SQ)
+   IF (KD(SQ)==3) THEN
+      PE1(SQ) = ED%N_GAS+O%NPC+QQ; O%PWE(QQ) = QE(SQ); O%PWI(QQ) = -PS(SQ)*MODULO(BB-PT(SQ),3); O%PWG(QQ) = QR(SQ)
+      CYCLE
+   ENDIF
+   PE1(SQ) = ED%N_GAS+QQ; IFC = FR(II); O%PWB(QQ) = II; O%PWM(QQ,:) = O%SH(II,:); O%PWS(QQ) = QS(SQ)
+   O%PWY(QQ) = ABS(F%XYZCEN(BB,IFC)-MERGE(M%X(PJ(1,SQ)),MERGE(M%Y(PJ(2,SQ)),M%Z(PJ(3,SQ)),BB==JAXIS),BB==IAXIS))
+   O%PWC(QQ) = -REAL(PS(SQ),EB)*MERGE(0.5_EB/O%PWY(QQ),1._EB,KD(SQ)==1)
+   O%PWR(QQ) = SURFACE(QS(SQ))%ROUGHNESS; O%PWT(QQ) = SURFACE(QS(SQ))%VEL_T(MERGE(AA,AA-1,AA<BB))
+ENDDO
+END SUBROUTINE PLAIN_EDGES
+
+SUBROUTINE PIECE_LAW(IL,IH,LE,KD,ISF)
+! The wall law of a cut piece at edge LE beside wall cells IL and IH (0: none) of its two cells, by the rules of VELOCITY_BC: KD
+! 0 free slip, 1 no slip, 2 the wall model, 3 the stress of VELOCITY_BC itself, for its other conditions and for a tangential
+! velocity beside a normal one; and the SURF of the wall.
+INTEGER, INTENT(IN) :: IL,IH,LE
+INTEGER, INTENT(OUT) :: KD,ISF
+INTEGER :: IW1,IW2,IS1,IS2,IBC
+IW1 = MERGE(IL,IH,IL>0); IW2 = MERGE(IH,IL,IH>0); IS1 = M%WALL(IW1)%SURF_INDEX; IS2 = M%WALL(IW2)%SURF_INDEX; ISF = MAX(IS1,IS2)
+IF (SURFACE(IS2)%SPECIFIED_NORMAL_VELOCITY .OR. SURFACE(IS2)%SPECIFIED_NORMAL_GRADIENT) ISF = IS2
+IF (SURFACE(IS1)%SPECIFIED_NORMAL_VELOCITY .OR. SURFACE(IS1)%SPECIFIED_NORMAL_GRADIENT) ISF = IS1
+IBC = SURFACE(ISF)%VELOCITY_BC_INDEX
+IF (SURFACE(ISF)%ROUGHNESS>2._EB/M%BOUNDARY_PROP1(M%WALL(IW1)%B1_INDEX)%RDN) IBC = NO_SLIP_BC
+IF (IBC==WALL_MODEL_BC .AND. MIN(IL,IH)==0 .AND. .NOT.M%EDGE(LE)%EXTERNAL) IBC = NO_SLIP_BC
+SELECT CASE(IBC)
+   CASE(FREE_SLIP_BC);  KD = 0
+   CASE(NO_SLIP_BC);    KD = 1
+   CASE(WALL_MODEL_BC); KD = 2
+   CASE DEFAULT;        KD = 3
+END SELECT
+IF (SURFACE(ISF)%SPECIFIED_TANGENTIAL_VELOCITY .AND. (SURFACE(ISF)%SPECIFIED_NORMAL_VELOCITY .OR. &
+    SURFACE(ISF)%SPECIES_BC_INDEX/=NO_MASS_FLUX)) KD = 3
+END SUBROUTINE PIECE_LAW
+
+LOGICAL FUNCTION PLAIN_WALL(C,AA,SS)
+! True if side SS (-1 or 1) of axis AA of cell C is on a solid wall. FDS keeps no wall cells at the faces of a guard cell. Across
+! a mesh interface a guard cell has a wall where the cells of the other mesh in the guard cell next to it are all solid (I=1).
+! Where this mesh or the other one ends, and normal to the interface, the cells next to its own cells are asked (I=2), normal to
+! the interface only between cells of one size.
+INTEGER, INTENT(IN) :: C(3),AA,SS
+INTEGER :: D,I,IWC,N1(3),N2(3),NO(3)
+TYPE(EXTERNAL_WALL_TYPE), POINTER :: EW
+TYPE(MESH_TYPE), POINTER :: OM
+PLAIN_WALL = .FALSE.; NO = MIN(MAX(C,1),NB)
+IF (ALL(NO==C)) THEN
+   PLAIN_WALL = SOLID_WALL(M%CELL(M%CELL_INDEX(C(1),C(2),C(3)))%WALL_INDEX(SS*AA))
+ELSEIF (SUM(ABS(C-NO))==1) THEN
+   D = MAXLOC(ABS(C-NO),DIM=1)
+   DO I=MERGE(2,1,AA==D),2
+      N1 = NO
+      IF (I==1) N1(AA) = N1(AA)+SS
+      IF (N1(AA)<1 .OR. N1(AA)>NB(AA)) CYCLE
+      IWC = M%CELL(M%CELL_INDEX(N1(1),N1(2),N1(3)))%WALL_INDEX(SIGN(D,C(D)-NO(D)))
+      IF (IWC==0) CYCLE
+      EW => M%EXTERNAL_WALL(IWC)
+      IF (EW%NOM==0) CYCLE
+      N1 = (/EW%IIO_MIN,EW%JJO_MIN,EW%KKO_MIN/); N2 = (/EW%IIO_MAX,EW%JJO_MAX,EW%KKO_MAX/)
+      IF (I==2) THEN
+         IF (AA==D .AND. ABS(EW%AREA_RATIO-1._EB)>0.01_EB) RETURN
+         IF (SS>0) N1(AA) = N2(AA)
+         N1(AA) = N1(AA)+SS; N2(AA) = N1(AA)
+      ENDIF
+      OM => MESHES(EW%NOM)
+      PLAIN_WALL = ALL(OM%CELL(PACK(OM%CELL_INDEX(N1(1):N2(1),N1(2):N2(2),N1(3):N2(3)),.TRUE.))%SOLID)
+      RETURN
+   ENDDO
+ENDIF
+END FUNCTION PLAIN_WALL
+
+LOGICAL FUNCTION SOLID_WALL(IWC)
+! True if wall cell IWC (0: none) is solid: of a mesh boundary or an OBST.
+INTEGER, INTENT(IN) :: IWC
+SOLID_WALL = .FALSE.
+IF (IWC>0) SOLID_WALL = M%WALL(IWC)%BOUNDARY_TYPE==SOLID_BOUNDARY
+END FUNCTION SOLID_WALL
+
+LOGICAL FUNCTION IS_EDGE(E,TT,NE)
+! True if row E is an edge with gas all around in direction TT at place NE.
+INTEGER, INTENT(IN) :: E,TT,NE(3)
+IS_EDGE = .FALSE.
+IF (E>0 .AND. E<=ED%N_GAS) IS_EDGE = ED%AXIS(E)==TT .AND. ALL(ED%IJK(:,E)==NE)
+END FUNCTION IS_EDGE
+
+INTEGER FUNCTION PLAIN_EDGE(R,S,JW)
+! The place in ST of the shear stress along axis A on plain wall face JW of control volume R, for the volume's low (S=0) or high
+! (S=1) half: at the edge at the wall face's end in that half, of the piece there that bounds R or of the face that FDS
+! computes there; at the other end if that one is closed or bounds another volume; at the face's own edge if both are. -1 if
+! there is none. Of a guard cell only the end on the mesh interface is known here.
+INTEGER, INTENT(IN) :: R,S,JW
+INTEGER :: HT,JJ,C(3),G(3),BB,TT,SS,IWC,IP,IC,JC,LE,QQ
+PLAIN_EDGE = -1; C = WC(:,JW); BB = WX(JW); SS = WS(JW); TT = 6-A-BB
+END_LOOP: DO JJ=0,1
+   IF (JJ==1 .AND. ANY(C<1 .OR. C>NB)) EXIT END_LOOP
+   HT = MERGE(S,1-S,JJ==0); IWC = M%CELL(M%CELL_INDEX(C(1),C(2),C(3)))%WALL_INDEX((2*HT-1)*A)
+   IF (IWC>0) THEN
+      IF (M%WALL(IWC)%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) CYCLE END_LOOP
+   ENDIF
+   G = C; G(A) = C(A)-1+HT
+   SELECT CASE(M%FCVAR(G(1),G(2),G(3),CC_FGSC,A))
+      CASE(CC_SOLID)
+         CYCLE END_LOOP
+      CASE(CC_CUTCFE)
+         IC = M%FCVAR(G(1),G(2),G(3),CC_IDCF,A)
+         DO JC=1,M%CUT_FACE(IC)%NFACE
+            IP = M%CUT_FACE(IC)%FC(JC)
+            IF (IP>0) IP = RW(IP)
+            IF (IP<1 .OR. IP>O%NB) CYCLE
+            QQ = -1; IF (PC(IP,2-HT)==R) QQ = OWN_EDGE(IP,TT,SS)
+            IF (QQ>=0 .AND. (PLAIN_EDGE<0 .OR. IP==I)) PLAIN_EDGE = QQ
+         ENDDO
+         IF (PLAIN_EDGE<0) CYCLE END_LOOP
+      CASE DEFAULT
+         IP = ROW(0,A,G)
+         IF (IP>0 .AND. IP<=O%NB) THEN
+            IF (PC(IP,2-HT)/=R) CYCLE END_LOOP
+            PLAIN_EDGE = OWN_EDGE(IP,TT,SS)
+         ENDIF
+   END SELECT
+   IF (PLAIN_EDGE>=0) RETURN
+   LE = M%CELL(M%CELL_INDEX(C(1),C(2),C(3)))%EDGE_INDEX(4*TT-3+MERGE(HT+SS+1,(SS+1)/2+2*HT,A<BB))
+   IF (LE==0) CYCLE END_LOOP
+   QQ = -SS*MODULO(BB-TT,3)
+   IF (PM(QQ,LE)==0) THEN                              ! the first face that takes the stress here
+      O%NPE = O%NPE+1; PM(QQ,LE) = ED%N_GAS+O%NPC+O%NPE; O%PWE(O%NPE) = LE; O%PWI(O%NPE) = QQ; O%PWG(O%NPE) = 0
+      G(BB) = C(BB)+(SS-1)/2
+      DO JC=1,4
+         IF (IS_EDGE(SE(IP,JC),TT,G)) O%PWG(O%NPE) = SE(IP,JC)
+      ENDDO
+   ENDIF
+   PLAIN_EDGE = PM(QQ,LE)
+   RETURN
+ENDDO END_LOOP
+PLAIN_EDGE = OWN_EDGE(I,TT,SS)
+END FUNCTION PLAIN_EDGE
+
+INTEGER FUNCTION OWN_EDGE(IP,TT,SS)
+! The place in ST of the stress of face IP at its edge of direction TT on a plain wall on side SS; -1 if it has none.
+INTEGER, INTENT(IN) :: IP,TT,SS
+INTEGER :: QQ
+OWN_EDGE = -1
+DO QQ=PQ(IP),PQ(IP+1)-1
+   IF (PT(QQ)==TT .AND. PS(QQ)==SS) OWN_EDGE = PE1(QQ)
+ENDDO
+END FUNCTION OWN_EDGE
+
+REAL(EB) FUNCTION CELL_WIDTH(AX,IC)
+! Size along axis AX of the cells of index IC.
+INTEGER, INTENT(IN) :: AX,IC
+SELECT CASE(AX)
+   CASE(IAXIS); CELL_WIDTH = M%DX(IC)
+   CASE(JAXIS); CELL_WIDTH = M%DY(IC)
+   CASE DEFAULT; CELL_WIDTH = M%DZ(IC)
+END SELECT
+END FUNCTION CELL_WIDTH
 
 SUBROUTINE WALL_SIDES
 ! Per control volume, axis and side: the area AW of its walls projected on that side, by the sign of their area vector's
@@ -9396,12 +9602,12 @@ END SUBROUTINE WALL_SIDES
 
 SUBROUTINE HALF(R,S,AX,WH)
 ! Adds WH times the divergence of the shear stresses along axis AX over the low (S=0) or high (S=1) half of control volume R
-! to the face's list.
+! to the face's list; along the face's own axis with the stresses on the plain walls.
 INTEGER, INTENT(IN) :: R,S,AX
 REAL(EB), INTENT(IN) :: WH
 INTEGER :: J,L,E
 DO J=PP(R),PP(R+1)-1
-   IF (PX(J)==AX) CYCLE
+   IF (PX(J)==AX .OR. (AX==A .AND. PWJ(J))) CYCLE
    L = MERGE(2,4,AX==MODULO(PX(J),3)+1)-S             ! the edge at this side face's end in half S
    E = PE(L,J)
    IF (E==0) E = PE(L+2*S-1,J)
@@ -9410,6 +9616,11 @@ DO J=PP(R),PP(R+1)-1
    ELSE                                               ! neither end has an edge
       CALL EDGE_MEAN(R,6-AX-PX(J),WH*REAL(2*PD(J)-1,EB)*PAR(J)/VR(R))
    ENDIF
+ENDDO
+IF (AX/=A) RETURN
+DO J=WP(R),WP(R+1)-1
+   IF (WX(J)==AX .OR. (TWO_D .AND. 6-AX-WX(J)/=JAXIS)) CYCLE
+   CALL ADD(PLAIN_EDGE(R,S,J),WH*REAL(WS(J),EB)*WA(J)/VR(R))
 ENDDO
 END SUBROUTINE HALF
 
@@ -9447,16 +9658,22 @@ SAME_EDGE = ED%SEG(E1,1)<ED%SEG(E2,2) .AND. ED%SEG(E2,1)<ED%SEG(E1,2)
 END FUNCTION SAME_EDGE
 
 SUBROUTINE ADD(E,WE)
-! Adds weight WE of edge E to the face's list.
+! Adds weight WE of edge E to the face's list; for an edge on a plain wall beside the face, of the stress there.
 INTEGER, INTENT(IN) :: E
 REAL(EB), INTENT(IN) :: WE
-IF (MK(E)==0) THEN
+INTEGER :: E1,QQ
+E1 = E
+DO QQ=PQ(I),PQ(I+1)-1
+   IF (IS_EDGE(E,PT(QQ),PJ(:,QQ))) E1 = PE1(QQ)
+ENDDO
+IF (E1<1) RETURN
+IF (MK(E1)==0) THEN
    IF (K==SIZE(VE)) THEN
       VE = [VE,VE]; VV = [VV,VV]
    ENDIF
-   K = K+1; MK(E) = K; VE(K) = E; VV(K) = 0._EB
+   K = K+1; MK(E1) = K; VE(K) = E1; VV(K) = 0._EB
 ENDIF
-VV(MK(E)) = VV(MK(E))+WE
+VV(MK(E1)) = VV(MK(E1))+WE
 END SUBROUTINE ADD
 
 REAL(EB) FUNCTION RDS(IFC,AX,NL,NU)
@@ -19909,6 +20126,7 @@ TNOW = T
 TNOW = CURRENT_TIME()
 
 IF (PERIODIC_TEST>=31 .AND. PERIODIC_TEST<=37) O3E_TEST_TIME = T
+IF (CC_O3E) CALL CC_O3E_SLIDING_WALLS(T,NM)
 PRE_GHOST = .FALSE.; IF (PRESENT(USE_OM_VEL_CF)) PRE_GHOST = USE_OM_VEL_CF
 IF (APPLY_TO_ESTIMATED_VARIABLES) THEN
    UU   => US
@@ -21285,7 +21503,8 @@ REAL(EB), POINTER, CONTIGUOUS :: WCA(:),WCN(:,:),SW(:,:),GV(:),SHV(:,:),H1(:),BE
 REAL(EB) :: DCB,DBC,MC,DC,G(3),H(3),U(3),S,RS,QF,RL,RU,GDT,GLO,GE,FE
 INTEGER, POINTER, CONTIGUOUS :: MJI(:,:),MFB(:)
 REAL(EB), POINTER, CONTIGUOUS :: MJR(:,:),MJS(:,:),MFS(:,:),MUD(:),DR(:),RDS(:)
-REAL(EB) :: Y_PLUS
+REAL(EB), POINTER, CONTIGUOUS :: TM1(:)
+REAL(EB) :: Y_PLUS,SF,UT
 M => MESHES(NM)
 M%FV%O3%DT = DT                                  ! also for O3E_REDISTRIBUTE on a mesh without faces of the region
 IF (M%FV%O3%NB==0) RETURN
@@ -21450,6 +21669,25 @@ DO I=1,NG
    DBC = (UP(EP(I,2))+WA(I,2)*(UP(ENB(I,2))-UP(EP(I,2)))-UP(EP(I,1))-WA(I,1)*(UP(ENB(I,1))-UP(EP(I,1))))*RD(I,2)
    ST(I) = (EMW(I,1)*MU1(ECL(I,1))+EMW(I,2)*MU1(ECL(I,2))+EMW(I,3)*MU1(ECL(I,3))+EMW(I,4)*MU1(ECL(I,4)))*(DCB+DBC)
 ENDDO
+! The shear stress at the edges on plain walls: of a cut piece the wall law of VELOCITY_BC with its own velocity, less that of a
+! sliding wall, at its own distance; for the other faces the stress of VELOCITY_BC, or that of the row there where it sets none.
+LH => M%FV%O3%LH; N1 = M%FV%O3%NPN; N2 = M%FV%O3%NPC
+ASSOCIATE (PWB=>M%FV%O3%PWB,PWM=>M%FV%O3%PWM,PWC=>M%FV%O3%PWC,PWU=>M%FV%O3%PWU,PWY=>M%FV%O3%PWY,PWR=>M%FV%O3%PWR, &
+           PWE=>M%FV%O3%PWE,PWI=>M%FV%O3%PWI,PWG=>M%FV%O3%PWG)
+DO L=1,N1
+   ST(NG+L) = PWC(L)*(MU1(PWM(L,1))+MU1(PWM(L,2)))*(UP(PWB(L))-PWU(L))
+ENDDO
+IF (N2>N1) TM1(1:SIZE(M%TMP)) => M%TMP
+DO L=N1+1,N2
+   I = PWB(L); RS = 0.5_EB*(RH1(LH(I,1))+RH1(LH(I,2))); S = UP(I)-PWU(L)
+   J = MIN(I_MAX_TEMP,NINT(0.5_EB*(TM1(LH(I,1))+TM1(LH(I,2)))))
+   CALL WALL_MODEL(SF,UT,Y_PLUS,MU_RSQMW_Z(J,1)/(RSQ_MW_Z(1)*RS),PWR(L),PWY(L),S)
+   ST(NG+L) = PWC(L)*RS*UT**2*SIGN(1._EB,S)
+ENDDO
+DO L=1,M%FV%O3%NPE
+   ST(NG+N2+L) = MERGE(M%EDGE(PWE(L))%TAU(PWI(L)),ST(PWG(L)),M%EDGE(PWE(L))%OMEGA(PWI(L))>-1.E5_EB)
+ENDDO
+END ASSOCIATE
 ! Per control volume: viscosity, divergence, velocity derivative along each axis, and normal viscous stresses.
 MIX => M%FV%O3%MIX; GPTR => M%FV%O3%GPTR; GIX => M%FV%O3%GIX; GW => M%FV%O3%GW
 TN => M%FV%O3%TN; NC = M%FV%O3%NC; MUC => M%FV%O3%MUC
@@ -21490,7 +21728,7 @@ CALL O3E_WALL_FACES(NMJ,NMV,NMF,SIZE(M%FV%O3%MEJ),M%FV%O3%MFA,M%FV%O3%MFP,M%FV%O
                     MVD,MFS)
 END ASSOCIATE
 F => M%FV%O3%F; NIX => M%FV%O3%NIX; WT => M%FV%O3%WT; VPTR => M%FV%O3%VPTR
-VED => M%FV%O3%VED; VW => M%FV%O3%VW; LH => M%FV%O3%LH; KW => M%FV%O3%KW; XF => M%FV%O3%XF
+VED => M%FV%O3%VED; VW => M%FV%O3%VW; KW => M%FV%O3%KW; XF => M%FV%O3%XF
 ! The force on each face: convective term, minus the viscous stresses over the density, plus the
 ! body force along the line between its two cells' centroids (O3E_BUILD_BODY): gravity times the background less the
 ! local density, GLO on the low cell's part of the line and GE on the high cell's, minus the direct force FE, over the
@@ -22121,6 +22359,32 @@ DO I=N+1,N+MESHES(NM)%FV%O3%NRW
    UWC(I,:) = W*NJ(I,:)+MAX(W,BT(I)*W)*TJ(I,:)
 ENDDO
 END SUBROUTINE CC_O3E_WALL_VELOCITY
+
+
+SUBROUTINE CC_O3E_SLIDING_WALLS(T,NM)
+! Called by CC_VELOCITY_BC: for the cut pieces beside a plain wall whose SURF slides, the wall's speed at time T along the piece's
+! axis, by the ramp of VELOCITY_BC.
+USE MATH_FUNCTIONS, ONLY: EVALUATE_RAMP
+REAL(EB), INTENT(IN) :: T
+INTEGER, INTENT(IN) :: NM
+INTEGER :: L,N
+REAL(EB) :: TSI,FR(0:N_SURF)
+TYPE(SURFACE_TYPE), POINTER :: SF
+TYPE(CC_O3E_TYPE), POINTER :: O
+O => MESHES(NM)%FV%O3
+IF (O%NPC==0 .OR. .NOT.ANY(SURFACE(0:N_SURF)%SPECIFIED_TANGENTIAL_VELOCITY)) RETURN
+FR = 0._EB
+DO N=0,N_SURF
+   SF => SURFACE(N)
+   IF (.NOT.SF%SPECIFIED_TANGENTIAL_VELOCITY) CYCLE
+   TSI = T-SF%T_IGN
+   IF (ABS(SF%T_IGN-T_BEGIN)<=SPACING(SF%T_IGN) .AND. SF%RAMP(TIME_VELO)%INDEX>=1) TSI = T
+   FR(N) = EVALUATE_RAMP(TSI,SF%RAMP(TIME_VELO)%INDEX,TAU=SF%RAMP(TIME_VELO)%TAU)
+ENDDO
+DO L=1,O%NPC
+   O%PWU(L) = FR(O%PWS(L))*O%PWT(L)
+ENDDO
+END SUBROUTINE CC_O3E_SLIDING_WALLS
 
 
 FUNCTION CFACE_WALL_VELOCITY(UN,NVEC,UVW,NM,ICFA) RESULT(UW)
