@@ -1323,7 +1323,7 @@ TYPE CC_CUTFACE_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) ::      XCENLOW !< Centroid position for cut-cells in low side. (IAXIS:KAXIS,1:NFACE)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) ::     XCENHIGH !< Centroid position for cut-cells in high side. (IAXIS:KAXIS,1:NFACE)
    INTEGER,  ALLOCATABLE, DIMENSION(:,:,:)::         JDH !< Index matrix per cutface in H Poisson matrix.
-   REAL(EB) :: FV=0._EB,FV_B=0._EB                       !< Momentum RHS and baroclinic torque in Cartesian face.
+   REAL(EB) :: FV=0._EB                                  !< Momentum RHS in Cartesian face.
    REAL(EB) :: ALPHA_CF=1._EB                            !< Area fraction for all gas cut-faces in a given cartesian face.
    REAL(EB) :: VEL_CF=0._EB,VEL_CRT=0._EB                !< Average cut-face velocity, cartesian velocity containers.
 
@@ -1854,6 +1854,88 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: UR      !< There, each face's velocity less that motion, per stage (m/s)
 END TYPE CC_O3E_TYPE
 
+INTEGER, PARAMETER :: MRP_W1=1,MRP_W=2,MRP_Q=3,MRP_QF=4,MRP_QC=5,MRP_BF=6,MRP_BC=7,MRP_PH=8,MRP_PN=9,MRP_GO=10,MRP_GN=11, &
+                      MRP_GC=12,MRP_N=12   !< Lists of MRP: walls with a whole face, all walls, then MQ to MGC in their order.
+
+!> \brief Lists of the loops of one stage over the cut faces, RC faces and mesh interfaces of one mesh. CC_SET_STAGE_LISTS
+!> builds them at first use; GET_RCFACES_H, repeated when obstructions change, asks for new ones. A place is an index in an
+!> array taken as one column. H, KRES, F and F_B have one shape, U, V, W and RHO one each.
+
+TYPE CC_STAGE_LIST_TYPE
+   LOGICAL :: READY = .FALSE.                       !< The lists fit the present wall types.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GP      !< FACE rows of the gas pieces of this mesh's cut faces.
+   ! Baroclinic force. Faces: pieces of cut faces, then RC faces by axis.
+   INTEGER :: NBC = 0                               !< Number of cells beside the faces that are parts of cut cells.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: BC      !< (:,1:2) cells beside the faces: place in H; CV row or place in RHO.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: BCV     !< (:,1:3) density, its inverse and rho*(H-K) of each, per stage.
+   INTEGER :: BFP(0:4) = 0                          !< Last piece, then last RC face of each axis.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: BF      !< (:,1:3) FACE row or place in F_B; cells below and above in BC.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: BFW     !< (:,1:3) weights of the two densities; inverse distance (1/m).
+   INTEGER :: BZP(0:3) = 0                          !< Last RC face of each axis at a wall that takes no force.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: BZ      !< Place of each in F_B.
+   ! Projection
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PI      !< FACE rows of the in-boundary pieces.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: PG      !< (:,1:3) gas pieces: FACE row; places in H below and above.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: PGW     !< (:,1:2) inverse distance (1/m), 0 at a wall; area (m2).
+   INTEGER :: PCP(0:3) = 0                          !< Last cut face of each axis.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PC      !< Place of its Cartesian face in the velocity component.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PCR     !< (0:) last piece of each in PG.
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: PCA     !< Area of the Cartesian face (m2).
+   INTEGER :: PRP(0:3) = 0                          !< Last RC face of each axis.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: PR      !< (:,1:3) RC faces: place in the velocity; in H below and above.
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: PRW     !< Inverse distance (1/m), 0 at a wall.
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: PRU     !< Velocity at the start of the corrector (m/s).
+   INTEGER :: SFP(0:3) = 0                          !< Last solid face of each axis.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SF      !< Place of each in the velocity component.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SC      !< Places of the solid cells in H.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GH      !< Places in H of the parts of cut cells, by CV row.
+   ! Faces of the cut cells (CC_CUTCELL_SUMS)
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: CI      !< (:,1:5) cut cells: I, J, K; CV row of the first part; pressure row.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CIW     !< (:,1:8) outward areas of their whole gas faces, below and above by axis
+                                                    !< (m2); gas volume; the same, or 0 without a CV row (m3).
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CFP     !< (0:) last piece of each in CF.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CF      !< FACE rows of their pieces, in-boundary ones too.
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: CFA     !< Outward area of each (m2).
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: CS      !< Sum over the faces of each cut cell, per use.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CG      !< Cut cells with a CV row.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CPP     !< (0:) last part of each cut cell in CP.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CP      !< CV rows of their parts.
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: CPV     !< Volume of each (m3).
+   ! Check of the pressure (CC_PRESSURE_RESIDUAL)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: GF      !< Force on each FACE row with the new pressure (m/s2).
+   INTEGER :: CLP(0:3) = 0                          !< Last closed face of each axis.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CL      !< Place of each in F.
+   INTEGER :: DWP(0:3) = 0                          !< Last RC face on a solid domain side, beside a whole cell, of each axis.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: DW      !< (:,1:2) places in H of the cells below and above; the first is that in F.
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: DWW     !< Inverse distance of the two (1/m).
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: NR      !< Places in H of the cells without a check.
+   ! Faces of the neighbors that are cut faces: neighbor NN and axis AX are entry 3*(NN-1)+AX of the pointer.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RSP     !< (0:) last face of each.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RS      !< Place in the neighbor's velocity component.
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RSW     !< Inverse of the gas area fraction.
+   ! Matching at interpolated walls, in runs of walls of one side and one mesh across; in a run the walls with a whole
+   ! face come first, then those with a cut face.
+   INTEGER :: NMR = 0                               !< Number of runs.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MR      !< (1:4,:) mesh across; axis; the steps in J and K of its arrays.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MRP     !< (:,0:) last entry of each run in each list below, by the MRP_ indices.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MW      !< (:,1:5) walls: wall index; places in the velocity (a cut face: its
+                                                    !< first FACE row) and in F; first and last face across in MQ.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MWW     !< (:,1:2) area of the faces across (m2); weight of their force.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MWV     !< (:,1:4) means across and own values, plain and linked, per stage.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MQ      !< (:,1:2) faces across: the two factors of the area.
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MQV     !< Their values, per sum.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MQF     !< (:,1:2) those that are whole: entry of MQ, place across.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MQC     !< (:,1:2) those that are pieces: entry of MQ, halo row.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MBF     !< (:,1:2) whole faces across that take the mean: place, wall in MW.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MBC     !< (:,1:2) pieces across that take the mean: halo row, wall in MW.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MPH     !< (:,1:3) own pieces with a partner: FACE row, wall in MW, halo row.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MPN     !< (:,1:2) own pieces without one: FACE row, wall in MW.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MGO     !< (:,1:2) ghost cells with one whole cell across: wall index, place.
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MGN     !< (:,1:3) the others: wall index; first and last cell across in MGC.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MGC     !< Place of each cell across.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MGA     !< (:,1:6) gas area fractions of its faces, above and below by axis.
+END TYPE CC_STAGE_LIST_TYPE
+
 !> \brief Mesh-owned finite-volume container for the unstructured active region.
 
 TYPE CC_FV_TYPE
@@ -1863,6 +1945,7 @@ TYPE CC_FV_TYPE
    TYPE(CC_FV_EDGE_TYPE) :: EDGE
    TYPE(CC_SKEW_TYPE)  :: SK
    TYPE(CC_O3E_TYPE)   :: O3
+   TYPE(CC_STAGE_LIST_TYPE) :: LST
 END TYPE CC_FV_TYPE
 
 !> \brief CV merge proposal SoA (ALLGATHER).
