@@ -328,6 +328,9 @@ TYPE O3E_CELL_WALL_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MJ      !< Those CFACEs, as rows of the wall velocity lists
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MA      !< Their areas (m2)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MN      !< (:,3) their area vectors (m2)
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MT      !< (2,:) GEOM and triangle of those of the mesh's own cells
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MX      !< (3,:) their centroids
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: NF      !< Records placed so far in each cell's list
 END TYPE O3E_CELL_WALL_TYPE
 TYPE(O3E_CELL_WALL_TYPE), SAVE, ALLOCATABLE, DIMENSION(:), TARGET :: O3E_CW
 !< CC_O3E setup only (O3E_BUILD_ARMS to O3E_CORNER_LISTS): per mesh, the segments and the samples of the corner term.
@@ -5065,7 +5068,7 @@ DO KK=EWC%KKO_MIN,EWC%KKO_MAX
                IF (FILL) THEN
                   L%MQ(N(MRP_Q),:) = (/CFO%AREA(JCF),1._EB/); L%MQC(N(MRP_QC),:) = (/N(MRP_Q),IR/)
                ENDIF
-               IF (EWC%AREA_RATIO<=0.9_EB .OR. CC_O3E) CYCLE
+               IF (EWC%AREA_RATIO<=0.9_EB .OR. (CC_O3E .AND. CC_GRID_WALL_CONFORMS(NM,IW))) CYCLE
                N(MRP_BC) = N(MRP_BC)+1; IF (FILL) L%MBC(N(MRP_BC),:) = (/IR,N(MRP_W)/)
             ENDDO
          ELSE
@@ -6675,7 +6678,13 @@ SUBROUTINE O3E_CELL_WALLS
 ! next to a mesh of another cell size it sees the walls of its own volume. The mesh that holds the cell (its image across
 ! a periodic boundary) tells whether the cell lies in an OBST there and sends its moving CFACEs, which take rows after
 ! CFV's in the wall velocity lists, whose normal velocity that mesh sends per stage.
-INTEGER, PARAMETER :: NWR=17
+! Beside a mesh of another cell size the cell there is another cell. A guard cell then takes its moving walls too from its
+! own in-boundary cut faces, and asks for each the velocity row of the nearest CFACE of the same triangle there.
+INTEGER, PARAMETER :: NWR=17,NWA=9
+INTEGER :: LL,JF
+LOGICAL :: INOB
+INTEGER, ALLOCATABLE :: NWL(:)
+REAL(EB), ALLOCATABLE :: AWL(:)
 INTEGER :: NM,NO,ICC,I,J,K,L,N,NS,NR,P,NG,NC(3)
 INTEGER, ALLOCATABLE :: DEST(:),SL(:),MJ(:),XWS(:,:)
 REAL(EB) :: X(3),SH(3),LO(3),HI(3)
@@ -6691,12 +6700,16 @@ PER = (/PERIODIC_DOMAIN_X,PERIODIC_DOMAIN_Y,PERIODIC_DOMAIN_Z/)
 N = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    N = N+MESHES(NM)%N_GCCUTCELL_MESH
+   DO ICC=MESHES(NM)%N_CUTCELL_MESH+1,MESHES(NM)%N_CUTCELL_MESH+MESHES(NM)%N_GCCUTCELL_MESH
+      N = N+SIZE(MESHES(NM)%CUT_CELL(ICC)%FACE_LIST,2)
+   ENDDO
 ENDDO
-ALLOCATE(SB(6,MAX(1,N)),DEST(MAX(1,N))); NS = 0
+ALLOCATE(SB(NWA,MAX(1,N)),DEST(MAX(1,N))); NS = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); O => M%FV%O3; CW => O3E_CW(NM); NG = M%N_CUTCELL_MESH+M%N_GCCUTCELL_MESH
    ! The mesh's own cut cells.
    ALLOCATE(SL(SIZE(M%BOUNDARY_PROP1)),CW%CA(5,NG),CW%MP(NG+1),CW%MJ(SIZE(O%CFV)),CW%MA(SIZE(O%CFV)),CW%MN(SIZE(O%CFV),3))
+   ALLOCATE(CW%MT(2,SIZE(O%CFV)),CW%MX(3,SIZE(O%CFV)),CW%NF(NG)); CW%NF = 0
    SL = 0; SL(O%CFV) = (/(J,J=1,SIZE(O%CFV))/); CW%CA = 0._EB; CW%MP = 0; P = 1
    DO ICC=1,M%N_CUTCELL_MESH
       CW%MP(ICC) = P
@@ -6713,6 +6726,8 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             IF (SL(M%CFACE(I)%B1_INDEX)==0 .OR. M%CFACE(I)%AREA<=0._EB) CYCLE   ! at rest or no area
             N = M%CUT_FACE(CC%FACE_LIST(4,L))%FC(CC%FACE_LIST(5,L))
             CW%MJ(P) = SL(M%CFACE(I)%B1_INDEX); CW%MA(P) = M%CFACE(I)%AREA
+            CW%MT(:,P) = M%CUT_FACE(CC%FACE_LIST(4,L))%BODTRI(1:2,CC%FACE_LIST(5,L))
+            CW%MX(:,P) = M%CUT_FACE(CC%FACE_LIST(4,L))%XYZCEN(IAXIS:KAXIS,CC%FACE_LIST(5,L))
             CW%MN(P,:) = M%FV%FACE%AREA(N)*M%FV%FACE%NVEC(:,N); P = P+1
          ENDDO
       ENDDO
@@ -6733,10 +6748,27 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       ENDDO
       IF (NO==0) CYCLE                                       ! outside the domain
       CW%CA(:,ICC) = GUARD_WALLS(M,ICC)
-      NS = NS+1; SB(:,NS) = (/REAL(NO,EB),X,REAL(NM,EB),REAL(ICC,EB)/); DEST(NS) = PROCESS(NO)
+      NS = NS+1; SB(:,NS) = (/REAL(NO,EB),X,REAL(NM,EB),REAL(ICC,EB),0._EB,0._EB,0._EB/); DEST(NS) = PROCESS(NO)
+      IF (.NOT.OTHER_SIZE(MESHES(NO))) CYCLE
+      SB(7,NS) = -1._EB                                      ! only whether it lies in an OBST; then one request per wall
+      IF (CW%CA(1,ICC)<=0._EB) CYCLE
+      ASSOCIATE (CC=>M%CUT_CELL(ICC))
+      DO J=1,CC%NCELL
+         DO K=2,CC%CCELEM(1,J)+1
+            LL = CC%CCELEM(K,J)
+            IF (CC%FACE_LIST(1,LL)/=CC_FTYPE_CFINB) CYCLE
+            ASSOCIATE (CF=>M%CUT_FACE(CC%FACE_LIST(4,LL)))
+            JF = CC%FACE_LIST(5,LL)
+            IF (CF%AREA(JF)<=0._EB) CYCLE
+            NS = NS+1; DEST(NS) = PROCESS(NO)
+            SB(:,NS) = (/REAL(NO,EB),CF%XYZCEN(IAXIS:KAXIS,JF)+SH,REAL((/NM,ICC,LL,CF%BODTRI(1:2,JF)/),EB)/)
+            END ASSOCIATE
+         ENDDO
+      ENDDO
+      END ASSOCIATE
    ENDDO
 ENDDO
-CALL EXCHANGE(6)
+CALL EXCHANGE(NWA)
 
 ! The mesh that holds each requested cell answers with a record of whether the cell lies in an OBST there and the number
 ! of its moving CFACEs, then one per moving CFACE: its place in CFV and mesh, area, area vector, normal, jet and the normal
@@ -6744,13 +6776,25 @@ CALL EXCHANGE(6)
 N = 0
 DO K=1,NR
    ICC = OWNER_CELL(K); N = N+1
-   IF (ICC>0) N = N+O3E_CW(NINT(RB(1,K)))%MP(ICC+1)-O3E_CW(NINT(RB(1,K)))%MP(ICC)
+   IF (RB(7,K)>0._EB) N = N+1
+   IF (ICC>0 .AND. RB(7,K)==0._EB) N = N+O3E_CW(NINT(RB(1,K)))%MP(ICC+1)-O3E_CW(NINT(RB(1,K)))%MP(ICC)
 ENDDO
 DEALLOCATE(SB,DEST); ALLOCATE(SB(NWR,MAX(1,N)),DEST(MAX(1,N))); SB = 0._EB; NS = 0
 DO K=1,NR
    NO = NINT(RB(1,K)); CW => O3E_CW(NO); O => MESHES(NO)%FV%O3; ICC = OWNER_CELL(K); NM = NINT(RB(5,K))
-   NS = NS+1; DEST(NS) = PROCESS(NM); SB(1:2,NS) = RB(5:6,K); SB(3,NS) = MERGE(1._EB,0._EB,ICC<0)
+   IF (RB(7,K)<=0._EB) INOB = ICC<0                          ! the request of a cell comes before those of its walls
+   NS = NS+1; DEST(NS) = PROCESS(NM); SB(1:2,NS) = RB(5:6,K); SB(3,NS) = MERGE(1._EB,0._EB,INOB)
+   SB(4,NS) = RB(7,K)
+   IF (RB(7,K)>0._EB) THEN                                   ! one wall of a cell of another size
+      IF (INOB) CYCLE
+      J = NEAREST_WALL(K); IF (J<1) CYCLE
+      SB(5,NS) = 1._EB; NS = NS+1; DEST(NS) = PROCESS(NM)
+      SB(:,NS) = (/RB(5:6,K),REAL(CW%MJ(J),EB),REAL(NO,EB),CW%MA(J),CW%MN(J,:),O%NJ(CW%MJ(J),:),O%TJ(CW%MJ(J),:), &
+                   O%NT(CW%MJ(J),:)/)
+      CYCLE
+   ENDIF
    IF (ICC<1) CYCLE                                          ! not cut there, or in an OBST
+   IF (RB(7,K)<0._EB) CYCLE                                  ! a cell of another size: its walls are asked for one by one
    SB(5,NS) = REAL(CW%MP(ICC+1)-CW%MP(ICC),EB)
    DO J=CW%MP(ICC),CW%MP(ICC+1)-1
       NS = NS+1; DEST(NS) = PROCESS(NM)
@@ -6761,12 +6805,27 @@ ENDDO
 CALL EXCHANGE(NWR)
 
 ! Each mesh: no walls for a guard cut cell in an OBST, and the moving CFACEs as rows after CFV's, in the order of the cells.
+ALLOCATE(NWL(LOWER_MESH_INDEX:UPPER_MESH_INDEX),AWL(LOWER_MESH_INDEX:UPPER_MESH_INDEX)); NWL = 0; AWL = 0._EB
 K = 1
 DO WHILE (K<=NR)
    CW => O3E_CW(NINT(RB(1,K))); ICC = NINT(RB(2,K)); N = NINT(RB(5,K))
    IF (RB(3,K)>0._EB) CW%CA(:,ICC) = 0._EB
-   CW%MP(ICC+1) = N; K = K+1+N
+   LL = NINT(RB(4,K))
+   IF (LL>0 .AND. N==0 .AND. RB(3,K)<=0._EB) THEN            ! a wall for which no moving CFACE was found
+      NM = NINT(RB(1,K)); JF = MESHES(NM)%CUT_CELL(ICC)%FACE_LIST(5,LL)
+      ASSOCIATE (CF=>MESHES(NM)%CUT_FACE(MESHES(NM)%CUT_CELL(ICC)%FACE_LIST(4,LL)))
+      IF (SURFACE(CF%SURF_INDEX(JF))%SPECIES_BC_INDEX/=NO_MASS_FLUX .OR. ANY(SURFACE(CF%SURF_INDEX(JF))%LEAK_PATH>0)) THEN
+         NWL(NM) = NWL(NM)+1; AWL(NM) = AWL(NM)+CF%AREA(JF)
+      ENDIF
+      END ASSOCIATE
+   ENDIF
+   CW%MP(ICC+1) = CW%MP(ICC+1)+N; K = K+1+N
 ENDDO
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   IF (NWL(NM)>0) WRITE(LU_ERR,'(A,I0,A,I0,A,ES9.2,A)') 'WARNING: CC_O3E, mesh ',NM,': ',NWL(NM), &
+      ' moving GEOM walls (',AWL(NM),' m2) in guard cells beside another cell size find no CFACE and are taken at rest.'
+ENDDO
+DEALLOCATE(NWL,AWL)
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); O => M%FV%O3; CW => O3E_CW(NM); NG = M%N_CUTCELL_MESH+M%N_GCCUTCELL_MESH
    DO ICC=M%N_CUTCELL_MESH+1,NG
@@ -6782,11 +6841,18 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
 ENDDO
 K = 1
 DO WHILE (K<=NR)
-   NM = NINT(RB(1,K)); CW => O3E_CW(NM); O => MESHES(NM)%FV%O3; ICC = NINT(RB(2,K)); N = CW%MP(ICC+1)-CW%MP(ICC)
+   NM = NINT(RB(1,K)); CW => O3E_CW(NM); O => MESHES(NM)%FV%O3; ICC = NINT(RB(2,K)); N = NINT(RB(5,K))
    DO J=1,N
-      P = CW%MP(ICC)+J-1; L = CW%MJ(P)
+      P = CW%MP(ICC)+CW%NF(ICC); CW%NF(ICC) = CW%NF(ICC)+1; L = CW%MJ(P)
       CW%MA(P) = RB(5,K+J); CW%MN(P,:) = RB(6:8,K+J)
       O%NJ(L,:) = RB(9:11,K+J); O%TJ(L,:) = RB(12:14,K+J); O%NT(L,:) = RB(15:17,K+J)
+      LL = NINT(RB(4,K))
+      IF (LL>0) THEN                                         ! the guard cell's own face
+         ASSOCIATE (F=>MESHES(NM)%FV%FACE,CF=>MESHES(NM)%CUT_FACE(MESHES(NM)%CUT_CELL(ICC)%FACE_LIST(4,LL)))
+         JF = MESHES(NM)%CUT_CELL(ICC)%FACE_LIST(5,LL); I = CF%FC(JF)
+         CW%MA(P) = CF%AREA(JF); CW%MN(P,:) = F%AREA(I)*F%NVEC(:,I)
+         END ASSOCIATE
+      ENDIF
       O%XWS(:,L-SIZE(O%CFV)) = (/NINT(RB(4,K+J)),NINT(RB(3,K+J))/)
    ENDDO
    K = K+1+N
@@ -6796,8 +6862,46 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ALLOCATE(O%BT(SIZE(O%NJ,1))); O%BT = MERGE(1._EB,0._EB,ANY(ABS(O%NT-O%NJ)>TWO_EPSILON_EB,DIM=2))
 ENDDO
 DEALLOCATE(SB,DEST,RB)
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   DEALLOCATE(O3E_CW(NM)%MT,O3E_CW(NM)%MX,O3E_CW(NM)%NF)
+ENDDO
 
 CONTAINS
+
+LOGICAL FUNCTION OTHER_SIZE(MO)
+! Guard cell NC of mesh M, with its centre at X in mesh MO: the cells there have another size.
+TYPE(MESH_TYPE), INTENT(IN) :: MO
+REAL(EB) :: D(3),D2(3)
+D = (/M%DX(NC(IAXIS)),M%DY(NC(JAXIS)),M%DZ(NC(KAXIS))/)
+D2 = (/MO%DX(COUNT(MO%X(0:MO%IBAR)<=X(IAXIS))),MO%DY(COUNT(MO%Y(0:MO%JBAR)<=X(JAXIS))), &
+       MO%DZ(COUNT(MO%Z(0:MO%KBAR)<=X(KAXIS)))/)
+OTHER_SIZE = ANY(ABS(D2-D)>ALIGNMENT_TOLERANCE*D)
+END FUNCTION OTHER_SIZE
+
+INTEGER FUNCTION NEAREST_WALL(KR)
+! The place in the lists of O3E_CW of the moving CFACE nearest to the point of request KR, of those of its triangle in
+! the cell that holds the point and in the cells around it; 0 if there is none.
+INTEGER, INTENT(IN) :: KR
+INTEGER :: NN(3),II,JJ,KK,Q,IC
+REAL(EB) :: DS,DM
+TYPE(MESH_TYPE), POINTER :: MO
+MO => MESHES(NINT(RB(1,KR))); NEAREST_WALL = 0; DM = HUGE(1._EB)
+NN = (/COUNT(MO%X(0:MO%IBAR)<RB(2,KR)),COUNT(MO%Y(0:MO%JBAR)<RB(3,KR)),COUNT(MO%Z(0:MO%KBAR)<RB(4,KR))/)
+DO KK=MAX(1,NN(KAXIS)-1),MIN(MO%KBAR,NN(KAXIS)+1)
+   DO JJ=MAX(1,NN(JAXIS)-1),MIN(MO%JBAR,NN(JAXIS)+1)
+      DO II=MAX(1,NN(IAXIS)-1),MIN(MO%IBAR,NN(IAXIS)+1)
+         IC = MO%CCVAR(II,JJ,KK,CC_IDCC); IF (IC<1) CYCLE
+         DO Q=CW%MP(IC),CW%MP(IC+1)-1
+            IF (ANY(CW%MT(:,Q)/=NINT(RB(8:9,KR)))) CYCLE
+            DS = SUM((CW%MX(:,Q)-RB(2:4,KR))**2)
+            IF (DS<DM) THEN
+               DM = DS; NEAREST_WALL = Q
+            ENDIF
+         ENDDO
+      ENDDO
+   ENDDO
+ENDDO
+END FUNCTION NEAREST_WALL
 
 SUBROUTINE EXCHANGE(NWX)
 ! The records SB(1:NWX,1:NS) to the processes DEST; those for this process go after the received ones in RB(:,1:NR).
@@ -7248,7 +7352,7 @@ SUBROUTINE O3E_BUILD_S
 ! two meshes that hold its faces can be four cells apart: each mesh works with the meshes of its cell sizes up to
 ! REACH cells away, neighbours of FDS's or not (NEIGHBOR_SEPARATION_DISTANCE can be shorter).
 TYPE O3E_SB_TYPE
-   INTEGER :: OFF(3)=0,NP=0,NID=0,NN=0,NE=0,NLC=0
+   INTEGER :: OFF(3)=0,NG(3)=0,NP=0,NID=0,NN=0,NE=0,NLC=0
    INTEGER, ALLOCATABLE :: CM(:),COF(:,:),CBA(:,:),BP(:),R1P(:),R1(:),NPT(:),NM1(:),SMALL(:),MPL(:),LCC(:,:),LCI(:,:,:)
    REAL(EB), ALLOCATABLE :: PR(:,:),KID(:,:),XM(:,:),MS(:),MW(:),KAP(:),CS(:),RR(:),FF(:),RW(:,:),MKY(:,:)
    LOGICAL, ALLOCATABLE :: BLT(:)
@@ -7258,7 +7362,7 @@ TYPE(O3E_SB_TYPE), POINTER :: ZM
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FACE_TYPE), POINTER :: F
 TYPE(CC_O3E_TYPE), POINTER :: O
-INTEGER :: NM,NO,I,J,K,L,P,Q,QQ,QP,R,AX,AP,NR,NS,NT,NQS,ID,JD,NN,NE,NG(3),N(3),NQ(3),K4(4),KS(4),G(3),GH(3),NBM(3),NLD(3)
+INTEGER :: NM,NO,I,J,K,L,P,Q,QQ,QP,R,AX,AP,NR,NS,NT,NQS,ID,JD,NN,NE,N(3),NQ(3),K4(4),KS(4),G(3),GH(3),NBM(3)
 INTEGER, PARAMETER :: REACH=4
 INTEGER, ALLOCATABLE :: P4(:,:),PS(:),ORD(:),MK(:),IT(:,:),HM(:),OPR(:)
 REAL(EB), ALLOCATABLE :: W4(:,:),SS(:,:),SBF(:,:),RBF(:,:),EK(:,:),QB(:,:)
@@ -7269,18 +7373,17 @@ PER = (/PERIODIC_DOMAIN_X,PERIODIC_DOMAIN_Y,PERIODIC_DOMAIN_Z/); PL = (/XF_MAX-X
 ALLOCATE(Z(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
 ! The lattice: each mesh's offset on it, and the meshes with its cell sizes up to REACH cells away; then their processes,
 ! the peers of the exchanges here (each mesh is within reach of the meshes within its reach).
-CALL MESH_CELLS(LOWER_MESH_INDEX,D0); NG = NINT((/XF_MAX-XS_MIN,YF_MAX-YS_MIN,ZF_MAX-ZS_MIN/)/D0)
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM); ZM => Z(NM); CALL MESH_CELLS(NM,D0)
    ZM%OFF = NINT((/M%XS-XS_MIN,M%YS-YS_MIN,M%ZS-ZS_MIN/)/D0)
-   NBM = (/M%IBAR,M%JBAR,M%KBAR/); NLD = NINT(PL/D0)      ! the mesh's cells and the domain's, per axis
+   NBM = (/M%IBAR,M%JBAR,M%KBAR/); ZM%NG = NINT(PL/D0)    ! the mesh's cells and the domain's, per axis
    ALLOCATE(ZM%CM(0),ZM%COF(3,0),ZM%CBA(3,0))
    DO NO=1,NMESHES
       CALL MESH_CELLS(NO,D)
       IF (ANY(NINT(D/D0)/=1) .OR. ANY(NINT(D0/D)/=1)) CYCLE
       G = NINT((/MESHES(NO)%XS-XS_MIN,MESHES(NO)%YS-YS_MIN,MESHES(NO)%ZS-ZS_MIN/)/D0)
       GH = (/MESHES(NO)%IBAR,MESHES(NO)%JBAR,MESHES(NO)%KBAR/)
-      IF (.NOT.IN_REACH(ZM%OFF,NBM,G,GH,NLD)) CYCLE
+      IF (.NOT.IN_REACH(ZM%OFF,NBM,G,GH,ZM%NG)) CYCLE
       ZM%CM = [ZM%CM,NO]
       ZM%COF = RESHAPE([ZM%COF,G],(/3,SIZE(ZM%CM)/))
       ZM%CBA = RESHAPE([ZM%CBA,GH],(/3,SIZE(ZM%CM)/))
@@ -7413,14 +7516,14 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    DEALLOCATE(MK)
 ENDDO
 CALL XCHG(13,NS,SBF,NR,RBF)
-NS = 0; DEALLOCATE(SBF); ALLOCATE(SBF(7,MAX(1,NR)),QB(10,MAX(1,NR)))
-QB(:,1:NR) = RBF(3:12,1:NR)
-CALL KEY_SORT(QB,10,NR,ORD)                                ! by member, then by small face
+NS = 0; DEALLOCATE(SBF); ALLOCATE(SBF(7,MAX(1,NR)),QB(11,MAX(1,NR)))
+QB(1,1:NR) = RBF(1,1:NR); QB(2:11,1:NR) = RBF(3:12,1:NR)
+CALL KEY_SORT(QB,11,NR,ORD)                                ! by the member's mesh, the member, then the small face
 K = 1
 DO WHILE (K<=NR)
    NO = NINT(RBF(1,ORD(K))); M1 = 1._EB; L = K
    DO WHILE (L<=NR)
-      IF (ANY(RBF(3:7,ORD(L))/=RBF(3:7,ORD(K)))) EXIT
+      IF (ANY(QB(1:6,ORD(L))/=QB(1:6,ORD(K)))) EXIT
       M1 = M1+RBF(13,ORD(L)); L = L+1
    ENDDO
    ID = FIND(Z(NO)%KID,Z(NO)%NID,RBF(3:7,ORD(K)))
@@ -7473,7 +7576,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       DO K=ZM%NPT(J),ZM%NPT(J+1)-1
          G = NINT(ZM%KID(4:2:-1,ZM%NM1(K))); AX = NINT(ZM%KID(1,ZM%NM1(K))); GH = G; GH(AX) = G(AX)+1
          NO = OWNER(NM,G); IF (NO>0 .AND. NO/=NM .AND. .NOT.ANY(HM==NO)) HM = [HM,NO]
-         NO = OWNER(NM,WRAP(GH)); IF (NO>0 .AND. NO/=NM .AND. .NOT.ANY(HM==NO)) HM = [HM,NO]
+         NO = OWNER(NM,WRAP(NM,GH)); IF (NO>0 .AND. NO/=NM .AND. .NOT.ANY(HM==NO)) HM = [HM,NO]
       ENDDO
       DO I=1,SIZE(HM)
          DO K=ZM%NPT(J),ZM%NPT(J+1)-1
@@ -7520,18 +7623,18 @@ DC = (/MESHES(NX)%XF-MESHES(NX)%XS,MESHES(NX)%YF-MESHES(NX)%YS,MESHES(NX)%ZF-MES
      REAL((/MESHES(NX)%IBAR,MESHES(NX)%JBAR,MESHES(NX)%KBAR/),EB)
 END SUBROUTINE MESH_CELLS
 
-FUNCTION WRAP(GI) RESULT(GO)
-! Cell GI of the lattice, taken into the domain across periodic boundaries.
-INTEGER, INTENT(IN) :: GI(:)
+FUNCTION WRAP(NX,GI) RESULT(GO)
+! Cell GI of the lattice of mesh NX, taken into the domain across periodic boundaries.
+INTEGER, INTENT(IN) :: NX,GI(:)
 INTEGER :: GO(3)
-GO = MERGE(MODULO(GI-1,NG)+1,GI,PER)
+GO = MERGE(MODULO(GI-1,Z(NX)%NG)+1,GI,PER)
 END FUNCTION WRAP
 
 FUNCTION GC(NX,NC) RESULT(GO)
 ! Cell of the lattice of cell NC of mesh NX.
 INTEGER, INTENT(IN) :: NX,NC(:)
 INTEGER :: GO(3)
-GO = WRAP(NC+Z(NX)%OFF)
+GO = WRAP(NX,NC+Z(NX)%OFF)
 END FUNCTION GC
 
 LOGICAL FUNCTION IN_REACH(OA,NA,OB,NB,NL)
@@ -7761,7 +7864,7 @@ INTEGER, INTENT(IN) :: NX,GI(:)
 INTEGER :: NC(3),BA(3)
 BA = (/MESHES(NX)%IBAR,MESHES(NX)%JBAR,MESHES(NX)%KBAR/)
 NC = GI-Z(NX)%OFF
-NC = MERGE(NC-NG*NINT(REAL(2*NC-1-BA,EB)/REAL(2*NG,EB)),NC,PER)
+NC = MERGE(NC-Z(NX)%NG*NINT(REAL(2*NC-1-BA,EB)/REAL(2*Z(NX)%NG,EB)),NC,PER)
 END FUNCTION LOCAL
 
 REAL(EB) FUNCTION EXT(V,IX,C)
@@ -7848,7 +7951,7 @@ DO JJ=1,NMK
       DO T2=-1,1
          DO T3=-1,1
             IF (ANY((/T1,T2,T3/)/=0 .AND. .NOT.PER)) CYCLE
-            NF = NC+(/T1,T2,T3/)*NG
+            NF = NC+(/T1,T2,T3/)*ZX%NG
             IF (NF(A)<0 .OR. ANY(NF<1 .AND. (/IAXIS,JAXIS,KAXIS/)/=A) .OR. ANY(NF>BA)) CYCLE
             IF (JP>0) THEN
                ROW = MX%CUT_FACE(MX%FCVAR(NF(IAXIS),NF(JAXIS),NF(KAXIS),CC_IDCF,A))%FC(JP)
@@ -7885,7 +7988,11 @@ DO JJ=1,NMK
       FCN(JJ) = MINVAL(PLC(CPP(JJ):CPP(JJ+1)-1))
    ELSE
       NRX = NRX+1; FCN(JJ) = OX%KR(4)+NRX
-      CALL REQUEST(NX,OWNER(NX,NINT(ZX%MKY(4:2:-1,JJ))),1,NRX,ZX%MKY(:,JJ))
+      GG = NINT(ZX%MKY(4:2:-1,JJ)); NOX = OWNER(NX,GG)
+      IF (NOX==0) THEN                                       ! its low cell is in a mesh of other cell sizes
+         A = NINT(ZX%MKY(1,JJ)); GG(A) = GG(A)+1; NOX = OWNER(NX,WRAP(NX,GG))
+      ENDIF
+      CALL REQUEST(NX,NOX,1,NRX,ZX%MKY(:,JJ))
    ENDIF
 ENDDO
 OX%NXR = NRX; ZX%MPL = FCN
@@ -7942,15 +8049,15 @@ ALLOCATE(ZX%LCI(0:MX%IBP1,0:MX%JBP1,0:MX%KBP1),ZX%LCC(3,2*OX%NRN+1)); ZX%LCI = 0
 DO JJ=1,OX%NRN
    A = NINT(EE(1,OX%RNP(JJ))); GL = NINT(EE(4:2:-1,OX%RNP(JJ)))
    DO KK=1,2
-      GG = GL; GG(A) = GL(A)+KK-1; NOX = OWNER(NX,WRAP(GG))
+      GG = GL; GG(A) = GL(A)+KK-1; NOX = OWNER(NX,WRAP(NX,GG))
       IF (NOX==0) THEN
-         NC = GL; NC(A) = GL(A)+2-KK; NOX = OWNER(NX,WRAP(NC))
+         NC = GL; NC(A) = GL(A)+2-KK; NOX = OWNER(NX,WRAP(NX,NC))
       ENDIF
       IF (NOX==NX) THEN
-         OX%RLS(JJ,KK) = LOCAL_CELL(ZX,LOCAL(NX,WRAP(GG)))
+         OX%RLS(JJ,KK) = LOCAL_CELL(ZX,LOCAL(NX,WRAP(NX,GG)))
       ELSE
          OX%NRT = OX%NRT+1; OX%RLS(JJ,KK) = -OX%NRT
-         CALL REQUEST(NX,NOX,2,OX%NRT,REAL((/0,WRAP(GG),0/),EB))
+         CALL REQUEST(NX,NOX,2,OX%NRT,REAL((/0,WRAP(NX,GG),0/),EB))
       ENDIF
    ENDDO
 ENDDO

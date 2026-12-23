@@ -18534,7 +18534,8 @@ END SUBROUTINE CC_GRID_GET_CUTFACE_AREA_VECTOR
 FUNCTION CC_GRID_INB_AREA_VECTOR(CF,JFACE) RESULT(AVEC)
 ! Area vector of in-boundary cut-face polygon JFACE, out of the gas: the stored vertex winding gives the normal into the
 ! gas, unless the normal of the body's triangle, where it is a valid donor that the polygon does not cross at a steep
-! angle, says otherwise.
+! angle, says otherwise. A face made from a blocked cut-cell keeps the winding: its triangle can be on the other side of
+! a thin body.
 TYPE(CC_CUTFACE_TYPE), INTENT(IN) :: CF
 INTEGER, INTENT(IN) :: JFACE
 REAL(EB) :: AVEC(IAXIS:KAXIS),ARMAG
@@ -18545,7 +18546,9 @@ IBOD = 0; IWSEL = 0
 IF (ALLOCATED(CF%BODTRI)) THEN
    IBOD = CF%BODTRI(1,JFACE); IWSEL = CF%BODTRI(2,JFACE)
 ENDIF
-IF (IBOD >= 1 .AND. IWSEL >= 1 .AND. ARMAG > TWO_EPSILON_EB) THEN
+IF (CF%CFACE_ORIGIN(JFACE) > NOT_BLOCKED) THEN
+   AVEC(IAXIS:KAXIS) = -AVEC(IAXIS:KAXIS)
+ELSEIF (IBOD >= 1 .AND. IWSEL >= 1 .AND. ARMAG > TWO_EPSILON_EB) THEN
    IF (VALID_GEOMETRY_FACE_DONOR(IBOD,IWSEL) .AND. &
        ABS(DOT_PRODUCT(AVEC(IAXIS:KAXIS),GEOMETRY(IBOD)%FACES_NORMAL(IAXIS:KAXIS,IWSEL)))/ARMAG >= 0.5_EB) THEN
       IF (DOT_PRODUCT(AVEC(IAXIS:KAXIS),GEOMETRY(IBOD)%FACES_NORMAL(IAXIS:KAXIS,IWSEL)) > 0._EB) &
