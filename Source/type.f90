@@ -1884,7 +1884,7 @@ TYPE CC_STAGE_LIST_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: PCA     !< Area of the Cartesian face (m2).
    INTEGER :: PRP(0:3) = 0                          !< Last RC face of each axis.
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: PR      !< (:,1:3) RC faces: place in the velocity; in H below and above.
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: PRW     !< Inverse distance (1/m), 0 at a wall.
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: PRW     !< Inverse distance (1/m).
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: PRU     !< Velocity at the start of the corrector (m/s).
    INTEGER :: SFP(0:3) = 0                          !< Last solid face of each axis.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SF      !< Place of each in the velocity component.
