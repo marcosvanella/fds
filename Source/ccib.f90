@@ -7689,15 +7689,21 @@ REAL(EB) :: S(2),XE(3),TE,D,XF(3),X2(3),X(4),XP(4),AT,AS,PH(2),SA(4),SF(4),HW(4)
 LOGICAL :: HP(4)
 REAL(EB), ALLOCATABLE :: R(:,:),UW(:),CAT(:),CAS(:)
 INTEGER, ALLOCATABLE :: ORD(:),RN(:),WC(:),SQ(:),RE(:),RS(:)
-INTEGER :: NCT,NPB,NWB,NLK,NKB,NKL,NFB,NFR
-INTEGER, ALLOCATABLE :: CI(:,:,:),CM(:),CN(:,:),PP(:),WP(:),KC(:),WS(:,:,:),WQ(:,:,:),IQ(:)
+INTEGER :: NCT,NPB,NWB,NLK,NKB,NKL,NFB,NFR,NDR,NTM,NZR,NWT,NTV,NTR,NTL
+INTEGER, ALLOCATABLE :: CI(:,:,:),CM(:),CN(:,:),PP(:),WP(:),KC(:),WE(:,:,:),WT(:,:),TG(:),TQ(:)
 INTEGER :: NCB,NSG
 INTEGER, ALLOCATABLE :: SLX(:)
 LOGICAL :: OWN,FAR,NOM
 REAL(EB) :: HC,WCR
 REAL(EB), ALLOCATABLE :: CB(:,:),SGT(:,:)
-REAL(EB), ALLOCATABLE :: SGA(:,:,:),STA(:,:,:),PB(:,:),WB(:,:),LB(:,:),KB(:,:),FB(:,:),FRB(:,:),CQ(:)
+REAL(EB), ALLOCATABLE :: SGA(:,:,:),SWA(:,:,:),STA(:,:,:),PB(:,:),WB(:,:),LB(:,:),KB(:,:),FB(:,:),FRB(:,:),DB(:,:),TC(:), &
+                         VB(:,:),RB(:,:),RL(:,:)
 LOGICAL :: TST
+! Cells whose tables the convective term needs for every axis: the two cells of a face, a cut cell beside them.
+INTEGER, PARAMETER :: OWN_CELL=7,CUT_BESIDE=15
+! Codes of the wall values in their keys: a side's moving walls and its wall part (+2B+D), a wall's flux, velocity (+B) and
+! inflow, a wall at rest.
+INTEGER, PARAMETER :: CODE_SIDE=-2,CODE_WALL=13,CODE_REST=20
 
 M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3; ED => M%FV%EDGE
 ALLOCATE(R(4,O%NB+8*ED%N),UW(O%NB+8*ED%N),SQ(O%NB+8*ED%N),ED%ENB(ED%N,4),ED%WA(ED%N,4),ED%RD(ED%N,2),ED%RDP(ED%N,2))
@@ -7708,7 +7714,7 @@ CW => O3E_CW(NM); L = SIZE(CW%CA,2)
 ALLOCATE(CAT(0:L),CAS(0:L),WC(0:L)); CAT(0) = 0._EB; CAS(0) = 0._EB; CAT(1:L) = CW%CA(1,:); CAS(1:L) = CW%CA(2,:)
 O%WCC = PACK((/(I,I=1,L)/),CW%MP(2:L+1)>CW%MP(1:L)); O%NWC = SIZE(O%WCC); WC = 0; WC(O%WCC) = (/(I,I=1,O%NWC)/)
 O%WCP = [CW%MP(O%WCC),CW%MP(L+1)]; O%WCJ = CW%MJ; O%WCA = CW%MA; O%WCN = CW%MN
-ALLOCATE(O%SW(O%NWC,6))
+ALLOCATE(O%SW(O%NWC,6),O%DR(O%NB)); O%DR = 0._EB
 DO P=1,F%N_INT
    IF (BAND(P)) CALL ADD_ROW(P,F%X1AXIS(P),F%IJK_FACE(:,P),I)
 ENDDO
@@ -7926,24 +7932,27 @@ ENDDO
 END SUBROUTINE WALL_ROW
 
 SUBROUTINE CONV_LINKS
-! The tables of the convective term in flux form. Along each axis a cell is split by the plane of its centroid into a low
-! and a high side; on each side its gas pieces of that axis and the wall facing that side are parts, with half their
-! share of the side's area as weight. The momentum volume of a face of the cut-cell region is its parts in its two
-! cells. It has a link to each part of the other side of each cell, and, across each gas piece of another axis of the
-! cell, to each part on its side of the cell beyond: the volume flux between them as fluxes of parts over twice the
-! face's mass, which give every part its weight's share of its cell's divergence. A wall part carries the wall's velocity
-! component. Also the parts whose velocities make the kinetic energy of the face's two cells.
-INTEGER :: P,A,B,ID,IS,SD,I,J,K,L,C,CO,NPX,C2(2),NK(3),NC(3),NN(3),IRF
-REAL(EB) :: RM,TF,TG,TN,XL
+! The tables of the convective term in flux form. Along each axis a cell is split in two halves, its low and its high
+! side. The parts of a side are its gas pieces of that axis and its wall; each has the share of the half that it has of
+! the side's area. The momentum volume of a face of the cut-cell region is its parts in its two cells. It exchanges volume
+! fluxes with every other gas piece of the axis in each cell, and, across each gas piece of another axis of the cell, with
+! the parts of its side in the cell beyond: gas with gas by the smaller gas share of the two sides, the rest with the wall.
+! The fluxes add up to the part's share of its cell's divergence. A link holds the flux between two volumes over twice the
+! face's area. A wall with a flux has a link of its own to every face of its cell, with its velocity component along the
+! face's axis. The velocity of a side's wall part is in WALL_PART; where it follows the mean velocity of the cell, the
+! part has links as a face has them, and what they carry goes back to the cell's gas pieces (WALL_LINKS). Also the parts
+! whose velocities make the kinetic energy of the face's two cells.
+INTEGER :: P,A,B,ID,IS,SD,SJ,I,J,K,L,C,CO,C2(2),NK(3),NC(3),NN(3),IRF
+REAL(EB) :: SA
 TST = PERIODIC_TEST>=31 .AND. PERIODIC_TEST<=37
 ! The cells read, with the axes each needs: the two cells of each face (all), and the cells beside them across their
-! faces of the other axes (the face's axis).
+! faces of the other axes (the face's axis; in a cut cell all, for the velocity of its wall parts).
 ALLOCATE(CI(0:M%IBP1,0:M%JBP1,0:M%KBP1)); CI = 0
 DO P=1,F%N_INT
    IF (.NOT.BAND(P)) CYCLE
    A = F%X1AXIS(P); NK = FACE_CELL(P)
    DO IS=0,1
-      NC = NK; NC(A) = NK(A)+IS; CI(NC(IAXIS),NC(JAXIS),NC(KAXIS)) = 7
+      NC = NK; NC(A) = NK(A)+IS; CI(NC(IAXIS),NC(JAXIS),NC(KAXIS)) = OWN_CELL
       DO B=IAXIS,KAXIS
          IF (B==A .OR. (TWO_D .AND. B==JAXIS)) CYCLE
          DO ID=-1,1,2
@@ -7952,11 +7961,15 @@ DO P=1,F%N_INT
       ENDDO
    ENDDO
 ENDDO
-NCT = COUNT(CI>0); NPX = 1
-IF (ALLOCATED(M%CUT_FACE)) NPX = MAX(1,MAXVAL(M%CUT_FACE(1:M%N_CUTFACE_MESH+M%N_GCCUTFACE_MESH)%NFACE,DIM=1))
-ALLOCATE(CN(3,NCT),CM(NCT),SGA(2,3,NCT),STA(2,3,NCT),PP(0:6*NCT),WP(0:NCT),WS(2,3,NCT),WQ(2,3,NCT),KC(NCT))
-ALLOCATE(PB(2,6*NCT+1),WB(7,NCT+1),LB(6,12*O%NB+1),KB(3,12*NCT+1),FB(4,NCT+1),FRB(3,O%NB+1),IQ(2*NPX+2),CQ(2*NPX+2))
-C = 0; NPB = 0; NWB = 0; PP(0) = 0; WP(0) = 0; NFB = 0
+WHERE (CI>0 .AND. CI/=OWN_CELL .AND. M%CCVAR(0:M%IBP1,0:M%JBP1,0:M%KBP1,CC_CGSC)==CC_CUTCFE) CI = CUT_BESIDE
+NCT = COUNT(CI>0)
+ALLOCATE(CN(3,NCT),CM(0:NCT),SGA(2,3,NCT),SWA(2,3,NCT),STA(2,3,NCT),WE(2,3,NCT),PP(0:6*NCT),WP(0:NCT),KC(NCT))
+ALLOCATE(PB(2,6*NCT+1),WB(6,NCT+1),LB(6,12*O%NB+1),KB(3,12*NCT+1),FB(4,NCT+1),FRB(3,O%NB+1),DB(3,O%NB+1),VB(3,NCT+1), &
+         RB(3,NCT+1),RL(6,NCT+1),WT(3,NCT),TG(64),TQ(64),TC(64))
+CM(0) = 0; NPB = 0; NWB = 0; PP(0) = 0; WP(0) = 0; NFB = 0; NWT = 0; NTV = 0; NTR = 0
+IF (NR==SIZE(R,2)) CALL GROW_ENTRIES
+NR = NR+1; NZR = NR; R(:,NR) = REAL((/12,0,CODE_REST,0/),EB); UW(NR) = 0._EB     ! the velocity of a wall at rest
+C = 0
 DO K=0,M%KBP1
    DO J=0,M%JBP1
       DO I=0,M%IBP1
@@ -7966,99 +7979,156 @@ DO K=0,M%KBP1
       ENDDO
    ENDDO
 ENDDO
-! The links of each face, and the kinetic-energy lists of its two cells.
-NLK = 0; NKB = 0; NKL = 0; NFR = 0; KC = 0
+! The links of each face, its walls with a flux, and the kinetic-energy lists of its two cells.
+NLK = 0; NKB = 0; NKL = 0; NFR = 0; NDR = 0; KC = 0
 FACE_LOOP: DO P=1,F%N_INT
    IF (.NOT.BAND(P)) CYCLE FACE_LOOP
    A = F%X1AXIS(P); NK = FACE_CELL(P); CALL ADD_ROW(P,A,NK,IRF)
-   RM = 0.5_EB/F%AREA(P)            ! the kernel takes the inverse distance of the face's pressure gradient for its mass
    DO IS=1,2
       NC = NK; NC(A) = NK(A)+IS-1; C2(IS) = CI(NC(IAXIS),NC(JAXIS),NC(KAXIS))
       IF (KC(C2(IS))==0) CALL CONV_KE(C2(IS))
    ENDDO
-   NFR = NFR+1; FRB(:,NFR) = (/REAL(IRF,EB),REAL(KC(C2(1)),EB),REAL(KC(C2(2)),EB)/)
+   NFR = NFR+1; FRB(:,NFR) = (/REAL(IRF,EB),REAL(KC(C2(1)),EB),REAL(KC(C2(2)),EB)/); NTM = 0
    SIDE_LOOP: DO IS=1,2                                   ! the face's low cell (the face on its high side), then its high cell
-      C = C2(IS); SD = 3-IS; TF = F%AREA(P)/STA(SD,A,C)
-      ! To each part of the other side (IS): the gas pieces, then the wall. Out of the face's part along A if it is low.
-      DO L=PP(SIDE_END(C,A,IS)-1)+1,PP(SIDE_END(C,A,IS))
-         CALL INSIDE_LINK(C,A,IS,TF,RM,IRF,NINT(PB(1,L)),PB(2,L)/STA(IS,A,C),NINT(PB(1,L)))
-      ENDDO
-      XL = STA(IS,A,C)-SGA(IS,A,C)
-      IF (XL>0._EB) CALL INSIDE_LINK(C,A,IS,TF,RM,IRF,WS(IS,A,C),XL/STA(IS,A,C),-IS)
-      ! The moving walls' flux across the axis: out of every gas part by its weight, carrying their velocity component.
+      C = C2(IS); SD = 3-IS; SA = SGA(1,A,C)+SGA(2,A,C)
+      ! The cell's walls with a flux: by the face's share of the area of the axis's gas pieces, twice the inflow; its
+      ! part of the implicit rate has the flux of either sign.
       DO J=WP(C-1)+1,WP(C)
-         IQ(1) = NINT(WB(1,J)); CQ(1) = 0.5_EB*RM*TF*(1._EB-WB(4+A,J)); CALL ADD_LINK(IRF,NINT(WB(1+A,J)),1)
+         NLK = NLK+1; CALL GROW(LB,NLK); LB(:,NLK) = (/REAL(IRF,EB),WB(1+A,J),WB(5,J),0._EB,1._EB/SA,0._EB/)
+         NDR = NDR+1; CALL GROW(DB,NDR); DB(:,NDR) = (/REAL(IRF,EB),WB(1,J),0.5_EB*ABS(WB(6,J))/SA/)
       ENDDO
-      ! Across each gas piece of another axis: half its flux, gas to gas by the smaller gas share, the rest to the wall.
-      TG = SGA(SD,A,C)/STA(SD,A,C)
+      ! Inside the cell: with W the half share of a part in its side, S=-1 on the low and 1 on the high side and Q the
+      ! flux of a gas piece along the axis, W(face) S Q(piece)-W(piece) S Q(face) out of the face's part.
+      DO SJ=1,2
+         DO L=PP(SIDE_END(C,A,SJ)-1)+1,PP(SIDE_END(C,A,SJ))
+            I = NINT(PB(1,L)); IF (ALL(R(:,I)==R(:,IRF))) CYCLE
+            CALL ADD_TERM(I,I,REAL(2*SJ-3,EB)*(0.25_EB*PB(2,L)/STA(SD,A,C)))
+            CALL ADD_TERM(I,IRF,-REAL(2*SD-3,EB)*(0.25_EB*PB(2,L)/STA(SJ,A,C)))
+         ENDDO
+      ENDDO
+      DO SJ=1,2
+         IF (WE(SJ,A,C)>0) CALL ADD_TERM(WE(SJ,A,C),IRF,-REAL(2*SD-3,EB)*0.25_EB*SWA(SJ,A,C)/STA(SJ,A,C))
+      ENDDO
       DO B=IAXIS,KAXIS
          IF (B==A .OR. (TWO_D .AND. B==JAXIS)) CYCLE
          DO ID=1,2
             NN = CN(:,C); NN(B) = NN(B)+2*ID-3; CO = CI(NN(IAXIS),NN(JAXIS),NN(KAXIS))
-            IF (ANY(STA(:,A,CO)<=0._EB)) CYCLE
-            TN = SGA(SD,A,CO)/STA(SD,A,CO)
-            DO L=PP(SIDE_END(C,B,ID)-1)+1,PP(SIDE_END(C,B,ID))
-               XL = REAL(2*ID-3,EB)*RM*0.5_EB*PB(2,L)*F%AREA(P)/SGA(SD,A,C); IQ(1) = NINT(PB(1,L))
-               DO K=PP(SIDE_END(CO,A,SD)-1)+1,PP(SIDE_END(CO,A,SD))
-                  CQ(1) = XL*MIN(TG,TN)*PB(2,K)/SGA(SD,A,CO); CALL ADD_LINK(IRF,NINT(PB(1,K)),1)
-               ENDDO
-               CQ(1) = XL*(TG-TN)
-               IF (TG>TN) CALL ADD_LINK(IRF,WS(SD,A,CO),1)
-            ENDDO
+            CALL CROSS_LINKS(C,CO,A,SD,B,ID,0.5_EB/SGA(SD,A,C),.TRUE.)
          ENDDO
       ENDDO
    ENDDO SIDE_LOOP
+   CALL ADD_LINKS(IRF)
 ENDDO FACE_LOOP
+CALL WALL_LINKS
 END SUBROUTINE CONV_LINKS
 
-SUBROUTINE INSIDE_LINK(C,A,IS,TF,RM,IRF,IRG,TJ,JP)
-! The link of the part of face entry IRF (share TF, mass over 2 RM) in cell C of the list, the face's low cell if IS is
-! 1, to part JP of the other side along axis A (its gas piece's entry, or minus its side for its wall), of share TJ and
-! value IRG: the flux TJ q_f + TF q_j - (TF TJ/2) times the sum of the fluxes of all the parts of the cell along A, out
-! of the face's part.
-INTEGER, INTENT(IN) :: C,A,IS,IRF,IRG,JP
-REAL(EB), INTENT(IN) :: TF,RM,TJ
-INTEGER :: DS,LL,IR,NT
-REAL(EB) :: Y
-NT = 0
-DO DS=1,2
-   DO LL=PP(SIDE_END(C,A,DS)-1)+1,PP(SIDE_END(C,A,DS))
-      IR = NINT(PB(1,LL)); Y = -0.5_EB*TF*TJ
-      IF (ALL(R(:,IR)==R(:,IRF))) Y = Y+TJ
-      IF (IR==JP) Y = Y+TF
-      NT = NT+1; IQ(NT) = IR; CQ(NT) = REAL(2*IS-3,EB)*RM*Y*PB(2,LL)
-   ENDDO
-   IF (WQ(DS,A,C)==0) CYCLE
-   Y = -0.5_EB*TF*TJ
-   IF (JP==-DS) Y = Y+TF
-   NT = NT+1; IQ(NT) = WQ(DS,A,C); CQ(NT) = REAL(2*IS-3,EB)*RM*Y
+SUBROUTINE CROSS_LINKS(C,CO,A,S,B,ID,X,GAS)
+! The links of one part of side S along A of cell C, a gas piece if GAS, else the wall, across the gas pieces on side ID
+! along B to the parts of side S of the cell beyond, CO: gas with gas by the smaller gas share of the two sides, wall with
+! wall by the smaller wall share, the rest gas of one cell with the wall of the other, split by area. A link's flux is that
+! share of the flux of the piece crossed. X: the part's area over that of its kind on the side, over twice its own area
+! (over 2 for a wall). None if CO has no area on side S.
+INTEGER, INTENT(IN) :: C,CO,A,S,B,ID
+REAL(EB), INTENT(IN) :: X
+LOGICAL, INTENT(IN) :: GAS
+INTEGER :: L,K
+REAL(EB) :: GC,GO,AG,AW,SG
+IF (PP(SIDE_END(C,B,ID))==PP(SIDE_END(C,B,ID)-1)) RETURN        ! no gas piece on that side
+IF (STA(S,A,CO)<=0._EB) RETURN
+GC = 0.5_EB*SGA(S,A,C)/STA(S,A,C); GO = 0.5_EB*SGA(S,A,CO)/STA(S,A,CO)
+IF (GAS) THEN
+   AG = MIN(GC,GO); AW = MAX(GC-GO,0._EB)
+ELSE
+   AG = MAX(GO-GC,0._EB); AW = MIN(0.5_EB*SWA(S,A,C)/STA(S,A,C),0.5_EB*SWA(S,A,CO)/STA(S,A,CO))
+ENDIF
+SG = REAL(2*ID-3,EB)
+DO L=PP(SIDE_END(C,B,ID)-1)+1,PP(SIDE_END(C,B,ID))
+   IF (AG>0._EB) THEN
+      DO K=PP(SIDE_END(CO,A,S)-1)+1,PP(SIDE_END(CO,A,S))
+         CALL ADD_TERM(NINT(PB(1,K)),NINT(PB(1,L)),X*SG*AG*PB(2,K)*PB(2,L)/SGA(S,A,CO))
+      ENDDO
+   ENDIF
+   IF (AW>0._EB .AND. WE(S,A,CO)>0) CALL ADD_TERM(WE(S,A,CO),NINT(PB(1,L)),X*SG*AW*PB(2,L))
 ENDDO
-CALL ADD_LINK(IRF,IRG,NT)
-END SUBROUTINE INSIDE_LINK
+END SUBROUTINE CROSS_LINKS
 
-SUBROUTINE ADD_LINK(IRF,IRG,NT)
-! The link of face entry IRF to value IRG whose flux is the sum of CQ(1:NT) times the values IQ(1:NT), two per row.
-INTEGER, INTENT(IN) :: IRF,IRG,NT
-INTEGER :: K
-IF (ALL(CQ(1:NT)==0._EB)) RETURN
-DO K=1,NT,2
-   NLK = NLK+1; CALL GROW(LB,NLK); LB(:,NLK) = (/REAL(IRF,EB),REAL(IRG,EB),REAL(IQ(K),EB),0._EB,CQ(K),0._EB/)
-   IF (K==NT) CYCLE
-   LB(4,NLK) = REAL(IQ(K+1),EB); LB(6,NLK) = CQ(K+1)
+SUBROUTINE WALL_LINKS
+! The links of each wall part whose velocity follows the mean velocity of its cell, in the faces' cells of this mesh: inside
+! the cell to every gas piece of its axis, across each gas piece of another axis to the parts of its side beyond (none where
+! no face's cell needed the axis beyond).
+INTEGER :: J,C,CO,A,S,SJ,B,ID,L,NL0,NN(3)
+NTL = 0
+DO J=1,NWT
+   C = WT(1,J); A = WT(2,J); S = WT(3,J)
+   IF (CM(C)/=OWN_CELL .OR. ANY(CN(:,C)<1) .OR. ANY(CN(:,C)>(/M%IBAR,M%JBAR,M%KBAR/))) CYCLE
+   NTM = 0
+   DO SJ=1,2
+      DO L=PP(SIDE_END(C,A,SJ)-1)+1,PP(SIDE_END(C,A,SJ))
+         CALL ADD_TERM(NINT(PB(1,L)),NINT(PB(1,L)),0.25_EB*REAL(2*SJ-3,EB)*SWA(S,A,C)*PB(2,L)/STA(S,A,C))
+      ENDDO
+   ENDDO
+   DO B=IAXIS,KAXIS
+      IF (B==A .OR. (TWO_D .AND. B==JAXIS)) CYCLE
+      DO ID=1,2
+         NN = CN(:,C); NN(B) = NN(B)+2*ID-3; CO = CI(NN(IAXIS),NN(JAXIS),NN(KAXIS))
+         IF (BTEST(CM(CO),A-1)) CALL CROSS_LINKS(C,CO,A,S,B,ID,0.5_EB,.FALSE.)
+      ENDDO
+   ENDDO
+   NL0 = NLK; CALL ADD_LINKS(J)
+   DO L=NL0+1,NLK
+      NTL = NTL+1; CALL GROW(RL,NTL); RL(:,NTL) = LB(:,L)
+   ENDDO
+   NLK = NL0
 ENDDO
-END SUBROUTINE ADD_LINK
+END SUBROUTINE WALL_LINKS
+
+SUBROUTINE ADD_TERM(IG,IQ,CF)
+! A term of the links of one volume: CF times value IQ is part of the flux of its link to value IG.
+INTEGER, INTENT(IN) :: IG,IQ
+REAL(EB), INTENT(IN) :: CF
+IF (NTM==SIZE(TG)) THEN
+   TG = [TG,TG]; TQ = [TQ,TQ]; TC = [TC,TC]                 ! twice the room
+ENDIF
+NTM = NTM+1; TG(NTM) = IG; TQ(NTM) = IQ; TC(NTM) = CF
+END SUBROUTINE ADD_TERM
+
+SUBROUTINE ADD_LINKS(IV)
+! The links of volume IV from its terms: one link per value across, the terms of one flux value summed, two per row.
+INTEGER, INTENT(IN) :: IV
+INTEGER :: L,J,K,N,IG,IQ(NTM)
+REAL(EB) :: CQ(NTM)
+DO L=1,NTM
+   IF (TG(L)==0) CYCLE
+   IG = TG(L); N = 0
+   DO J=L,NTM
+      IF (TG(J)==0) CYCLE
+      IF (ANY(R(:,TG(J))/=R(:,IG))) CYCLE
+      DO K=1,N
+         IF (ALL(R(:,IQ(K))==R(:,TQ(J)))) EXIT
+      ENDDO
+      IF (K>N) THEN
+         N = K; IQ(N) = TQ(J); CQ(N) = TC(J)
+      ELSE
+         CQ(K) = CQ(K)+TC(J)
+      ENDIF
+      TG(J) = 0
+   ENDDO
+   DO K=1,N,2
+      NLK = NLK+1; CALL GROW(LB,NLK); LB(:,NLK) = (/REAL(IV,EB),REAL(IG,EB),REAL(IQ(K),EB),0._EB,CQ(K),0._EB/)
+      IF (K<N) LB(4:6:2,NLK) = (/REAL(IQ(K+1),EB),CQ(K+1)/)
+   ENDDO
+ENDDO
+END SUBROUTINE ADD_LINKS
 
 SUBROUTINE CONV_CELL(C)
-! Side table of cell C of the list: per axis and side its gas pieces (entry and area), their area and the whole area
-! with the walls'; the values of its moving walls. A cut cell's walls are its in-boundary polygons, another
-! cell's the parts of its Cartesian faces without gas, at rest.
+! Side table of cell C of the list: per axis and side its gas pieces (entry and area), their area, the walls' and both
+! together, and the value of the side's wall part; and its walls with a flux. A cut cell's walls are its in-boundary
+! polygons, another cell's its Cartesian faces without gas.
 INTEGER, INTENT(IN) :: C
 INTEGER :: B,ID,J,K,L,NPC,ICC,IR,NW,NF(3),NC(3)
 INTEGER, ALLOCATABLE :: PR(:)
-REAL(EB) :: DC(3),AC(3),AV(3),XW(3),WA(2,3),SG
-REAL(EB), ALLOCATABLE :: PA(:),WV(:,:),WT(:,:)
-INTEGER, PARAMETER :: CODE_SIDE=-2,CODE_OWN=4,CODE_WALL=13   ! codes of the wall values in their keys: a side's
-                                                             ! wall and its own flux (+2B+D), a wall's (+B)
+REAL(EB) :: DC(3),AC(3),AV(3),XW(3),WA(2,3)
+REAL(EB), ALLOCATABLE :: PA(:),WV(:,:),WF(:,:)
 NC = CN(:,C)
 DC = (/M%DX(NC(IAXIS)),M%DY(NC(JAXIS)),M%DZ(NC(KAXIS))/); AC = (/DC(2)*DC(3),DC(1)*DC(3),DC(1)*DC(2)/)
 ICC = 0
@@ -8084,8 +8154,9 @@ DO B=IAXIS,KAXIS
 ENDDO
 ! The walls; WV(1:3,:): the area vectors of the moving ones, out of the gas, then their exact velocity in the
 ! verification cases, else their row in UWC; WV(7:9,:): the vector of their flux, the CFACE's area times its normal
-! out of the gas (in the verification cases the area vector, as no guard cell's CFACEs are on the mesh).
-WA = 0._EB; NW = 0; ALLOCATE(WV(9,4))
+! out of the gas (in the verification cases the area vector, as no guard cell's CFACEs are on the mesh); WV(10:12,:):
+! the normal of their GEOM triangle.
+WA = 0._EB; NW = 0; ALLOCATE(WV(12,4))
 IF (ICC>0) THEN
    ASSOCIATE (CC=>M%CUT_CELL(ICC))
    DO J=1,CC%NCELL
@@ -8096,7 +8167,7 @@ IF (ICC>0) THEN
          WA(1,:) = WA(1,:)+MAX(-AV,0._EB); WA(2,:) = WA(2,:)+MAX(AV,0._EB)
          IF (.NOT.TST .OR. NORM2(AV)<=0._EB) CYCLE
          NW = NW+1; CALL GROW(WV,NW); XW = M%CUT_FACE(CC%FACE_LIST(4,L))%XYZCEN(IAXIS:KAXIS,CC%FACE_LIST(5,L))
-         WV(1:3,NW) = AV; WV(7:9,NW) = AV
+         WV(1:3,NW) = AV; WV(7:9,NW) = AV; WV(10:12,NW) = TRIANGLE_NORMAL(CC%FACE_LIST(4,L),CC%FACE_LIST(5,L),AV)
          DO B=IAXIS,KAXIS
             WV(3+B,NW) = O3E_TEST_WALL_COMPONENT(XW(IAXIS),XW(JAXIS),XW(KAXIS),B)
          ENDDO
@@ -8107,7 +8178,7 @@ IF (ICC>0) THEN
       DO J=O%WCP(WC(ICC)),O%WCP(WC(ICC)+1)-1
          IF (NORM2(O%WCN(J,:))<=0._EB) CYCLE                    ! no area: no flux, no normal
          NW = NW+1; CALL GROW(WV,NW); WV(1:3,NW) = O%WCN(J,:); WV(4,NW) = REAL(O%WCJ(J),EB)
-         WV(7:9,NW) = -O%WCA(J)*O%NJ(O%WCJ(J),:)
+         WV(7:9,NW) = -O%WCA(J)*O%NJ(O%WCJ(J),:); WV(10:12,NW) = O%NT(O%WCJ(J),:)
       ENDDO
    ENDIF
 ELSE
@@ -8115,61 +8186,164 @@ ELSE
       WA(:,B) = AC(B)-SGA(:,B,C)
    ENDDO
 ENDIF
-STA(:,:,C) = SGA(:,:,C)+WA
-! The moving walls' values: per side the velocity component of its wall part (a mean by polygon area) and the own
-! flux along the axis of the walls whose flux vector points out of that side (by the flux vector: every wall's own
-! flux then has a side, so each axis's sum of the parts' fluxes is the walls' whole flux); per wall its flux out of
-! the gas and its velocity components, with the squares of its normal.
-WS(:,:,C) = 0; WQ(:,:,C) = 0; ALLOCATE(WT(3,NW))
+SWA(:,:,C) = WA; STA(:,:,C) = SGA(:,:,C)+WA; WE(:,:,C) = 0
 DO B=IAXIS,KAXIS
-   IF (NW==0 .OR. (TWO_D .AND. B==JAXIS) .OR. .NOT.BTEST(CM(C),B-1)) CYCLE
    DO ID=1,2
-      SG = REAL(2*ID-3,EB); WT = 0._EB
-      WT(B,:) = MAX(SG*WV(B,1:NW),0._EB)
-      IF (ANY(WT(B,:)>0._EB) .AND. WA(ID,B)>0._EB) THEN       ! without wall area on that side nothing reads its value
-         WT(B,:) = WT(B,:)/WA(ID,B); CALL NEW_SLOT(NC,NW,WV,WT,CODE_SIDE+2*B+ID,0,WS(ID,B,C))
+      IF ((TWO_D .AND. B==JAXIS) .OR. .NOT.BTEST(CM(C),B-1) .OR. WA(ID,B)<=0._EB) CYCLE
+      IF (ICC>0) THEN
+         CALL WALL_PART(C,ICC,B,ID,NC,NW,WV)
+      ELSE
+         NF = NC; NF(B) = NC(B)+ID-2; CALL ADD_ROW(0,B,NF,WE(ID,B,C))
       ENDIF
-      WT = 0._EB
-      DO J=1,NW                                            ! the walls whose flux leaves the cell on that side
-         IF (SG*WV(6+B,J)>0._EB) WT(:,J) = SG*WV(6+B,J)**2/SUM(WV(7:9,J)**2)*WV(7:9,J)
-      ENDDO
-      IF (ANY(WT/=0._EB)) CALL NEW_SLOT(NC,NW,WV,WT,CODE_OWN+2*B+ID,0,WQ(ID,B,C))
    ENDDO
 ENDDO
-DO J=1,MERGE(NW,0,CM(C)==7)                           ! the walls' own values: only in a face's own cells
-   NWB = NWB+1; CALL GROW(WB,NWB); WB(:,NWB) = 0._EB; WB(5:7,NWB) = WV(7:9,J)**2/SUM(WV(7:9,J)**2)
-   WT = 0._EB; WT(:,J) = WV(7:9,J); CALL NEW_SLOT(NC,NW,WV,WT,CODE_WALL,J,IR); WB(1,NWB) = REAL(IR,EB)
+! The walls with a flux, only in a face's own cells: per wall the value of its flux out of the gas and those of its velocity
+! components, the value of its inflow (set per stage from the flux) and the factor from the first value to the flux.
+WALL_LOOP: DO J=1,MERGE(NW,0,CM(C)==OWN_CELL)
+   NWB = NWB+1; CALL GROW(WB,NWB); WB(:,NWB) = 0._EB; WB(6,NWB) = 1._EB; ALLOCATE(WF(3,NW))
+   WF = 0._EB; WF(:,J) = WV(7:9,J); CALL NEW_SLOT(NC,NW,WV,WF,CODE_WALL,J,IR); WB(1,NWB) = REAL(IR,EB)
+   IF (NR==SIZE(R,2)) CALL GROW_ENTRIES
+   NR = NR+1; R(:,NR) = REAL((/12,-O3E_FLAT(M,NC,0),CODE_WALL+4,J/),EB); UW(NR) = MIN(0._EB,UW(IR)); WB(5,NWB) = REAL(NR,EB)
    DO B=IAXIS,KAXIS
       IF (TWO_D .AND. B==JAXIS) CYCLE
-      WT = 0._EB; WT(B,J) = 1._EB; CALL NEW_SLOT(NC,NW,WV,WT,CODE_WALL+B,J,IR); WB(1+B,NWB) = REAL(IR,EB)
+      WF = 0._EB; WF(B,J) = 1._EB; CALL NEW_SLOT(NC,NW,WV,WF,CODE_WALL+B,J,IR); WB(1+B,NWB) = REAL(IR,EB)
    ENDDO
-ENDDO
+   DEALLOCATE(WF)
+ENDDO WALL_LOOP
+! In a cell that is not cut each face without gas: the flux is its area times its velocity, which has no other component.
+IF (ICC==0 .AND. CM(C)==OWN_CELL) THEN
+   DO B=IAXIS,KAXIS
+      IF (TWO_D .AND. B==JAXIS) CYCLE
+      DO ID=1,2
+         IF (SGA(ID,B,C)>0._EB) CYCLE
+         NWB = NWB+1; CALL GROW(WB,NWB); WB(2:4,NWB) = REAL(NZR,EB); WB(1,NWB) = REAL(WE(ID,B,C),EB); WB(1+B,NWB) = WB(1,NWB)
+         IF (NR==SIZE(R,2)) CALL GROW_ENTRIES
+         NR = NR+1; R(:,NR) = REAL((/12,-O3E_FLAT(M,NC,0),CODE_WALL+4,-2*B-ID/),EB); UW(NR) = 0._EB
+         WB(5:6,NWB) = (/REAL(NR,EB),REAL(2*ID-3,EB)*AC(B)/)
+      ENDDO
+   ENDDO
+ENDIF
 WP(C) = NWB
 END SUBROUTINE CONV_CELL
 
-SUBROUTINE NEW_SLOT(NC,NW,WV,WT,CODE,JW,IRS)
-! A value of the NW moving walls WV of cell NC, the sum of the weights WT times their velocity components: constant in
+SUBROUTINE WALL_PART(C,ICC,B,ID,NC,NW,WV)
+! The value of the wall part of cut cell C (ICC) on side ID along B: component B of U-P(U-U_wall), the mean velocity U of
+! the cell's gas pieces, by axis, without the part normal to the walls that looks at the side. P is the sum over those
+! polygons of area times n n over its largest eigenvalue: n n for one wall, which leaves the velocity along it. U_wall is
+! that of the moving walls NW, WV of CONV_CELL; along an axis without gas U is the walls' mean velocity. Where U enters,
+! the part is numbered, with the weights of its value and, in the faces' cells of this mesh, of its returns to the pieces.
+INTEGER, INTENT(IN) :: C,ICC,B,ID,NC(3),NW
+REAL(EB), INTENT(IN) :: WV(:,:)
+INTEGER :: J,K,L,E,IRW
+REAL(EB) :: SG,EM,SE,AV(3),VN(3),PM(3,3),KM(3),AM(NW),WF(3,NW)
+LOGICAL :: HG(3),BACK
+SG = REAL(2*ID-3,EB); PM = 0._EB
+ASSOCIATE (CC=>M%CUT_CELL(ICC))
+DO J=1,CC%NCELL
+   DO K=2,CC%CCELEM(1,J)+1
+      L = CC%CCELEM(K,J)
+      IF (CC%FACE_LIST(1,L)/=CC_FTYPE_CFINB) CYCLE
+      AV = CC_GRID_INB_AREA_VECTOR(M%CUT_FACE(CC%FACE_LIST(4,L)),CC%FACE_LIST(5,L))
+      IF (SG*AV(B)<=0._EB) CYCLE
+      VN = TRIANGLE_NORMAL(CC%FACE_LIST(4,L),CC%FACE_LIST(5,L),AV)
+      DO E=IAXIS,KAXIS
+         PM(:,E) = PM(:,E)+SG*AV(B)*VN(E)*VN
+      ENDDO
+   ENDDO
+ENDDO
+END ASSOCIATE
+EM = LARGEST_EIGENVALUE(PM); PM = PM/EM
+HG = SGA(1,:,C)+SGA(2,:,C)>0._EB; KM = -PM(B,:); KM(B) = KM(B)+1._EB; KM = MERGE(KM,0._EB,HG)
+IRW = NZR
+IF (NW>0) THEN                                           ! the moving walls' part of the value
+   AM = SUM(WV(1:3,1:NW)**2,DIM=1); AM = SQRT(AM)/MAX(SUM(SQRT(AM)),TINY_EB)
+   DO J=1,NW
+      WF(:,J) = MAX(SG*WV(B,J),0._EB)/EM*WV(9+B,J)*WV(10:12,J)
+      DO E=IAXIS,KAXIS                                    ! an axis without gas: the mean of the cell's moving walls
+         IF (HG(E) .OR. (TWO_D .AND. E==JAXIS)) CYCLE
+         WF(E,J) = WF(E,J)+(MERGE(1._EB,0._EB,E==B)-PM(B,E))*AM(J)
+      ENDDO
+   ENDDO
+   IF (ANY(WF/=0._EB)) CALL NEW_SLOT(NC,NW,WV,WF,CODE_SIDE+2*B+ID,0,IRW)
+ENDIF
+WE(ID,B,C) = IRW
+IF (ALL(KM==0._EB)) RETURN
+NWT = NWT+1; CALL GROW_INDEX(WT,NWT); WT(:,NWT) = (/C,B,ID/)
+IF (NR==SIZE(R,2)) CALL GROW_ENTRIES
+NR = NR+1; R(:,NR) = REAL((/12,-O3E_FLAT(M,NC,0),CODE_SIDE+6+2*B+ID,0/),EB); UW(NR) = 0._EB; WE(ID,B,C) = NR
+BACK = CM(C)==OWN_CELL .AND. ALL(NC>=1) .AND. ALL(NC<=(/M%IBAR,M%JBAR,M%KBAR/))
+DO E=IAXIS,KAXIS
+   IF (KM(E)==0._EB) CYCLE
+   SE = SGA(1,E,C)+SGA(2,E,C)
+   DO L=PP(SIDE_END(C,E,1)-1)+1,PP(SIDE_END(C,E,2))
+      NTV = NTV+1; CALL GROW(VB,NTV); VB(:,NTV) = (/REAL(NWT,EB),PB(1,L),KM(E)*PB(2,L)/SE/)
+      IF (.NOT.BACK) CYCLE
+      NTR = NTR+1; CALL GROW(RB,NTR); RB(:,NTR) = (/REAL(NWT,EB),PB(1,L),KM(E)/SE/)
+   ENDDO
+ENDDO
+IF (IRW/=NZR) THEN
+   NTV = NTV+1; CALL GROW(VB,NTV); VB(:,NTV) = (/REAL(NWT,EB),REAL(IRW,EB),1._EB/)
+ENDIF
+END SUBROUTINE WALL_PART
+
+FUNCTION TRIANGLE_NORMAL(ICF,IFC,AV) RESULT(VN)
+! The unit normal of the GEOM triangle that in-boundary polygon IFC of cut face ICF lies on, turned to the side of the
+! polygon's area vector AV; the polygon's own if it has no triangle.
+INTEGER, INTENT(IN) :: ICF,IFC
+REAL(EB), INTENT(IN) :: AV(3)
+REAL(EB) :: VN(3)
+VN = AV/NORM2(AV)
+IF (ALLOCATED(M%CUT_FACE(ICF)%BODTRI)) THEN
+   ASSOCIATE (BT=>M%CUT_FACE(ICF)%BODTRI(:,IFC))
+   IF (BT(1)>0 .AND. BT(2)>0) VN = GEOMETRY(BT(1))%FACES_NORMAL(:,BT(2))
+   END ASSOCIATE
+ENDIF
+IF (DOT_PRODUCT(VN,AV)<0._EB) VN = -VN
+END FUNCTION TRIANGLE_NORMAL
+
+REAL(EB) FUNCTION LARGEST_EIGENVALUE(W)
+! Of the symmetric matrix W: the largest entry of a diagonal one, else by the trigonometric form of the three roots.
+REAL(EB), INTENT(IN) :: W(3,3)
+REAL(EB) :: P1,TR,PS,D(3,3),HD
+INTEGER :: J
+P1 = W(1,2)**2+W(1,3)**2+W(2,3)**2
+IF (P1==0._EB) THEN
+   LARGEST_EIGENVALUE = MAX(W(1,1),W(2,2),W(3,3))
+   RETURN
+ENDIF
+TR = (W(1,1)+W(2,2)+W(3,3))/3._EB
+PS = SQRT(((W(1,1)-TR)**2+(W(2,2)-TR)**2+(W(3,3)-TR)**2+2._EB*P1)/6._EB); D = W/PS
+DO J=1,3
+   D(J,J) = D(J,J)-TR/PS
+ENDDO
+HD = 0.5_EB*(D(1,1)*(D(2,2)*D(3,3)-D(2,3)*D(3,2))-D(1,2)*(D(2,1)*D(3,3)-D(2,3)*D(3,1)) &
+            +D(1,3)*(D(2,1)*D(3,2)-D(2,2)*D(3,1)))         ! half the determinant, within [-1,1] but for round-off
+LARGEST_EIGENVALUE = TR+2._EB*PS*COS(ACOS(MIN(1._EB,MAX(-1._EB,HD)))/3._EB)
+END FUNCTION LARGEST_EIGENVALUE
+
+SUBROUTINE NEW_SLOT(NC,NW,WV,WF,CODE,JW,IRS)
+! A value of the NW moving walls WV of cell NC, the sum of the weights WF times their velocity components: constant in
 ! the verification cases, else listed for the stage's values from the CFACE velocities.
 INTEGER, INTENT(IN) :: NC(3),NW,CODE,JW
-REAL(EB), INTENT(IN) :: WV(:,:),WT(:,:)
+REAL(EB), INTENT(IN) :: WV(:,:),WF(:,:)
 INTEGER, INTENT(OUT) :: IRS
 INTEGER :: JJ,BB
 IF (NR==SIZE(R,2)) CALL GROW_ENTRIES
 NR = NR+1; IRS = NR; R(:,NR) = REAL((/12,-O3E_FLAT(M,NC,0),CODE,JW/),EB); UW(NR) = 0._EB
 DO JJ=1,NW
    DO BB=IAXIS,KAXIS
-      IF (WT(BB,JJ)==0._EB) CYCLE
+      IF (WF(BB,JJ)==0._EB) CYCLE
       IF (TST) THEN
-         UW(NR) = UW(NR)+WT(BB,JJ)*WV(3+BB,JJ)
+         UW(NR) = UW(NR)+WF(BB,JJ)*WV(3+BB,JJ)
       ELSE
-         NFB = NFB+1; CALL GROW(FB,NFB); FB(:,NFB) = (/REAL(NR,EB),WV(4,JJ),REAL(BB,EB),WT(BB,JJ)/)
+         NFB = NFB+1; CALL GROW(FB,NFB); FB(:,NFB) = (/REAL(NR,EB),WV(4,JJ),REAL(BB,EB),WF(BB,JJ)/)
       ENDIF
    ENDDO
 ENDDO
 END SUBROUTINE NEW_SLOT
 
 SUBROUTINE CONV_KE(C)
-! Kinetic-energy list of cell C: each part's value, the gas pieces' and the moving walls', with half its weight.
+! Kinetic-energy list of cell C: the value of each part, but for walls at rest, with half its weight.
 INTEGER, INTENT(IN) :: C
 INTEGER :: B,ID,L
 NKL = NKL+1; KC(C) = NKL
@@ -8180,9 +8354,8 @@ DO B=IAXIS,KAXIS
       DO L=PP(SIDE_END(C,B,ID)-1)+1,PP(SIDE_END(C,B,ID))
          NKB = NKB+1; CALL GROW(KB,NKB); KB(:,NKB) = (/PB(1,L),0.25_EB*PB(2,L)/STA(ID,B,C),REAL(NKL,EB)/)
       ENDDO
-      IF (WS(ID,B,C)==0) CYCLE
-      NKB = NKB+1; CALL GROW(KB,NKB)
-      KB(:,NKB) = (/REAL(WS(ID,B,C),EB),0.25_EB*(STA(ID,B,C)-SGA(ID,B,C))/STA(ID,B,C),REAL(NKL,EB)/)
+      IF (WE(ID,B,C)==0 .OR. WE(ID,B,C)==NZR) CYCLE
+      NKB = NKB+1; CALL GROW(KB,NKB); KB(:,NKB) = (/REAL(WE(ID,B,C),EB),0.25_EB*SWA(ID,B,C)/STA(ID,B,C),REAL(NKL,EB)/)
    ENDDO
 ENDDO
 END SUBROUTINE CONV_KE
@@ -8196,7 +8369,8 @@ END FUNCTION SIDE_END
 
 SUBROUTINE CONV_LISTS
 ! After the numbering: the links of the convective term in flux form by face of the cut-cell region, the kinetic-energy
-! lists, and the lists that give the moving walls' values per stage from the velocities of their CFACEs.
+! lists, the lists of the walls with a flux and of the wall parts, and those that give the moving walls' values per stage from
+! the velocities of their CFACEs.
 INTEGER :: I,J,K
 INTEGER, ALLOCATABLE :: NX(:)
 ALLOCATE(O%LPTR(O%NB+1),O%LG(NLK),O%LQ(2,NLK),O%LC(2,NLK),O%KLH(2,O%NB))
@@ -8238,7 +8412,51 @@ DO I=1,NFB
    K = RN(NINT(FB(1,I)))-O%KP(11); J = NX(K); NX(K) = J+1
    O%WVJ(J) = NINT(FB(2,I)); O%WVA(J) = NINT(FB(3,I)); O%WVW(J) = FB(4,I)
 ENDDO
-DEALLOCATE(CI,CM,CN,SGA,STA,PP,WP,WS,WQ,KC,PB,WB,LB,KB,FB,FRB,IQ,CQ)
+! The walls with a flux, and per face those of its two cells.
+O%NWI = NWB; ALLOCATE(O%WIU(NWB,2),O%WIC(NWB),O%DRP(O%NB+1),O%DRJ(NDR),O%DRC(NDR)); O%DRP = 0
+DO J=1,NWB
+   O%WIU(J,:) = (/PLACE(WB(5,J)),PLACE(WB(1,J))/); O%WIC(J) = WB(6,J)
+ENDDO
+DO I=1,NDR
+   K = RN(NINT(DB(1,I))); O%DRP(K+1) = O%DRP(K+1)+1
+ENDDO
+O%DRP(1) = 1
+DO K=1,O%NB
+   O%DRP(K+1) = O%DRP(K+1)+O%DRP(K)
+ENDDO
+DEALLOCATE(NX); ALLOCATE(NX(O%NB+1)); NX = O%DRP
+DO I=1,NDR
+   K = RN(NINT(DB(1,I))); J = NX(K); NX(K) = J+1; O%DRJ(J) = PLACE(DB(2,I)); O%DRC(J) = DB(3,I)
+ENDDO
+! The wall parts whose velocity follows their cell's: their values, links and returns, the first two listed by part already.
+O%NWT = NWT; ALLOCATE(O%WTU(NWT),O%WTP(NWT+1),O%WTJ(NTV),O%WTW(NTV),O%WLP(NWT+1),O%WLG(NTL),O%WLQ(NTL,2),O%WLC(NTL,2), &
+                      O%WTR(NWT),O%QRP(O%NB+1),O%QRJ(NTR),O%QRW(NTR),O%QR(O%NB)); O%WTP = 0; O%WLP = 0; O%QRP = 0
+DO J=1,NWT
+   O%WTU(J) = RN(WE(WT(3,J),WT(2,J),WT(1,J)))
+ENDDO
+DO I=1,NTV
+   K = NINT(VB(1,I)); O%WTP(K+1) = O%WTP(K+1)+1; O%WTJ(I) = PLACE(VB(2,I)); O%WTW(I) = VB(3,I)
+ENDDO
+DO I=1,NTL
+   K = NINT(RL(1,I)); O%WLP(K+1) = O%WLP(K+1)+1
+   O%WLG(I) = PLACE(RL(2,I)); O%WLQ(I,:) = (/PLACE(RL(3,I)),PLACE(RL(4,I))/); O%WLC(I,:) = RL(5:6,I)
+ENDDO
+DO I=1,NTR                                                ! a gas piece whose face is not in the region takes none
+   K = PLACE(RB(2,I)); IF (K<=O%NB) O%QRP(K+1) = O%QRP(K+1)+1
+ENDDO
+O%WTP(1) = 1; O%WLP(1) = 1; O%QRP(1) = 1
+DO K=1,NWT
+   O%WTP(K+1) = O%WTP(K+1)+O%WTP(K); O%WLP(K+1) = O%WLP(K+1)+O%WLP(K)
+ENDDO
+DO K=1,O%NB
+   O%QRP(K+1) = O%QRP(K+1)+O%QRP(K)
+ENDDO
+NX = O%QRP
+DO I=1,NTR
+   K = PLACE(RB(2,I)); IF (K>O%NB) CYCLE
+   J = NX(K); NX(K) = J+1; O%QRJ(J) = NINT(RB(1,I)); O%QRW(J) = RB(3,I)
+ENDDO
+DEALLOCATE(CI,CM,CN,SGA,SWA,STA,PP,WP,WE,WT,KC,PB,WB,LB,KB,FB,FRB,DB,VB,RB,RL,TG,TQ,TC)
 END SUBROUTINE CONV_LISTS
 
 SUBROUTINE CORNER_ARMS
@@ -8586,11 +8804,20 @@ IF (N<=SIZE(XG,2)) RETURN
 ALLOCATE(YG(SIZE(XG,1),2*N)); YG(:,1:SIZE(XG,2)) = XG; CALL MOVE_ALLOC(YG,XG)
 END SUBROUTINE GROW
 
+SUBROUTINE GROW_INDEX(XG,N)
+! Room for at least N columns in the index table XG.
+INTEGER, ALLOCATABLE, INTENT(INOUT) :: XG(:,:)
+INTEGER, INTENT(IN) :: N
+INTEGER, ALLOCATABLE :: YG(:,:)
+IF (N<=SIZE(XG,2)) RETURN
+ALLOCATE(YG(SIZE(XG,1),2*N)); YG(:,1:SIZE(XG,2)) = XG; CALL MOVE_ALLOC(YG,XG)
+END SUBROUTINE GROW_INDEX
+
 SUBROUTINE GROW_ENTRIES
 ! Room for twice as many velocity entries.
 INTEGER, ALLOCATABLE :: SQX(:)
 REAL(EB), ALLOCATABLE :: UWX(:)
-CALL GROW(R,2*NR)
+CALL GROW(R,MAX(8,2*NR))
 ALLOCATE(UWX(SIZE(R,2)),SQX(SIZE(R,2))); UWX = 0._EB; SQX = 0; UWX(1:NR) = UW(1:NR); SQX(1:NR) = SQ(1:NR)
 CALL MOVE_ALLOC(UWX,UW); CALL MOVE_ALLOC(SQX,SQ)
 END SUBROUTINE GROW_ENTRIES
@@ -8834,7 +9061,7 @@ DO I=1,O%NB
    IF (F%PARTNER_NM(FR(I))>0) SHK(I) = 1
 ENDDO
 O%NSH = COUNT(SHK>0)
-ALLOCATE(O%SHB(O%NSH),O%SHI(4,O%NSH),O%SHRD(O%NSH),O%SHV(9,O%NSH),O%SHR(8,O%NSH),O%SHP(O%NSH))
+ALLOCATE(O%SHB(O%NSH),O%SHI(4,O%NSH),O%SHRD(O%NSH),O%SHV(10,O%NSH),O%SHR(9,O%NSH),O%SHP(O%NSH))
 O%SHB = PACK((/(I,I=1,O%NB)/),SHK>0)
 O%SHI = 0; O%SHV = 0._EB; O%SHR = 0._EB
 DO K=1,O%NSH
@@ -9956,18 +10183,18 @@ SUBROUTINE O3E_SEAM_SUMS
 ! Called by GET_LINKED_FV with CC_O3E once per stage, for the first mesh of this process: the half of each interface
 ! face goes to the mesh across (O3E_SEAM_SETUP), and the halves of both meshes complete the face.
 INTEGER :: NM,K,NR,I
-REAL(EB) :: DT,GDT,DM,RS,RM,GL,GE,FE,HL(8),HH(8)
+REAL(EB) :: DT,GDT,DM,RS,RM,GL,GE,FE,HL(9),HH(9)
 REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
 TYPE(CC_O3E_TYPE), POINTER :: O
 IF (.NOT.ALLOCATED(O3H_PAT%PEER)) RETURN          ! called before CC_O3E_SETUP
-ALLOCATE(SB(8,MAX(1,O3H_NS)))
+ALLOCATE(SB(9,MAX(1,O3H_NS)))
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    O => MESHES(NM)%FV%O3
    DO K=1,O%NSH
-      SB(:,O%SHI(3,K)) = O%SHV(1:8,K)
+      SB(:,O%SHI(3,K)) = O%SHV(1:9,K)
    ENDDO
 ENDDO
-CALL CC_GRID_SEAM_EXCHANGE(8,O3H_NREM,SB,O3H_SDEST,NR,RB,PATTERN=O3H_PAT)
+CALL CC_GRID_SEAM_EXCHANGE(9,O3H_NREM,SB,O3H_SDEST,NR,RB,PATTERN=O3H_PAT)
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    O => MESHES(NM)%FV%O3
    DO K=1,O%NSH
@@ -9985,19 +10212,20 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    DO K=1,O%NSH
       I = O%SHB(K)
       IF (O%SHI(1,K)==1) THEN
-         HL = O%SHV(1:8,K); HH = O%SHR(:,K)
+         HL = O%SHV(1:9,K); HH = O%SHR(:,K)
       ELSE
-         HL = O%SHR(:,K); HH = O%SHV(1:8,K)
+         HL = O%SHR(:,K); HH = O%SHV(1:9,K)
       ENDIF
       DM = HL(5)+HH(5); RS = HL(7)+HH(7)
       O%KW(I) = (HL(2)+HH(2))/DM/RS+(HL(3)+HH(3))/DM
       GL = O%GG(1,O%BG(I,1))*O%GL(I,1)+O%GG(1,O%BG(I,2))*O%GL(I,2)+O%GG(1,O%BG(I,3))*O%GL(I,3)
       GE = O%GG(1,O%BG(I,1))+O%GG(1,O%BG(I,2))*O%BE(I,1)+O%GG(1,O%BG(I,3))*O%BE(I,2)-GL
       FE = O%GG(2,O%BG(I,1))+O%GG(2,O%BG(I,2))*O%BE(I,1)+O%GG(2,O%BG(I,3))*O%BE(I,2)
-      O%F(I) = O%SHV(9,K)-(HL(1)+HH(1))/DM/RS+O%KW(I)*O%UP(I)-(HL(4)+HH(4))/DM &
+      O%F(I) = O%SHV(10,K)-(HL(1)+HH(1))/DM/RS+O%KW(I)*O%UP(I)-(HL(4)+HH(4))/DM &
                +2._EB*(GL*(O%RC0(I,1)-HL(7))+GE*(O%RC0(I,2)-HH(7))-FE)/RS
+      O%F(I) = O%F(I)+O%SHRD(K)*(HL(9)+HH(9))                ! the returns of the wall parts of both cells
       IF (PERIODIC_TEST==37) O%F(I) = O%F(I)-O3E_TEST_ACCEL(NM,I)
-      RM = 1._EB/(1._EB+GDT*MAX(O%KW(I)+(HL(6)+HH(6))/DM/RS,0._EB))
+      RM = 1._EB/(1._EB+GDT*MAX(O%KW(I)+O%DR(I)*O%SHRD(K)+(HL(6)+HH(6))/DM/RS,0._EB))
       IF (PREDICTOR) THEN
          O%UH(I) = O%UP(I)-DT*O%F(I)*RM
       ELSE
@@ -21067,7 +21295,7 @@ REAL(EB), POINTER, CONTIGUOUS :: WCA(:),WCN(:,:),SW(:,:),GV(:),SHV(:,:),H1(:),BE
                                  GFD(:),GFO(:,:),GFR(:,:),FA(:)
 REAL(EB) :: DCB,DBC,MC,DC,G(3),H(3),U(3),S,OME,RS,WQ,QF,RL,RU,GDT,GLO,GE,FE
 INTEGER, POINTER, CONTIGUOUS :: MVR(:),MVP(:),MVI(:),MVJ(:),MJI(:,:),MFB(:),MFA(:),MFP(:),MEJ(:),MEN(:)
-REAL(EB), POINTER, CONTIGUOUS :: MVQ(:),MJR(:,:),MJS(:,:),MFS(:,:),MER(:,:),MEW(:),MUD(:)
+REAL(EB), POINTER, CONTIGUOUS :: MVQ(:),MJR(:,:),MJS(:,:),MFS(:,:),MER(:,:),MEW(:),MUD(:),DR(:),RDS(:)
 REAL(EB) :: V(3),T2(3),UN,U2,QD,YJ,UT,RJ,MJ,SFJ,U_TAU,Y_PLUS,CN,CT,DW,XW
 M => MESHES(NM)
 M%FV%O3%DT = DT                                  ! also for O3E_REDISTRIBUTE on a mesh without faces of the region
@@ -21127,11 +21355,17 @@ ENDDO
 ! The convective term in flux form: the moving walls' values it reads, from their CFACEs' velocities; each listed
 ! cell's kinetic energy from its parts; then per face the volume flux of each link times the velocity difference across
 ! it, less the gradient of the kinetic energy; the face loops take the inverse distance of the face's pressure gradient.
-! It takes the place of the rotational term on every face.
+! It takes the place of the rotational term on every face. A wall that lets gas in brings its own velocity: its links carry
+! twice the inflow, and half the magnitude of its flux, in or out, is in the face's implicit rate DR. The wall parts that
+! follow their cell's velocity have terms as the faces have, which go back to the cell's faces (QR).
+DR => M%FV%O3%DR; RDS => M%FV%O3%RDS
 IF (CC_O3E_FLUX) THEN
    ASSOCIATE (WVP=>M%FV%O3%WVP,WVJ=>M%FV%O3%WVJ,WVA=>M%FV%O3%WVA,WVW=>M%FV%O3%WVW,KPT=>M%FV%O3%KPTR,KS=>M%FV%O3%KS, &
               KWT=>M%FV%O3%KWT,KEN=>M%FV%O3%KEN,LPT=>M%FV%O3%LPTR,LG=>M%FV%O3%LG,LQ=>M%FV%O3%LQ,LC=>M%FV%O3%LC, &
-              KLH=>M%FV%O3%KLH,QX=>M%FV%O3%QX)
+              KLH=>M%FV%O3%KLH,QX=>M%FV%O3%QX,WIU=>M%FV%O3%WIU,WIC=>M%FV%O3%WIC,WTU=>M%FV%O3%WTU,WTP=>M%FV%O3%WTP, &
+              WTJ=>M%FV%O3%WTJ,WTW=>M%FV%O3%WTW,WLP=>M%FV%O3%WLP,WLG=>M%FV%O3%WLG,WLQ=>M%FV%O3%WLQ,WLC=>M%FV%O3%WLC, &
+              WTR=>M%FV%O3%WTR,QRP=>M%FV%O3%QRP,QRJ=>M%FV%O3%QRJ,QRW=>M%FV%O3%QRW,QR=>M%FV%O3%QR,DRP=>M%FV%O3%DRP, &
+              DRJ=>M%FV%O3%DRJ,DRC=>M%FV%O3%DRC)
    K = M%FV%O3%KP(11)
    DO I=1,M%FV%O3%NWV
       S = 0._EB
@@ -21139,6 +21373,16 @@ IF (CC_O3E_FLUX) THEN
          S = S+WVW(J)*UWC(WVJ(J),WVA(J))
       ENDDO
       UP(K+I) = S
+   ENDDO
+   DO I=1,M%FV%O3%NWI
+      UP(WIU(I,1)) = MIN(0._EB,WIC(I)*UP(WIU(I,2)))
+   ENDDO
+   DO I=1,M%FV%O3%NWT
+      S = 0._EB
+      DO J=WTP(I),WTP(I+1)-1
+         S = S+WTW(J)*UP(WTJ(J))
+      ENDDO
+      UP(WTU(I)) = S
    ENDDO
    DO I=1,M%FV%O3%NKC
       S = 0._EB
@@ -21153,6 +21397,27 @@ IF (CC_O3E_FLUX) THEN
          QF = QF+(LC(1,L)*UP(LQ(1,L))+LC(2,L)*UP(LQ(2,L)))*(UP(LG(L))-UP(I))
       ENDDO
       QX(I) = QF-(KEN(KLH(2,I))-KEN(KLH(1,I)))
+   ENDDO
+   DO I=1,M%FV%O3%NWT
+      QF = 0._EB
+      DO L=WLP(I),WLP(I+1)-1
+         QF = QF+(WLC(L,1)*UP(WLQ(L,1))+WLC(L,2)*UP(WLQ(L,2)))*(UP(WLG(L))-UP(WTU(I)))
+      ENDDO
+      WTR(I) = QF
+   ENDDO
+   DO I=1,M%FV%O3%NB
+      QF = 0._EB
+      DO L=QRP(I),QRP(I+1)-1
+         QF = QF+QRW(L)*WTR(QRJ(L))
+      ENDDO
+      QR(I) = QF
+   ENDDO
+   DO I=1,M%FV%O3%NB
+      S = 0._EB
+      DO L=DRP(I),DRP(I+1)-1
+         S = S+DRC(L)*ABS(UP(DRJ(L)))
+      ENDDO
+      DR(I) = S
    ENDDO
    ! The corner term at the bodies' sharp edges: per segment its two arms' samples along the walls' normals, each with
    ! its wall's normal velocity, and the products; then per face that the segments reach the sum of their returns, kept
@@ -21271,8 +21536,8 @@ ENDDO
 ! body force along the line between its two cells' centroids (O3E_BUILD_BODY): gravity times the background less the
 ! local density, GLO on the low cell's part of the line and GE on the high cell's, minus the direct force FE, over the
 ! mean density of the two cells. The implicit step's factor
-! 1/(1+gamma dt W), W the wall coefficient and the excess of the viscous row at the stage's viscosities, not below zero
-! (1 on a regular row).
+! 1/(1+gamma dt W), W the wall coefficient, the walls' flux part DR and the excess of the viscous row at the stage's
+! viscosities, not below zero (1 on a regular row).
 BG => M%FV%O3%BG; BE => M%FV%O3%BE; GG => M%FV%O3%GG; GL => M%FV%O3%GL; RC0 => M%FV%O3%RC0; RIM => M%FV%O3%RIM
 EX => M%FV%O3%EX
 GDT = MERGE(0._EB,O3E_GR*DT,O3E_STARTUP)      ! the start-up pass takes the wall force explicitly
@@ -21304,7 +21569,7 @@ DO I=1,M%FV%O3%NB
    DO K=PPTR(I),PPTR(I+1)-1
       QF = QF+PW(K)*Q(PS(K))
    ENDDO
-   IF (CC_O3E_FLUX) QF = M%FV%O3%QX(I)*M%FV%O3%RDS(I)+M%FV%O3%QC(I)
+   IF (CC_O3E_FLUX) QF = (M%FV%O3%QX(I)+M%FV%O3%QR(I))*RDS(I)+M%FV%O3%QC(I)
    RL = RH1(LH(I,1)); RU = RH1(LH(I,2)); RS = RL+RU
    KW(I) = (MUC(NIX(I,1))*WK(I,1)+MUC(NIX(I,2))*WK(I,2))/RS+KIN(I)
    GLO = GG(1,BG(I,1))*GL(I,1)+GG(1,BG(I,2))*GL(I,2)+GG(1,BG(I,3))*GL(I,3)
@@ -21312,7 +21577,7 @@ DO I=1,M%FV%O3%NB
    FE = GG(2,BG(I,1))+GG(2,BG(I,2))*BE(I,1)+GG(2,BG(I,3))*BE(I,2)
    F(I) = QF-(S+MUC(NIX(I,1))*WKU(I,1)+MUC(NIX(I,2))*WKU(I,2))/RS+KW(I)*UP(I)-BIN(I) &
           +2._EB*(GLO*(RC0(I,1)-RL)+GE*(RC0(I,2)-RU)-FE)/RS
-   RIM(I) = RS/(RS+GDT*MAX(KW(I)*RS+MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2),0._EB))
+   RIM(I) = RS/(RS+GDT*MAX((KW(I)+DR(I)*RDS(I))*RS+MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2),0._EB))
 ENDDO
 IF (PERIODIC_TEST==37) CALL O3E_TEST_BAND_FORCE(NM)
 ! The baroclinic term of the last pressure solve, for the implicit step in CC_O3E_FORCE_B. A predictor stage repeated with a
@@ -21320,8 +21585,8 @@ IF (PERIODIC_TEST==37) CALL O3E_TEST_BAND_FORCE(NM)
 IF (.NOT.(PREDICTOR .AND. M%FV%O3%BLK)) CALL O3E_LAST_BAROCLINIC(NM)
 M%FV%O3%BLK = PREDICTOR .AND. .NOT.O3E_STARTUP
 ! Faces on a mesh interface: the half held here (its side's terms over its side's mass), the density at its cell, H there
-! with half of the baroclinic term, so that the difference of the two H has the mean of both meshes' terms, and the
-! rotational term; CC_O3E_FORCE_B adds the half of the mesh across.
+! with half of the baroclinic term, so that the difference of the two H has the mean of both meshes' terms, the returns of
+! its cell's wall parts, and the rotational or convective term; CC_O3E_FORCE_B adds the half of the mesh across.
 SHB => M%FV%O3%SHB; SHI => M%FV%O3%SHI; SHV => M%FV%O3%SHV; BL => M%FV%O3%BL
 DO K=1,M%FV%O3%NSH
    I = SHB(K)
@@ -21333,11 +21598,13 @@ DO K=1,M%FV%O3%NSH
    DO J=PPTR(I),PPTR(I+1)-1
       QF = QF+PW(J)*Q(PS(J))
    ENDDO
-   IF (CC_O3E_FLUX) QF = M%FV%O3%QX(I)*M%FV%O3%SHRD(K)+M%FV%O3%QC(I)
+   IF (CC_O3E_FLUX) THEN
+      QF = M%FV%O3%QX(I)*M%FV%O3%SHRD(K)+M%FV%O3%QC(I); SHV(9,K) = M%FV%O3%QR(I)
+   ENDIF
    SHV(1,K) = S+MUC(NIX(I,1))*WKU(I,1)+MUC(NIX(I,2))*WKU(I,2)
    SHV(2,K) = MUC(NIX(I,1))*WK(I,1)+MUC(NIX(I,2))*WK(I,2)
    SHV(6,K) = MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2)
-   SHV(3,K) = KIN(I); SHV(4,K) = BIN(I); SHV(7,K) = RH1(LH(I,SHI(1,K))); SHV(9,K) = QF
+   SHV(3,K) = KIN(I); SHV(4,K) = BIN(I); SHV(7,K) = RH1(LH(I,SHI(1,K))); SHV(10,K) = QF
    SHV(8,K) = H1(SHI(2,K))+REAL(2*SHI(1,K)-3,EB)*0.5_EB*BL(I)/M%FV%O3%SHRD(K)
 ENDDO
 ! In LES each face's wall entries: the wall model's coefficient on the face's own velocity less the wall's; on a mesh
@@ -21357,7 +21624,7 @@ IF (SIM_MODE/=DNS_MODE) THEN
    DO L=1,M%FV%O3%NMF-M%FV%O3%NMH
       I = MFB(L); RS = RH1(LH(I,1))+RH1(LH(I,2))
       KW(I) = KW(I)+MFS(L,1)/RS; F(I) = F(I)+(MFS(L,1)*UP(I)+MFS(L,2))/RS
-      RIM(I) = RS/(RS+GDT*MAX(KW(I)*RS+MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2),0._EB))
+      RIM(I) = RS/(RS+GDT*MAX((KW(I)+DR(I)*RDS(I))*RS+MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2),0._EB))
    ENDDO
    DO L=M%FV%O3%NMF-M%FV%O3%NMH+1,M%FV%O3%NMF
       K = MFB(L); SHV(1,K) = SHV(1,K)-MFS(L,2); SHV(2,K) = SHV(2,K)+MFS(L,1)

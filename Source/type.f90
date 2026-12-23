@@ -1611,7 +1611,7 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: LPTR    !< Start of each face's list of links of the convective term in flux form
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: LG      !< Velocity value across each link: a face, a wall's component, or 0
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: LQ      !< (2,:) the values whose fluxes make the link's volume flux, or 0
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: LC      !< (2,:) their coefficients over twice the face's mass (1/m; 1/m3 of a flux)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: LC      !< (2,:) their coefficients over twice the face's area (1/m2 of a wall's flux)
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: KLH     !< (2,1:NB) kinetic-energy lists of the low and the high cell of each face
    INTEGER :: NKC=0                                 !< Number of cells with a kinetic-energy list
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: KPTR    !< Start of each one's list
@@ -1623,7 +1623,28 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WVA     !< Their component
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WVW     !< Their weights
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: KEN     !< Kinetic energy of each cell with a list, per stage (m2/s2)
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: QX      !< Convective term in flux form of each face, per stage (m/s2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: QX      !< Convective term in flux form of each face times its distance (m2/s2)
+   INTEGER :: NWI=0                                 !< Number of walls of the faces' cells whose flux the links carry
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: WIU     !< (NWI,2) places in UP of each one's inflow and of its flux or normal velocity
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WIC     !< Factor from the latter to the flux out of the gas
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: DRP     !< Start of each face's list of those walls in its cells
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: DRJ     !< Places in UP of their fluxes
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: DRC     !< The coefficients of their magnitude in the face's implicit rate
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: DR      !< The walls' flux part of each face's implicit rate times its distance (m/s)
+   INTEGER :: NWT=0                                 !< Number of wall parts whose velocity follows the mean velocity of their cell
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WTU     !< Their places in UP
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WTP     !< Start of each one's list of velocity values
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WTJ     !< The values in those lists
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WTW     !< Their weights
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WLP     !< Start of each one's list of links, which are as a face's
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WLG     !< Velocity value across each link
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: WLQ     !< (:,2) the values whose fluxes make the link's volume flux, or 0
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WLC     !< (:,2) half their coefficients (m2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WTR     !< Convective term of each one, per stage (m4/s2)
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: QRP     !< Start of each face's list of wall parts that return their term to it
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: QRJ     !< Those parts
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: QRW     !< Weights of their terms (1/m2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: QR      !< Sum of the returns to each face, per stage (m2/s2)
    INTEGER :: NCS=0                                 !< Number of body-edge segments of the corner term
    INTEGER :: NCF=0                                 !< Number of faces of the region that the corner term reaches
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CSP     !< Start of the sample list of each segment's arm (arms 2S-1 and 2S)
@@ -1739,7 +1760,7 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SHB     !< Their places in the face list
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: SHI     !< Side held here (1 low, 2 high), its cell in H, send and receive slot
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: SHRD    !< Inverse distance between their two cells' centroids (1/m)
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SHV     !< The half held here, per stage, then the rotational term
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SHV     !< The half held here, per stage, then the rotational or convective term
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SHR     !< The half of the mesh across, per stage
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: SHP     !< Their pressure term of the implicit step, per stage (m/s2)
    REAL(EB) :: FT=1._EB                             !< Wall speed factor of PERIODIC_TEST=37 at the last stage
