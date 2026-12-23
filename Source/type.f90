@@ -1675,8 +1675,8 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: QC      !< Corner term of each face of the region, per stage (m/s2)
    INTEGER :: NC=0                                  !< Number of control volumes on the two sides of the faces: gas cells
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: LH      !< The two cells of each face
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: NIX     !< The two control volumes of each face
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: NW      !< Weights of the two control volumes' normal stress on a face
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: NIX     !< The two control volumes of each face, 0 for one of another mesh
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WT      !< (NB,6) weights of their normal stresses along the axes, low cell first
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: VPTR    !< Start of each face's list of edge shear stresses
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: VED     !< The edges in those lists
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MIX     !< Each control volume's cell, as an index in MU (none for guard cut cells)
@@ -1684,7 +1684,7 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: GIX     !< The velocity values in those lists
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: VW      !< Weights of the edge shear stresses
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: GW      !< Weights of the velocity-gradient lists (area over volume)
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: TN      !< Normal viscous stress of each control volume, by axis
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: TN      !< (0:NC,3) normal viscous stresses of each control volume
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CFV     !< CFACEs whose SURF blows or sucks
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: NJ      !< Their normal, into the gas
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: NT      !< The normal of the GEOM triangle each one takes its SURF from
@@ -1692,22 +1692,14 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: BT      !< 1 where TJ is also for suction: CFACEs off their triangle; else 0
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: UWC     !< Their wall velocity, per stage (m/s)
    REAL(EB) :: DT=0._EB                             !< Time step of the stage (s)
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WK      !< Wall-law coefficient of each face, by side
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WKU     !< Its part that multiplies the wall velocity
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WPB     !< Faces next to walls that blow or suck
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WPA     !< Their velocity component
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WPTR    !< Start of each such face's list of moving CFACEs
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WCF     !< The moving CFACEs in those lists
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WS      !< The side of the face each one is on
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WKE     !< Their wall-law weights
    INTEGER :: NRW=0                                 !< Moving CFACEs of other meshes read here: rows after CFV's
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: XWS     !< (2,1:NRW) their mesh and place in its CFV
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XWG     !< (1:NRW) the guard value of their normal velocity
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: SH      !< The two cells of each face, as indices in H, for the implicit step
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RDS     !< Inverse distance between those two cells' centroids (1/m)
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: EX      !< Viscous row's excess over a regular row's (1/m2), split by side like WK
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: XF      !< Part of each face's wall rates that its step takes implicitly
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RIM     !< One over the denominator of each face's implicit step, per stage
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MUC     !< Viscosity of each control volume, by axis (kg/m/s)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MUC     !< (0:NC) viscosity of each control volume (kg/m/s)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: KW      !< Wall coefficient of each face, per stage (1/s)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: UH      !< Explicit velocity of each face, per stage (m/s)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: UB      !< Velocity at the start of the step, for the corrector (m/s)
@@ -1777,25 +1769,31 @@ TYPE CC_O3E_TYPE
    REAL(EB) :: FT=1._EB                             !< Wall speed factor of PERIODIC_TEST=37 at the last stage
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: FMW     !< Weight of the mesh across in the force at each external wall cell
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CFP     !< Of each cut piece on a mesh interface, the piece across in its halo
-   INTEGER :: NMJ=0                                 !< Number of CFACEs that take the wall model (LES)
-   INTEGER :: NMV=0                                 !< Number of control volumes with such CFACEs
-   INTEGER :: NMF=0                                 !< Number of faces with wall-model entries
+   INTEGER :: NMJ=0                                 !< Number of CFACEs of the control volumes: the wall entries
+   INTEGER :: NMV=0                                 !< Number of control volumes with CFACEs
+   INTEGER :: NMF=0                                 !< Number of faces next to a CFACE that does not slip freely
    INTEGER :: NMH=0                                 !< Of them, those on a mesh interface (the last ones)
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MVR     !< Each such control volume, as its index in 1:NC
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MVJ     !< Start of each one's CFACEs (the CFACEs come by control volume)
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MVJ     !< Start of each one's wall entries (they come by control volume)
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MVP     !< Start of each one's list of sample faces, by axis
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MVI     !< The sample faces, as places in the face list
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MVQ     !< Their weights in the mean velocity of the control volume
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MJI     !< Per CFACE: its cell in arrays shaped like MU and like RHO; its UWC row
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MJR     !< Per CFACE: normal, sample distances, weights, roughness, area vector, slip
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MJS     !< Per CFACE and stage: coefficient, wall velocity
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MFB     !< Faces with wall-model entries; on a mesh interface their index there
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MVU     !< (NMV,3) that mean velocity, per stage (m/s)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MVD     !< (0:NMV,3) drag on the walls of each one, per stage (N)
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MJI     !< Per wall entry: its cell in arrays shaped like MU and like RHO; its UWC
+                                                    !< row; its control volume among those with walls
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MJR     !< Per wall entry: geometry (columns MJR_...)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MJS     !< Per wall entry and stage: the wall law's values (columns MJS_...)
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MFB     !< Faces next to walls; on a mesh interface their index there
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MFA     !< Their axis
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MFP     !< Start of each one's list of entries
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MFP     !< Start of each one's list of wall entries
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MFV     !< (NMF,2) their two control volumes among those with walls, or 0
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MFW     !< (NMF,6) their shares of the drag of each, by axis (1/m3)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MFS     !< Per face and stage: wall term's diagonal, explicit part
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MEJ     !< The CFACE of each entry
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MEN     !< The viscosity of its control volume, as a place in MUC
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MER     !< Its weights: wall model, corner part, no-slip law
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MEJ     !< The wall entries in the faces' lists
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MER     !< Their weights (columns MER_...)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: UWF     !< Verification cases with moving walls: their motion at each face (m/s)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: UR      !< There, each face's velocity less that motion, per stage (m/s)
 END TYPE CC_O3E_TYPE
 
 !> \brief Mesh-owned finite-volume container for the unstructured active region.
