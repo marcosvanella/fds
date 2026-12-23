@@ -1793,6 +1793,16 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MVI     !< The sample faces, as places in the face list
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MVQ     !< Their weights in the mean velocity of the control volume
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MVU     !< (NMV,3) that mean velocity, per stage (m/s)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MVG     !< (NMV,3) the one for the walls' part of its normal stresses (m/s)
+   INTEGER :: NMX=0                                 !< Number of axes along which the faces of one of them carry only a part
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MXV     !< (NMX) place of each in MVG
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MXC     !< (NMX) that part of the gas
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MXP     !< Start of each one's list of faces, all axes
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MXI     !< The faces, as places in the face list
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MXW     !< Their weights in the mean velocity along the axis
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MXQ     !< Start of each one's list of walls that move
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MXJ     !< The walls, as rows of UWC
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MXA     !< (:,3) their weights by the component of the wall's velocity
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MVD     !< (0:NMV,3) drag on the walls of each one, per stage (N)
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: MJI     !< Per wall entry: its cell in arrays shaped like MU and like RHO; its UWC
                                                     !< row; its control volume among those with walls

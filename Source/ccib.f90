@@ -297,13 +297,14 @@ TYPE(CC_SEAM_PATTERN_TYPE), SAVE :: SR_PV,SR_PC !< Traffic of the values and of 
 REAL(EB), PARAMETER :: O3E_GR=1._EB+1._EB/SQRT(2._EB) ! gamma of the two-stage Rosenbrock step of CC_O3E, its larger root
 LOGICAL, SAVE :: O3E_STARTUP=.FALSE. ! the start-up pass of a new run with CC_O3E
 ! Wall entries of CC_O3E. MJR: normal, sample distance and weight by axis, roughness, area vector over the volume, one less
-! the corner weight, largest distance, area, 1 if it drags the gas (0: free slip), mean distance by axis and its inverse.
+! the corner weight, largest distance, area, 1 if it drags the gas (0: free slip), mean distance by axis and its inverse, and the
+! weight by axis of the wall's velocity in the volume's normal stresses.
 INTEGER, PARAMETER :: MJR_NORMAL=1,MJR_DIST=4,MJR_WSUM=7,MJR_ROUGH=10,MJR_AREA=11,MJR_SLIP=14,MJR_FAR=15,MJR_A=16,MJR_DRAG=17, &
-                      MJR_YA=18,MJR_RY=21,MJR_NCOL=23
-! MJS, per stage: drag coefficient (kg/m2/s); by axis its parts for the faces' own velocities, the drag (N) and the wall's part
-! of the velocity derivatives (1/s); in LES the viscosity, the corner part by axis, and of the wall model the distance, speed,
-! slip factor, friction velocity, and 1 if a face of the volume samples the speed.
-INTEGER, PARAMETER :: MJS_COEF=1,MJS_X=2,MJS_G=5,MJS_T=8,MJS_V=11,MJS_MU=14,MJS_C=15,MJS_Y=18,MJS_U=19,MJS_SF=20,MJS_UT=21, &
+                      MJR_YA=18,MJR_RY=21,MJR_WALL=24,MJR_NCOL=26
+! MJS, per stage: drag coefficient (kg/m2/s); by axis its parts for the faces' own velocities, the drag (N); in LES the
+! velocity along the wall by axis; the wall's slip; in LES the viscosity, the corner part by axis, and of the wall model the
+! distance, speed, friction velocity, and 1 if a face of the volume samples the speed.
+INTEGER, PARAMETER :: MJS_COEF=1,MJS_X=2,MJS_G=5,MJS_T=8,MJS_V=11,MJS_MU=14,MJS_C=15,MJS_Y=18,MJS_U=19,MJS_SLIP=20,MJS_UT=21, &
                       MJS_Q=22,MJS_NCOL=22
 ! MER: a face's share of a wall entry, the share times the face's distance to the wall (DNS: MER_SH over, MER_SY without the
 ! distance), the corner part.
@@ -9851,6 +9852,73 @@ DO Q=0,1
    ENDDO
 ENDDO
 O%MFP(O%NMF+1) = K+1
+CALL CLOSING_AXES
+
+CONTAINS
+
+SUBROUTINE CLOSING_AXES
+! The axes along which the faces of a control volume with walls carry less than all of its gas, the larger open part of its two
+! sides over its gas fraction: for the rest its mean velocity along the axis comes from the flows of all its faces and walls,
+! each times its distance from the volume's centre along the axis.
+INTEGER :: AA,II,JJ,KK,LL,SS,NX,G,NN(3)
+INTEGER, ALLOCATABLE :: MK(:,:),NP(:)
+REAL(EB) :: XC
+REAL(EB), ALLOCATABLE :: AO(:,:,:),CA(:,:)
+ALLOCATE(AO(O%NMV,3,2),CA(O%NMV,3),MK(O%NMV,3)); AO = 0._EB; CA = 1._EB; MK = 0; NX = 0
+DO II=1,O%NB
+   DO SS=1,2
+      KK = KV(PC(II,SS)); IF (KK>0) AO(KK,F%X1AXIS(FR(II)),SS) = AO(KK,F%X1AXIS(FR(II)),SS)+F%AREA(FR(II))
+   ENDDO
+ENDDO
+DO AA=IAXIS,KAXIS
+   IF (TWO_D .AND. AA==JAXIS) CYCLE
+   DO KK=1,O%NMV
+      G = GC(O%MVR(KK)); NN = M%FV%GCELL%IJK(:,G)
+      CA(KK,AA) = MAXVAL(AO(KK,AA,:))*MERGE(M%DX(NN(1)),MERGE(M%DY(NN(2)),M%DZ(NN(3)),AA==JAXIS),AA==IAXIS)/M%FV%GCELL%VOLUME(G)
+      IF (CA(KK,AA)>1._EB-1.E-9_EB) CA(KK,AA) = 1._EB          ! open but for rounding
+      IF (CA(KK,AA)<1._EB) THEN
+         NX = NX+1; MK(KK,AA) = NX
+      ENDIF
+      O%MJR(O%MVJ(KK):O%MVJ(KK+1)-1,MJR_WALL-1+AA) = CA(KK,AA)*O%MJR(O%MVJ(KK):O%MVJ(KK+1)-1,MJR_WSUM-1+AA)+1._EB-CA(KK,AA)
+   ENDDO
+ENDDO
+O%NMX = NX; O%MXV = PACK((/(KK,KK=1,3*O%NMV)/),RESHAPE(MK,(/3*O%NMV/))>0); O%MXC = PACK(CA,MK>0)
+ALLOCATE(O%MXP(NX+1),O%MXQ(NX+1),NP(NX),O%MVG(O%NMV,3)); O%MVG = 0._EB
+DO LL=0,1                                          ! count, then fill
+   NP = 0
+   DO II=1,O%NB
+      DO SS=1,2
+         KK = KV(PC(II,SS))
+         IF (KK==0) CYCLE
+         G = GC(O%MVR(KK))
+         DO AA=IAXIS,KAXIS
+            NX = MK(KK,AA)
+            IF (NX==0) CYCLE
+            NP(NX) = NP(NX)+1
+            IF (LL==0) CYCLE
+            JJ = O%MXP(NX)+NP(NX)-1; O%MXI(JJ) = II
+            O%MXW(JJ) = REAL(3-2*SS,EB)*F%AREA(FR(II))*(F%XYZCEN(AA,FR(II))-M%FV%GCELL%XYZCEN(AA,G))/M%FV%GCELL%VOLUME(G)
+         ENDDO
+      ENDDO
+   ENDDO
+   IF (LL==1) EXIT
+   O%MXP(1) = 1; O%MXQ(1) = 1
+   DO NX=1,O%NMX
+      KK = MODULO(O%MXV(NX)-1,O%NMV)+1; O%MXP(NX+1) = O%MXP(NX)+NP(NX)
+      O%MXQ(NX+1) = O%MXQ(NX)+COUNT(O%MJI(O%MVJ(KK):O%MVJ(KK+1)-1,3)/=0)
+   ENDDO
+   ALLOCATE(O%MXI(O%MXP(O%NMX+1)-1),O%MXW(O%MXP(O%NMX+1)-1),O%MXJ(O%MXQ(O%NMX+1)-1),O%MXA(O%MXQ(O%NMX+1)-1,3))
+ENDDO
+JJ = 0
+DO NX=1,O%NMX                                      ! the walls that move
+   AA = (O%MXV(NX)-1)/O%NMV+1; KK = O%MXV(NX)-(AA-1)*O%NMV; XC = M%FV%GCELL%XYZCEN(AA,GC(O%MVR(KK)))
+   DO LL=O%MVJ(KK),O%MVJ(KK+1)-1
+      IF (O%MJI(LL,3)==0) CYCLE
+      JJ = JJ+1; O%MXJ(JJ) = O%MJI(LL,3); O%MXA(JJ,:) = O%MJR(LL,MJR_AREA:MJR_AREA+2)*(F%XYZCEN(AA,CF(LL))-XC)
+   ENDDO
+ENDDO
+END SUBROUTINE CLOSING_AXES
+
 END SUBROUTINE O3E_BUILD_WALL
 
 
@@ -21711,19 +21779,21 @@ DO I=1,SIZE(UWF)
    UR(I) = UP(I)-UWF(I)
 ENDDO
 MJI => M%FV%O3%MJI; MJR => M%FV%O3%MJR; MJS => M%FV%O3%MJS; MFB => M%FV%O3%MFB; MFS => M%FV%O3%MFS
-ASSOCIATE (NMJ=>M%FV%O3%NMJ,NMV=>M%FV%O3%NMV,NMF=>M%FV%O3%NMF,MVU=>M%FV%O3%MVU,MVD=>M%FV%O3%MVD)
+ASSOCIATE (NMJ=>M%FV%O3%NMJ,NMV=>M%FV%O3%NMV,NMF=>M%FV%O3%NMF,MVU=>M%FV%O3%MVU,MVG=>M%FV%O3%MVG,MVD=>M%FV%O3%MVD)
 CALL O3E_WALL_SAMPLES(NMV,M%FV%O3%NB,M%FV%O3%MVP,M%FV%O3%MVI,M%FV%O3%MVQ,UR,MVU)
+CALL O3E_WALL_MEANS(NMV,M%FV%O3%NB,M%FV%O3%NMX,SIZE(UWC,1)-1,SIZE(M%FV%O3%MXJ),M%FV%O3%MXV,M%FV%O3%MXC,M%FV%O3%MXP,M%FV%O3%MXI, &
+                    M%FV%O3%MXW,M%FV%O3%MXQ,M%FV%O3%MXJ,M%FV%O3%MXA,UR,UWC,MVU,MVG)
 IF (SIM_MODE==DNS_MODE) THEN
    CALL O3E_WALL_NOSLIP(NMJ,NMV,SIZE(UWC,1)-1,MJI,MJR,MU1,MVU,UWC,MJS)
 ELSE
    MUD(1:SIZE(M%MU_DNS)) => M%MU_DNS
    CALL O3E_WALL_SPEEDS(NMJ,NMV,SIZE(UWC,1)-1,MJI,MJR,MVU,UWC,MJS)
    DO J=1,NMJ
-      CALL WALL_MODEL(MJS(J,MJS_SF),MJS(J,MJS_UT),Y_PLUS,MUD(MJI(J,1))/RH1(MJI(J,2)),MJR(J,MJR_ROUGH),MJS(J,MJS_Y),MJS(J,MJS_U))
+      CALL WALL_MODEL(MJS(J,MJS_SLIP),MJS(J,MJS_UT),Y_PLUS,MUD(MJI(J,1))/RH1(MJI(J,2)),MJR(J,MJR_ROUGH),MJS(J,MJS_Y),MJS(J,MJS_U))
    ENDDO
    CALL O3E_WALL_DRAGS(NMJ,NMV,MJI,MJR,MU1,MUD,RH1,MVU,MJS)
 ENDIF
-CALL O3E_WALL_VOLUMES(NMJ,NMV,NC,M%FV%O3%MVJ,M%FV%O3%MVR,MJS,MUC,MVD,TN)
+CALL O3E_WALL_VOLUMES(NMJ,NMV,NC,SIZE(UWC,1)-1,M%FV%O3%MVJ,M%FV%O3%MVR,MJI,MJR,MJS,MVG,UWC,MUC,MVD,TN)
 CALL O3E_WALL_FACES(NMJ,NMV,NMF,SIZE(M%FV%O3%MEJ),M%FV%O3%MFA,M%FV%O3%MFP,M%FV%O3%MFV,M%FV%O3%MFW,M%FV%O3%MEJ,M%FV%O3%MER,MJS, &
                     MVD,MFS)
 END ASSOCIATE
@@ -21854,20 +21924,42 @@ ENDDO
 END SUBROUTINE O3E_WALL_SAMPLES
 
 
+PURE SUBROUTINE O3E_WALL_MEANS(NV,NB,NX,NW,NA,IV,CA,P,FI,W,Q,JW,A,U,UW,V,VG)
+! Called by CC_O3E_FORCE_A. VG: the mean velocity of each control volume for the walls' part of its normal stresses: V, that of
+! its open sides; along an axis whose faces close (IV) the part CA of it, the rest from the flows of all its faces and walls.
+INTEGER, INTENT(IN) :: NV,NB,NX,NW,NA,IV(NX),P(NX+1),FI(*),Q(NX+1),JW(NA)
+REAL(EB), INTENT(IN) :: CA(NX),W(*),A(NA,3),U(NB),UW(0:NW,3),V(3*NV)
+REAL(EB), INTENT(INOUT) :: VG(3*NV)
+INTEGER :: K,L
+REAL(EB) :: S
+DO K=1,3*NV
+   VG(K) = V(K)
+ENDDO
+DO K=1,NX
+   S = 0._EB
+   DO L=P(K),P(K+1)-1
+      S = S+W(L)*U(FI(L))
+   ENDDO
+   DO L=Q(K),Q(K+1)-1
+      S = S+A(L,1)*UW(JW(L),1)+A(L,2)*UW(JW(L),2)+A(L,3)*UW(JW(L),3)
+   ENDDO
+   VG(IV(K)) = CA(K)*V(IV(K))+(1._EB-CA(K))*S
+ENDDO
+END SUBROUTINE O3E_WALL_MEANS
+
+
 PURE SUBROUTINE O3E_WALL_NOSLIP(N,NV,NW,JI,R,MU,U,UW,S)
 ! Called by CC_O3E_FORCE_A. Per wall entry the no-slip drag: H, the velocity U of its control volume less the wall's UW; the
-! stress mu H over the mean distance by axis, less its normal part. A free-slip wall has no drag; it gives the volume's
-! normal stresses the velocity along it.
+! stress mu H over the mean distance by axis, less its normal part. A free-slip wall has no drag; its slip is 1.
 INTEGER, INTENT(IN) :: N,NV,NW,JI(N,4)
 REAL(EB), INTENT(IN) :: R(N,MJR_NCOL),MU(*),U(NV,3),UW(0:NW,3)
 REAL(EB), INTENT(INOUT) :: S(N,MJS_NCOL)
 INTEGER :: J,K,L
-REAL(EB) :: C,SK,UN,ZN,H1,H2,H3,Z1,Z2,Z3
+REAL(EB) :: C,ZN,H1,H2,H3,Z1,Z2,Z3
 DO J=1,N
-   K = JI(J,4); L = JI(J,3); C = R(J,MJR_DRAG)*MU(JI(J,1)); SK = (1._EB-R(J,MJR_DRAG))*R(J,MJR_SLIP)
+   K = JI(J,4); L = JI(J,3); C = R(J,MJR_DRAG)*MU(JI(J,1)); S(J,MJS_SLIP) = (1._EB-R(J,MJR_DRAG))*R(J,MJR_SLIP)
    H1 = U(K,1)-R(J,MJR_WSUM)*UW(L,1); H2 = U(K,2)-R(J,MJR_WSUM+1)*UW(L,2); H3 = U(K,3)-R(J,MJR_WSUM+2)*UW(L,3)
    Z1 = H1*R(J,MJR_RY); Z2 = H2*R(J,MJR_RY+1); Z3 = H3*R(J,MJR_RY+2)
-   UN = H1*R(J,MJR_NORMAL)+H2*R(J,MJR_NORMAL+1)+H3*R(J,MJR_NORMAL+2)
    ZN = Z1*R(J,MJR_NORMAL)+Z2*R(J,MJR_NORMAL+1)+Z3*R(J,MJR_NORMAL+2)
    S(J,MJS_COEF) = C
    S(J,MJS_X) = C*(U(K,1)-H1); S(J,MJS_X+1) = C*(U(K,2)-H2); S(J,MJS_X+2) = C*(U(K,3)-H3)
@@ -21875,9 +21967,6 @@ DO J=1,N
    S(J,MJS_T) = R(J,MJR_A)*C*(Z1-ZN*R(J,MJR_NORMAL))
    S(J,MJS_T+1) = R(J,MJR_A)*C*(Z2-ZN*R(J,MJR_NORMAL+1))
    S(J,MJS_T+2) = R(J,MJR_A)*C*(Z3-ZN*R(J,MJR_NORMAL+2))
-   S(J,MJS_V) = SK*R(J,MJR_AREA)*(H1-UN*R(J,MJR_NORMAL))
-   S(J,MJS_V+1) = SK*R(J,MJR_AREA+1)*(H2-UN*R(J,MJR_NORMAL+1))
-   S(J,MJS_V+2) = SK*R(J,MJR_AREA+2)*(H3-UN*R(J,MJR_NORMAL+2))
 ENDDO
 END SUBROUTINE O3E_WALL_NOSLIP
 
@@ -21908,9 +21997,8 @@ END SUBROUTINE O3E_WALL_SPEEDS
 
 PURE SUBROUTINE O3E_WALL_DRAGS(N,NV,JI,R,MU,MUD,RHO,U,S)
 ! Called by CC_O3E_FORCE_A after the wall model. Per wall entry, with the friction velocity and the slip factor of the wall
-! model: the drag, density times friction velocity squared along the wall velocity; the slip velocity that the wall gives
-! the volume's normal stresses; and the parts for the faces, whose velocity differs from the sample by the slope of the
-! profile above the slip velocity times their distance.
+! model: the drag, density times friction velocity squared along the wall velocity; the wall's slip; and the parts for the
+! faces, whose velocity differs from the sample by the slope of the profile above the slip velocity times their distance.
 INTEGER, INTENT(IN) :: N,NV,JI(N,4)
 REAL(EB), INTENT(IN) :: R(N,MJR_NCOL),MU(*),MUD(*),RHO(*),U(NV,3)
 REAL(EB), INTENT(INOUT) :: S(N,MJS_NCOL)
@@ -21920,31 +22008,35 @@ DO J=1,N
    K = JI(J,4); MC = MU(JI(J,1)); V1 = S(J,MJS_V); V2 = S(J,MJS_V+1); V3 = S(J,MJS_V+2)
    C = R(J,MJR_DRAG)*R(J,MJR_SLIP)*S(J,MJS_Q)*MERGE(RHO(JI(J,2))*S(J,MJS_UT)**2/MAX(S(J,MJS_U),TINY_EB), &
                                                     MUD(JI(J,1))/S(J,MJS_Y),S(J,MJS_U)>0._EB)
-   SK = R(J,MJR_SLIP)*(1._EB-0.5_EB*R(J,MJR_DRAG)*(1._EB-S(J,MJS_SF)))
+   SK = R(J,MJR_SLIP)*(1._EB-0.5_EB*R(J,MJR_DRAG)*(1._EB-S(J,MJS_SLIP)))
    GS = (1._EB-SK)/S(J,MJS_Y); G1 = GS*V1; G2 = GS*V2; G3 = GS*V3
-   S(J,MJS_COEF) = C; S(J,MJS_MU) = MC
+   S(J,MJS_COEF) = C; S(J,MJS_MU) = MC; S(J,MJS_SLIP) = SK
    S(J,MJS_X) = C*(U(K,1)-G1*R(J,MJR_YA)); S(J,MJS_X+1) = C*(U(K,2)-G2*R(J,MJR_YA+1))
    S(J,MJS_X+2) = C*(U(K,3)-G3*R(J,MJR_YA+2))
    S(J,MJS_G) = C*G1; S(J,MJS_G+1) = C*G2; S(J,MJS_G+2) = C*G3
    S(J,MJS_C) = MC*(V1-U(K,1)); S(J,MJS_C+1) = MC*(V2-U(K,2)); S(J,MJS_C+2) = MC*(V3-U(K,3))
    S(J,MJS_T) = R(J,MJR_A)*C*V1; S(J,MJS_T+1) = R(J,MJR_A)*C*V2; S(J,MJS_T+2) = R(J,MJR_A)*C*V3
-   S(J,MJS_V) = SK*R(J,MJR_AREA)*V1; S(J,MJS_V+1) = SK*R(J,MJR_AREA+1)*V2; S(J,MJS_V+2) = SK*R(J,MJR_AREA+2)*V3
 ENDDO
 END SUBROUTINE O3E_WALL_DRAGS
 
 
-PURE SUBROUTINE O3E_WALL_VOLUMES(N,NV,NC,P,IR,S,MUC,D,TN)
-! Called by CC_O3E_FORCE_A. Per control volume with walls the drag D on them, and their part of its normal stresses TN.
-INTEGER, INTENT(IN) :: N,NV,NC,P(NV+1),IR(NV)
-REAL(EB), INTENT(IN) :: S(N,MJS_NCOL),MUC(0:NC)
+PURE SUBROUTINE O3E_WALL_VOLUMES(N,NV,NC,NW,P,IR,JI,R,S,U,UW,MUC,D,TN)
+! Called by CC_O3E_FORCE_A. Per control volume with walls the drag D on them, and their part of its normal stresses TN: by its
+! mean velocity U less that of each wall, its part along the wall times the wall's slip.
+INTEGER, INTENT(IN) :: N,NV,NC,NW,P(NV+1),IR(NV),JI(N,4)
+REAL(EB), INTENT(IN) :: R(N,MJR_NCOL),S(N,MJS_NCOL),U(NV,3),UW(0:NW,3),MUC(0:NC)
 REAL(EB), INTENT(INOUT) :: D(0:NV,3),TN(0:NC,3)
-INTEGER :: I,J,K
-REAL(EB) :: MC,D1,D2,D3,G1,G2,G3
+INTEGER :: I,J,K,L
+REAL(EB) :: MC,UN,H1,H2,H3,D1,D2,D3,G1,G2,G3
 DO K=1,NV
    D1 = 0._EB; D2 = 0._EB; D3 = 0._EB; G1 = 0._EB; G2 = 0._EB; G3 = 0._EB
    DO J=P(K),P(K+1)-1
-      D1 = D1+S(J,MJS_T); D2 = D2+S(J,MJS_T+1); D3 = D3+S(J,MJS_T+2)
-      G1 = G1+S(J,MJS_V); G2 = G2+S(J,MJS_V+1); G3 = G3+S(J,MJS_V+2)
+      L = JI(J,3); D1 = D1+S(J,MJS_T); D2 = D2+S(J,MJS_T+1); D3 = D3+S(J,MJS_T+2)
+      H1 = U(K,1)-R(J,MJR_WALL)*UW(L,1); H2 = U(K,2)-R(J,MJR_WALL+1)*UW(L,2); H3 = U(K,3)-R(J,MJR_WALL+2)*UW(L,3)
+      UN = H1*R(J,MJR_NORMAL)+H2*R(J,MJR_NORMAL+1)+H3*R(J,MJR_NORMAL+2)
+      G1 = G1+S(J,MJS_SLIP)*R(J,MJR_AREA)*(H1-UN*R(J,MJR_NORMAL))
+      G2 = G2+S(J,MJS_SLIP)*R(J,MJR_AREA+1)*(H2-UN*R(J,MJR_NORMAL+1))
+      G3 = G3+S(J,MJS_SLIP)*R(J,MJR_AREA+2)*(H3-UN*R(J,MJR_NORMAL+2))
    ENDDO
    D(K,1) = D1; D(K,2) = D2; D(K,3) = D3; I = IR(K); MC = 2._EB*MUC(I)
    TN(I,1) = TN(I,1)-MC*(G2+G3); TN(I,2) = TN(I,2)-MC*(G1+G3); TN(I,3) = TN(I,3)-MC*(G1+G2)
