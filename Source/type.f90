@@ -1425,6 +1425,7 @@ TYPE CC_GCELL_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MASTER_ICC !< (1:N) provisional master CUT_CELL index.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MASTER_JCC !< (1:N) provisional master sub-cell index.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CV_DECISION !< (1:N) provisional CV merge/block decision.
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CV_LIMIT    !< (1:N) merge of the CV refused: -1 too long, 1 out of reach.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CENTER_SOURCE !< (1:N) selected XCV source policy.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CONN_AXIS !< (1:N) selected child/master connection direction.
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: VOLUME    !< (1:N) cached volume.
@@ -1437,8 +1438,6 @@ TYPE CC_GCELL_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MAX_THETA !< (1:N) selected merge non-orthogonality metric.
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MAX_SKEW  !< (1:N) selected merge skew metric.
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MIN_DFDIAM !< (1:N) selected merge normalized face-distance metric.
-   LOGICAL, ALLOCATABLE, DIMENSION(:) :: ABSORBED !< (1:N) child already absorbed; setup-only occupancy.
-   LOGICAL, ALLOCATABLE, DIMENSION(:) :: CLAIMED  !< (1:N) CV root claimed this proposal round; setup-only occupancy.
    INTEGER, ALLOCATABLE, DIMENSION(:) :: ROW_Z !< (1:N) owner CV scalar row; 0 when that CV has none.
 END TYPE CC_GCELL_TYPE
 
