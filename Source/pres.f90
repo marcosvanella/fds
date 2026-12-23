@@ -2176,6 +2176,13 @@ CF_LOOP_1 : DO ICF = 1,MESHES(NM)%N_CUTFACE_MESH
 ENDDO CF_LOOP_1
 ENDIF CC_IF_1
 
+! A cell with no open face, such as the only cell of a pocket sealed by solids, has no coupling. Store its diagonal
+! so the row is part of the matrix; the gauge row of an indefinite zone is then set to one.
+DO IROW=1,NUNKH
+   IF (NNZ_H_MAT(IROW)>0) CYCLE
+   NNZ_H_MAT(IROW) = 1
+   JD_H_MAT(1,IROW)= IROW
+ENDDO
 
 ! 3. Finally bring back indexes associated with faces to their JD(:,:) matrix.
 ! Regular Faces, loop is similar to before:
@@ -4378,7 +4385,8 @@ IPZ_LOOP : DO IPZ=0,N_ZONE_GLOBMAT
       DO IROW=1,ZSL%NUNKH_LOCAL
          ZSL%HYPRE_ZSL%INDICES(IROW)=ZSL%LOWER_ROW+IROW-2
          ! Determine row entries and apply indefinite adjustments if needed
-         NII2 = ZSL%ROW_H(IROW)%NNZ; IF (NII2 < 1) CYCLE
+         ! The only cell of a sealed zone has no coefficients: its row is set below.
+         NII2 = ZSL%ROW_H(IROW)%NNZ; IF (NII2 < 1 .AND. ZSL%NUNKH_TOTAL>1) CYCLE
          ALLOCATE(COLS0(NII2),VALS(NII2))
          K = 0
          IF (ZSL%MTYPE==SYMM_INDEFINITE) THEN
@@ -5425,8 +5433,8 @@ RETURN
 END SUBROUTINE GET_MATRIX_INDEXES_H
 
 SUBROUTINE BUILD_H_ZONE_LISTS
-! Regular pressure unknowns and cut cells, grouped by zone: the cells that carry a pressure unknown. The step loops
-! walk one group and do not retest it.
+! Regular pressure unknowns and cut cells, grouped by zone. The step loops walk one group and do not retest it.
+! A cut cell inside an OBST has no unknown and is in no group.
 INTEGER :: NM,I,J,K,ICC,IPZ,NREG,NCUT,L
 INTEGER, ALLOCATABLE :: RCNT(:),CCNT(:),RCUR(:),CCUR(:)
 TYPE(MESH_TYPE), POINTER :: M
@@ -5446,7 +5454,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ENDDO
    DO ICC=1,M%N_CUTCELL_MESH
       I=CUT_CELL(ICC)%IJK(IAXIS); J=CUT_CELL(ICC)%IJK(JAXIS); K=CUT_CELL(ICC)%IJK(KAXIS)
-      IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE  ! Cut cells inside an OBST carry no pressure unknown.
+      IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
       IPZ=ZONE_SOLVE(PRESSURE_ZONE(I,J,K))%CONNECTED_ZONE_PARENT
       IF (IPZ>=0 .AND. IPZ<=N_ZONE_GLOBMAT) CCNT(IPZ)=CCNT(IPZ)+1
    ENDDO
@@ -5532,13 +5540,21 @@ IF (.NOT.CC_IBM) THEN
 ENDIF
 
 ! At this point, if CC_IBM is being used we have SOLID and CUTCELLS from GEOM objects.
-! Now add OBST SOLID cells to CCVAR CGSC array:
+! Now add OBST SOLID cells to CCVAR CGSC array. A regular cell that is SOLID in CCVAR, lies in no OBST and has a face that
+! is not SOLID was covered by an OBST that has been removed: it is a gas cell again.
 SECND_MESH_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL POINT_TO_MESH(NM)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CCVAR(I,J,K,CGSC) = IS_SOLID
+            IF (CELL(CELL_INDEX(I,J,K))%SOLID) THEN
+               CCVAR(I,J,K,CGSC) = IS_SOLID
+            ELSEIF (CC_IBM) THEN
+               IF (CCVAR(I,J,K,CGSC)==IS_SOLID .AND. CCVAR(I,J,K,CC_IDCC)==0) THEN
+                  IF (ANY(FCVAR(I-1:I,J,K,CC_FGSC,IAXIS)/=IS_SOLID) .OR. ANY(FCVAR(I,J-1:J,K,CC_FGSC,JAXIS)/=IS_SOLID) .OR. &
+                      ANY(FCVAR(I,J,K-1:K,CC_FGSC,KAXIS)/=IS_SOLID)) CCVAR(I,J,K,CGSC) = IS_GASPHASE
+               ENDIF
+            ENDIF
          ENDDO
       ENDDO
    ENDDO

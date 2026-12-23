@@ -89,6 +89,11 @@ $QFDS -d Complex_Geometry geom_bad_inverted_normals.fds
 $QFDS -p 4 -d Complex_Geometry geom_particle_cascade_2.fds
 $QFDS -d Complex_Geometry geom_simple.fds
 $QFDS -d Complex_Geometry geom_obst.fds
+$QFDS -p 8 -d Complex_Geometry geom_obst_compartments.fds
+$QFDS -p 16 -d Complex_Geometry geom_obst_compartments_split.fds
+$QFDS -p 3 -d Complex_Geometry geom_obst_pocket.fds
+$QFDS -p 2 -d Complex_Geometry geom_duct_gate_opening.fds
+$QFDS -d Complex_Geometry geom_mult.fds
 $QFDS -d Complex_Geometry geom_part_init.fds
 $QFDS -d Complex_Geometry geom_sphere1a.fds
 $QFDS -d Complex_Geometry geom_sphere1c.fds
@@ -110,6 +115,8 @@ $QFDS -d Complex_Geometry geom_texture3a.fds
 $QFDS -d Complex_Geometry geom_texture3b.fds
 $QFDS -d Complex_Geometry geom_texture4a.fds
 $QFDS -d Complex_Geometry geom_texture4b.fds
+$QFDS -p 8 -d Complex_Geometry geom_thin_obst_compartments.fds
+$QFDS -p 16 -d Complex_Geometry geom_thin_obst_compartments_split.fds
 $QFDS -d Complex_Geometry sphere_helium_1mesh.fds
 $QFDS -p 3 -d Complex_Geometry sphere_helium_3meshes.fds
 $QFDS -p 3 -d Complex_Geometry sphere_helium_conserve_3meshes.fds
@@ -261,10 +268,21 @@ $QFDS -p 3 -d Complex_Geometry thin_object_mass.fds
 $QFDS -p 2 -d Complex_Geometry geom_frozen_gas_unfreeze.fds
 $QFDS -d Complex_Geometry geom_helium_air_isothermal_1mesh.fds
 $QFDS -p 4 -d Complex_Geometry geom_helium_air_isothermal_4mesh.fds
+$QFDS -p 16 -d Complex_Geometry geom_tilted_cavity_conduction.fds
+$QFDS -p 2 -d Complex_Geometry geom_tracer_diffusion_tilted_gap.fds
 $QFDS -d Complex_Geometry geom_burner_blocked_edges_N16_1mesh.fds
 $QFDS -p 4 -d Complex_Geometry geom_burner_blocked_edges_N16_4mesh.fds
+$QFDS -d Complex_Geometry geom_bar_blowing_suction_shift_0p002_N20.fds
+$QFDS -d Complex_Geometry geom_bar_blowing_suction_shift_0p0095_N20.fds
+$QFDS -d Complex_Geometry geom_bar_blowing_suction_shift_0p0105_N20.fds
+$QFDS -d Complex_Geometry geom_bar_blowing_suction_30deg_N20.fds
+$QFDS -d Complex_Geometry geom_bar_blowing_suction_tilted_N20.fds
 $QFDS -d Complex_Geometry gable_building_wind_45deg_N32_1mesh.fds
 $QFDS -p 8 -d Complex_Geometry gable_building_wind_45deg_N32_8mesh.fds
+$QFDS -d Complex_Geometry geom_tmp_gas_front.fds
+$QFDS -p 3 -d Complex_Geometry geom_wall_refinement_interface.fds
+$QFDS -p 3 -d Complex_Geometry geom_sealed_space_hot_plate.fds
+$QFDS -p 3 -d Complex_Geometry geom_refinement_edge_isothermal.fds
 
 $QFDS -d Controls activate_vents.fds
 $QFDS -d Controls bi_dir.fds
@@ -280,6 +298,7 @@ $QFDS -d Controls rms_cov_corr.fds
 $QFDS -d Controls rms_example.fds
 $QFDS -d Controls special_time_ramps.fds
 $QFDS -p 4 -d Controls spreading_fire.fds
+$QFDS -d Controls time_shrink_test.fds
 # if [ "$QUEUE" == "" ]; then
 #     QUEUE='batch'
 # fi
@@ -375,8 +394,6 @@ $QFDS -d Flowfields rising_bubble_helium_1mesh.fds
 $QFDS -d Flowfields rising_bubble_les_1mesh.fds
 $QFDS -p 2 -d Flowfields tracer_diffusion_coarse_fine.fds
 $QFDS -p 2 -d Flowfields tracer_diffusion_coarse_fine_les.fds
-$QFDS -p 2 -d Flowfields poiseuille_coarse_fine_N10.fds
-$QFDS -p 2 -d Flowfields poiseuille_fine_coarse_N10.fds
 $QFDS -p 3 -d Flowfields rising_bubble_helium_3mesh.fds
 $QFDS -p 3 -d Flowfields rising_bubble_les_3mesh.fds
 $QFDS -p 3 -d Flowfields stratified_rest_coarse_fine.fds
@@ -557,6 +574,7 @@ $QFDS -p 8 -d Pressure_Solver duct_flow_uglmat_refine.fds
 $QFDS -p 5 -d Pressure_Solver hallways.fds
 $QFDS -p 8 -d Pressure_Solver tunnel_demo.fds
 $QFDS -p 8 -d Pressure_Solver tunnel_demo_glmat.fds
+$QFDS -d Pressure_Solver kinetic_energy.fds
 $QFDS -p 8 -d Pressure_Solver pressure_iteration2d_default.fds
 $QFDS -p 8 -d Pressure_Solver pressure_iteration2d_uglmat.fds
 $QFDS -p 8 -d Pressure_Solver pressure_iteration3d_default.fds
@@ -660,11 +678,16 @@ $QFDS -d Pyrolysis matl_e_cons_9.fds
 $QFDS -d Radiation adiabatic_surface_temperature.fds
 $QFDS -d Radiation droplet_absorption_cart.fds
 $QFDS -d Radiation droplet_absorption_cyl.fds
+$QFDS -d Radiation droplet_isothermal_enclosure_wsgg.fds
 $QFDS -d Radiation emissivity.fds
 $QFDS -p 2 -d Radiation geom_rad.fds
 $QFDS -p 8 -d Radiation geom_rad_2.fds
+$QFDS -d Radiation geom_isothermal_enclosure.fds
+$QFDS -d Radiation geom_isothermal_enclosure_wsgg.fds
+$QFDS -d Radiation geom_volumetric_heat_source_wsgg.fds
 $QFDS -d Radiation hot_spheres.fds
 $QFDS -d Radiation part_attenuation.fds
+$QFDS -d Radiation particle_external_flux.fds
 $QFDS -d Radiation plate_view_factor_2D_30.fds
 $QFDS -d Radiation plate_view_factor_2D_60.fds
 $QFDS -d Radiation plate_view_factor_2D_100.fds
@@ -690,6 +713,16 @@ $QFDS -d Radiation radiation_box__20__100.fds
 $QFDS -d Radiation radiation_box__20_2000.fds
 $QFDS -d Radiation radiation_box__20__300.fds
 $QFDS -d Radiation radiation_box__20___50.fds
+$QFDS -d Radiation radiation_box_100_1000_RR.fds
+$QFDS -d Radiation radiation_box_100__100_RR.fds
+$QFDS -d Radiation radiation_box_100_2000_RR.fds
+$QFDS -d Radiation radiation_box_100__300_RR.fds
+$QFDS -d Radiation radiation_box_100___50_RR.fds
+$QFDS -d Radiation radiation_box__20_1000_RR.fds
+$QFDS -d Radiation radiation_box__20__100_RR.fds
+$QFDS -d Radiation radiation_box__20_2000_RR.fds
+$QFDS -d Radiation radiation_box__20__300_RR.fds
+$QFDS -d Radiation radiation_box__20___50_RR.fds
 $QFDS -p 6 -d Radiation radiation_gas_panel.fds
 $QFDS -d Radiation radiation_plane_layer_1_1.fds
 $QFDS -d Radiation radiation_plane_layer_1_2.fds
@@ -726,6 +759,7 @@ $QFDS -d Radiation target_test.fds
 $QFDS -d Radiation thermocouples.fds
 $QFDS -d Radiation TC_heating.fds
 $QFDS -d Radiation TC_view_factor.fds
+$QFDS -d Radiation volumetric_heat_source_wide_band.fds
 $QFDS -d Radiation wall_internal_radiation.fds
 $QFDS -d Radiation net_rad_1000_cgeom.fds
 $QFDS -d Radiation net_rad_1000_obst.fds
@@ -961,10 +995,14 @@ $QFDS -d Turbulence dsmag_64.fds
 $QFDS -d Turbulence mu0_32.fds
 $QFDS -d Turbulence deardorff_32.fds
 $QFDS -d Turbulence deardorff_64.fds
+$QFDS -d Turbulence tensor_diffusivity.fds
+$QFDS -d Turbulence wall_model_rough.fds
+$QFDS -d Turbulence geom_wall_model_rough.fds
 $QFDS -d Turbulence vreman_32.fds
 $QFDS -d Turbulence vreman_64.fds
 $QFDS -d Turbulence wale_32.fds
 $QFDS -d Turbulence wale_64.fds
+$QFDS -d Turbulence wale_dilatation.fds
 $QFDS -d Turbulence yplus_8.fds
 $QFDS -d Turbulence yplus_16.fds
 $QFDS -d Turbulence yplus_32.fds
@@ -973,6 +1011,15 @@ $QFDS -d Turbulence sem_par_leddy_p2.fds
 $QFDS -d Turbulence sem_atm_leddy_p2.fds
 $QFDS -d Turbulence sem_ramp_leddy_p2.fds
 $QFDS -d Turbulence sem_open_wind.fds
+$QFDS -d Turbulence sem_mesh_x.fds
+$QFDS -p 2 -d Turbulence sem_mesh_x_split.fds
+$QFDS -d Turbulence sem_mesh_y.fds
+$QFDS -p 2 -d Turbulence sem_mesh_y_split.fds
+$QFDS -d Turbulence sem_mesh_z.fds
+$QFDS -p 2 -d Turbulence sem_mesh_z_split.fds
+$QFDS -d Turbulence sem_reynolds_stress.fds
+$QFDS -d Turbulence sem_eddy_shape.fds
+$QFDS -d Turbulence sem_eddy_motion.fds
 $QFDS -d Turbulence ramp_prof_u_z.fds
 
 $QFDS -d WUI Bova_1a.fds

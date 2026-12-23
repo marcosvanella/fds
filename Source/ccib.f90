@@ -20,15 +20,16 @@ USE COMPLEX_GEOMETRY, ONLY: GEOMEPS,LOOSEPS,GEOFCT,NGUARD,CCGUARD,CC_GASPHASE,CC
      CC_COMPUTE_VELOCITY_ERROR_TIME_INDEX,MESH_CC_EXCHANGE_TIME_INDEX,T_CC_USED, &
      VAL_TESTX_LOW,VAL_TESTX_HIGH,VAL_TESTY_LOW,VAL_TESTY_HIGH,VAL_TESTZ_LOW,VAL_TESTZ_HIGH, &
      LU_SETCC,SEARCH_OTHER_MESHES_FACE,POINT_IN_POLYGON
-USE COMPLEX_GEOMETRY_GRID, ONLY: DELTA_INT,DELTA_VERT,DIST_THRES,FDS_AREA_GEOM,INDEX_UNDEFINED,INT_N_EXT_PTS, &
+USE COMPLEX_GEOMETRY_GRID, ONLY: BLOCKED_VEL_FACTOR,DELTA_INT,DELTA_VERT,DIST_THRES,FDS_AREA_GEOM,INDEX_UNDEFINED,INT_N_EXT_PTS, &
      INT_P_IND,INT_TMP_IND,INT_VEL_IND,INT_RHO_IND,INT_H_IND,INT_RSUM_IND,INT_MU_IND,INT_MUDNS_IND, &
      INT_RHO0_IND,INT_WCEN_IND,INT_VELS_IND,MAX_INTERP_POINTS,N_CUTCELLS_PROC,N_INB_CUTFACES_PROC, &
      N_INT_CVARS,N_INT_CCVARS,N_REG_CUTFACES_PROC,N_LINK_ATTMP_F,GLOBAL_DELTA_CELL,GLOBAL_DELTA_EDGE, &
      GLOBAL_DELTA_FACE,SET_CVS_3D,BLOCK_CC_SOLID_EXTWALLCELLS,INIT_CFACE_CELL,GET_REGULAR_CUT_EDGES_BC, &
      GET_SOLID_CUTCELL_EDGES_BC,GET_BACK_CFACE_INDEX,CC_CV_GET_SOLVER_KEY,CC_CV_CELL_IS_CV_MASTER, &
      CC_GRID_SET_CV_CANON_XYZ_TOL,CC_GRID_WALL_IS_THIN_BARRIER,CC_GRID_APPEND_REGFACE_TAIL,CC_GRID_INB_AREA_VECTOR, &
-     CC_GRID_APPEND_SEAM_RCFACE,CC_GRID_SEAM_EXCHANGE,CC_SEAM_PATTERN_TYPE,CC_GRID_WALL_CONFORMS,CC_BALL_SOLID_FRACTION, &
-     CC_CFACE_WALL_DIRECTION,CC_CV_CANON_XYZ_TOL
+     CC_GRID_APPEND_SEAM_RCFACE,CC_GRID_SEAM_EXCHANGE,CC_GRID_CARTESIAN_HOST_IS_SOLID, &
+     CC_GRID_GET_CARTESIAN_FACE_WALL,CC_FV_GCELL_HALO_LAYERS,CC_SEAM_PATTERN_TYPE,CC_GRID_WALL_CONFORMS, &
+     CC_BALL_SOLID_FRACTION,CC_CFACE_WALL_DIRECTION,CC_CV_CANON_XYZ_TOL
 USE PRECISION_PARAMETERS
 USE GLOBAL_CONSTANTS
 USE MESH_POINTERS
@@ -181,7 +182,7 @@ PUBLIC :: FACE_SIDE_UNKH,ADD_CUTCELL_D_PBAR_DT, ADD_LINKEDCELL_D_PBAR_DT,ADD_CUT
           CC_FV_UNKF_REG,CC_FV_UNKF_RC,CC_FV_UNKF_CF, &
           CC_RHO0W_INTERP,CC_SET_DATA,CC_RESCALE_OMESH_STAGGERED_TO_CUTFACE,CC_VELOCITY_BC,&
           CC_VELOCITY_FLUX,CC_MATCH_VELOCITY,CC_MATCH_VELOCITY_FLUX, &
-          CC_DENSITY,CC_COMPUTE_KRES,CC_COMPUTE_VISCOSITY,&
+          CC_DENSITY,CC_REGION_OR_SOLID,CC_CLOSE_FACES,CC_COMPUTE_KRES,CC_COMPUTE_VISCOSITY,&
           CC_CUTCELL_VELOCITY,CC_RESTORE_UVW_UNLINKED,&
           CHECK_CFLVN_LINKED_CELLS,ADD_Q_DOT_CUTCELLS,CFACE_THERMAL_GASVARS,CC_GHOST_PBAR,&
           CFACE_PREDICT_NORMAL_VELOCITY,CFACE_WALL_VELOCITY,COMPUTE_LINKED_CUTFACE_BAROCLINIC,&
@@ -3076,7 +3077,7 @@ ELSE DO_SEPARABLE_IF
       ENDIF
       RHOF = CCM1*RHO1 + CCP1*RHO2
 
-      IF ( (K+ILH>1 .AND. K+ILH<KBAR) .AND.  &
+      IF ( (K+ILH>0 .AND. K+ILH<KBAR) .AND.  &
             WALL(CELL(CELL_INDEX(I,J,K))%WALL_INDEX(FCT*X1AXIS))%BOUNDARY_TYPE==SOLID_BOUNDARY) FBC = 0._EB
       DIV_FN_VOL = DIV_FN_VOL + REAL(FCT,EB)* ( FVZ(I,J,K+ILH) - FBC*FVZ_B(I,J,K+ILH) ) * AF
       !LHSS       = LHSS       + REAL(FCT,EB)* FBC*( 1._EB/RHOF * (P2-P1) + (KR2-KR1) )*RDN * AF
@@ -3552,6 +3553,13 @@ CASE(CC_FV_MOM_FN);   VAL = MESHES(NM)%FV%FACE%FN(IF_)
 CASE(CC_FV_MOM_FN_B); VAL = MESHES(NM)%FV%FACE%FN_B(IF_)
 END SELECT
 END FUNCTION CC_FV_CUTFACE_MOM
+
+INTEGER FUNCTION CC_FV_CUTFACE_WALL(NM,IF_)
+! Wall cell of gas cut-face row IF_, 0 if none. A cut face on a thin OBST has two rows, each with the wall cell on its side.
+INTEGER, INTENT(IN) :: NM,IF_
+CC_FV_CUTFACE_WALL = MESHES(NM)%CUT_FACE(MESHES(NM)%FV%FACE%SRC_ICF(IF_))%IWC
+IF (CC_GRID_WALL_IS_THIN_BARRIER(NM,CC_FV_CUTFACE_WALL)) CC_FV_CUTFACE_WALL = MESHES(NM)%FV%FACE%IWC(IF_)
+END FUNCTION CC_FV_CUTFACE_WALL
 
 FUNCTION CC_FV_UNKF_REG(NM,I,J,K,AX) RESULT(IL)
 ! Link number of the regular face at (I,J,K,AX). 0 when that position has no FACE row.
@@ -6110,7 +6118,8 @@ SUBROUTINE CC_SET_SKEW_ROWS
 ! (their gradients go over the guard pairing, CC_SKEW_GRADIENTS) and then those of the listed rows; the rows where d
 ! has a part along the face (between two Cartesian centres t = 0), whose two CVs have a gradient here or in a guard
 ! row, with (1-W) t and W t on the positive axis; the stencil of each CV: the other points of its gas faces and the
-! values the walks read there, weights 1/|d|^2, the minimum-norm fit where they do not span a direction.
+! values the walks read there. The fit also takes no gradient across the CV's walls, each face with its area: the faces
+! of a CV close, so they span every direction, also in a gap narrower than a cell, where the points lie nearly on a line.
 
 TYPE MAP_TYPE
    INTEGER, ALLOCATABLE :: S(:),GR(:),XR(:),XKEY(:,:),XG(:)
@@ -6121,7 +6130,7 @@ TYPE(MAP_TYPE), ALLOCATABLE :: MP(:)
 INTEGER :: NM,IF_,L,K,S,E,C,J,AX,NPC,NPR,KO,KN,IG
 INTEGER, ALLOCATABLE :: GS(:,:),CVK(:),CNT(:),PIG(:),PIJK(:,:,:),VR(:,:)
 REAL(EB) :: DV(IAXIS:KAXIS),TP(IAXIS:KAXIS),A(3,3),PM(3,3)
-REAL(EB), ALLOCATABLE :: TW(:,:,:)
+REAL(EB), ALLOCATABLE :: TW(:,:,:),AF(:),AW(:,:,:)
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_SKEW_TYPE), POINTER :: SK
 
@@ -6219,17 +6228,21 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       SK%PTR(K+1) = SK%PTR(K)+CNT(K)
    ENDDO
    K = SK%PTR(SK%NG+1)-1
-   ALLOCATE(SK%SP(K),SK%W(IAXIS:KAXIS,K))
+   ALLOCATE(SK%SP(K),SK%W(IAXIS:KAXIS,K),AF(K),AW(3,3,SK%NG)); AW = 0._EB
    ALLOCATE(PIG(M%FV%GCELL%N),PIJK(0:M%IBP1,0:M%JBP1,0:M%KBP1),VR(IAXIS:KAXIS,K+SK%NG))
    PIG = 0; PIJK = 0; NPC = 0; NPR = 0
    CNT = SK%PTR(1:SK%NG)
    DO IF_=1,M%FV%FACE%N_INT
+      IF (M%FV%FACE%ROLE(IF_)==CC_FACE_ROLE_EXTERNAL .AND. M%FV%FACE%KIND(IF_)==CC_FACE_KIND_WALL) THEN
+         K = SIDE_SLOT(IF_,1); DV = M%FV%FACE%NVEC(IAXIS:KAXIS,IF_)
+         IF (K>0) AW(:,:,K) = AW(:,:,K)+M%FV%FACE%AREA(IF_)*SPREAD(DV,2,3)*SPREAD(DV,1,3)
+      ENDIF
       IF (.NOT.GAS_ROW(IF_)) CYCLE
       DV = M%FV%FACE%XN_FACE_REF(IAXIS:KAXIS,IF_)-M%FV%FACE%X_FACE_REF(IAXIS:KAXIS,IF_)
       DO E=1,2
          K = SIDE_SLOT(IF_,E); IF (K<1) CYCLE
          S = CNT(K); CNT(K) = S+1
-         SK%SP(S) = SIDE_POINT(IF_,3-E); SK%W(:,S) = REAL(3-2*E,EB)*DV
+         SK%SP(S) = SIDE_POINT(IF_,3-E); SK%W(:,S) = REAL(3-2*E,EB)*DV; AF(S) = M%FV%FACE%FLUX_AREA(IF_)
       ENDDO
    ENDDO
    DO K=1,SK%NG
@@ -6248,12 +6261,13 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             SK%SELF(K) = CART_POINT(M%FV%CV%IJK(IAXIS,C),M%FV%CV%IJK(JAXIS,C),M%FV%CV%IJK(KAXIS,C))
          ENDIF
       ENDIF
-      ! Weighted least squares: g = (sum d d^T/|d|^2)^+ sum d (phi_s-phi_c)/|d|^2; W holds the weights of phi_s-phi_c.
-      A = 0._EB
+      ! Weighted least squares: g = (sum A d d^T/|d|^2 + sum A_w n n^T)^+ sum A d (phi_s-phi_c)/|d|^2, A and A_w the areas
+      ! of the gas and the wall faces; W holds the weights of phi_s-phi_c.
+      A = AW(:,:,K)
       DO S=SK%PTR(K),SK%PTR(K+1)-1
          DV = SK%W(:,S); SK%W(:,S) = 0._EB
          IF (ALL(DV==0._EB)) CYCLE
-         SK%W(:,S) = DV/DOT_PRODUCT(DV,DV)
+         SK%W(:,S) = AF(S)*DV/DOT_PRODUCT(DV,DV)
          A = A+SPREAD(SK%W(:,S),2,3)*SPREAD(DV,1,3)
       ENDDO
       IF (K<=SK%NX) THEN                                ! its matrix is summed over the holders (SHARED_SETUP)
@@ -6275,7 +6289,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ALLOCATE(SK%V(0:N_TOTAL_SCALARS,SK%NV),SK%G(IAXIS:KAXIS,0:N_TOTAL_SCALARS,0:SK%NG+SK%NGR))
    ALLOCATE(SK%C(0:N_TOTAL_SCALARS,0:SK%N))
    SK%G = 0._EB; SK%C = 0._EB
-   DEALLOCATE(CVK,CNT,PIG,PIJK,VR)
+   DEALLOCATE(CVK,CNT,PIG,PIJK,VR,AF,AW)
 ENDDO
 CALL SHARED_SETUP
 
@@ -12323,7 +12337,7 @@ CUTCELL_DO : DO ICC=1,MESHES(NM)%N_CUTCELL_MESH
       ATOTV = ATOTV + ATOTV_AUX
    ENDDO
    WHERE(ATOTV>TWENTY_EPSILON_EB) UVWAV = UVWAV / ATOTV
-   KRES_CC = 0.5_EB*(UVWAV(IAXIS)**2._EB+UVWAV(JAXIS)**2._EB+UVWAV(KAXIS)**2._EB)
+   KRES_CC = 0.5_EB*(UVWAV(IAXIS)**2+UVWAV(JAXIS)**2+UVWAV(KAXIS)**2)
    DO JCC=1,CC%NCELL
       FV%CV%KRES(CC%IG(JCC)) = KRES_CC
    ENDDO
@@ -13939,16 +13953,16 @@ DO K=1,KBAR
          COS_KY = COS(NWAVE*Y_J)
          SIN_KY = SIN(NWAVE*Y_J)
 
-         FLOC(1,1)=2._EB*COS_KY*SIN_KX**2._EB*SIN_KY*COS_T - &
-         4._EB*NWAVE*SIN_KY*SIN_T*(COS_KX*SIN_KX**3._EB*SIN_KY*SIN_T + &
-         NWAVE*NU*COS_KX**2._EB*COS_KY - 3._EB*NWAVE*NU*COS_KY*SIN_KX**2._EB) + &
-         NWAVE*COS_KX*SIN_KX*SIN_T*(2._EB*COS_KY**2._EB + 1._EB);
+         FLOC(1,1)=2._EB*COS_KY*SIN_KX**2*SIN_KY*COS_T - &
+         4._EB*NWAVE*SIN_KY*SIN_T*(COS_KX*SIN_KX**3*SIN_KY*SIN_T + &
+         NWAVE*NU*COS_KX**2*COS_KY - 3._EB*NWAVE*NU*COS_KY*SIN_KX**2) + &
+         NWAVE*COS_KX*SIN_KX*SIN_T*(2._EB*COS_KY**2 + 1._EB);
 
 
-         FLOC(2,1)= NWAVE*COS_KY*SIN_KY*SIN_T*(2._EB*COS_KX**2._EB + 1._EB) - &
-         2._EB*COS_KX*SIN_KX*SIN_KY**2._EB*COS_T - &
-         4._EB*NWAVE*SIN_KX*SIN_T*(COS_KY*SIN_KX*SIN_KY**3._EB*SIN_T - &
-         NWAVE*NU*COS_KX*COS_KY**2._EB + 3._EB*NWAVE*NU*COS_KX*SIN_KY**2._EB);
+         FLOC(2,1)= NWAVE*COS_KY*SIN_KY*SIN_T*(2._EB*COS_KX**2 + 1._EB) - &
+         2._EB*COS_KX*SIN_KX*SIN_KY**2*COS_T - &
+         4._EB*NWAVE*SIN_KX*SIN_T*(COS_KY*SIN_KX*SIN_KY**3*SIN_T - &
+         NWAVE*NU*COS_KX*COS_KY**2 + 3._EB*NWAVE*NU*COS_KX*SIN_KY**2);
 
          FGLOB        = MATMUL(ROTMAT, FLOC )
 
@@ -13985,16 +13999,16 @@ DO K=0,KBAR
          COS_KY = COS(NWAVE*Y_J)
          SIN_KY = SIN(NWAVE*Y_J)
 
-         FLOC(1,1)=2._EB*COS_KY*SIN_KX**2._EB*SIN_KY*COS_T - &
-         4._EB*NWAVE*SIN_KY*SIN_T*(COS_KX*SIN_KX**3._EB*SIN_KY*SIN_T + &
-         NWAVE*NU*COS_KX**2._EB*COS_KY - 3._EB*NWAVE*NU*COS_KY*SIN_KX**2._EB) + &
-         NWAVE*COS_KX*SIN_KX*SIN_T*(2._EB*COS_KY**2._EB + 1._EB);
+         FLOC(1,1)=2._EB*COS_KY*SIN_KX**2*SIN_KY*COS_T - &
+         4._EB*NWAVE*SIN_KY*SIN_T*(COS_KX*SIN_KX**3*SIN_KY*SIN_T + &
+         NWAVE*NU*COS_KX**2*COS_KY - 3._EB*NWAVE*NU*COS_KY*SIN_KX**2) + &
+         NWAVE*COS_KX*SIN_KX*SIN_T*(2._EB*COS_KY**2 + 1._EB);
 
 
-         FLOC(2,1)= NWAVE*COS_KY*SIN_KY*SIN_T*(2._EB*COS_KX**2._EB + 1._EB) - &
-         2._EB*COS_KX*SIN_KX*SIN_KY**2._EB*COS_T - &
-         4._EB*NWAVE*SIN_KX*SIN_T*(COS_KY*SIN_KX*SIN_KY**3._EB*SIN_T - &
-         NWAVE*NU*COS_KX*COS_KY**2._EB + 3._EB*NWAVE*NU*COS_KX*SIN_KY**2._EB);
+         FLOC(2,1)= NWAVE*COS_KY*SIN_KY*SIN_T*(2._EB*COS_KX**2 + 1._EB) - &
+         2._EB*COS_KX*SIN_KX*SIN_KY**2*COS_T - &
+         4._EB*NWAVE*SIN_KX*SIN_T*(COS_KY*SIN_KX*SIN_KY**3*SIN_T - &
+         NWAVE*NU*COS_KX*COS_KY**2 + 3._EB*NWAVE*NU*COS_KX*SIN_KY**2);
 
          FGLOB        = MATMUL(ROTMAT, FLOC )
 
@@ -14049,8 +14063,8 @@ DO K=0,KBP1
          XLOC( 1:2,1) = XLOC( 1:2,1) - DISPXY(1:2,1)
 
          ! Velocity field in local axes:
-         ULOC(IAXIS,1)= -SIN(NWAVE*XLOC(IAXIS,1))**2._EB * SIN(2._EB*NWAVE*XLOC(JAXIS,1))
-         ULOC(JAXIS,1)=  SIN(2._EB*NWAVE*XLOC(IAXIS,1))  * SIN(NWAVE*XLOC(JAXIS,1))**2._EB
+         ULOC(IAXIS,1)= -SIN(NWAVE*XLOC(IAXIS,1))**2 * SIN(2._EB*NWAVE*XLOC(JAXIS,1))
+         ULOC(JAXIS,1)=  SIN(2._EB*NWAVE*XLOC(IAXIS,1))  * SIN(NWAVE*XLOC(JAXIS,1))**2
 
          ! Velocity field in global axes:
          UGLOB        = MATMUL(ROTMAT,ULOC)
@@ -14076,8 +14090,8 @@ DO K=0,KBAR
          XLOC( 1:2,1) = XLOC( 1:2,1) - DISPXY(1:2,1)
 
          ! Velocity field in local axes:
-         ULOC(IAXIS,1)= -SIN(NWAVE*XLOC(IAXIS,1))**2._EB * SIN(2._EB*NWAVE*XLOC(JAXIS,1))
-         ULOC(JAXIS,1)=  SIN(2._EB*NWAVE*XLOC(IAXIS,1))  * SIN(NWAVE*XLOC(JAXIS,1))**2._EB
+         ULOC(IAXIS,1)= -SIN(NWAVE*XLOC(IAXIS,1))**2 * SIN(2._EB*NWAVE*XLOC(JAXIS,1))
+         ULOC(JAXIS,1)=  SIN(2._EB*NWAVE*XLOC(IAXIS,1))  * SIN(NWAVE*XLOC(JAXIS,1))**2
 
          ! Velocity field in global axes:
          UGLOB        = MATMUL(ROTMAT,ULOC)
@@ -14106,8 +14120,8 @@ IF (CC_IBM) THEN
             XLOC( 1:2,1) = XLOC( 1:2,1) - DISPXY(1:2,1)
 
             ! Velocity field in local axes:
-            ULOC(IAXIS,1)= -SIN(NWAVE*XLOC(IAXIS,1))**2._EB * SIN(2._EB*NWAVE*XLOC(JAXIS,1))
-            ULOC(JAXIS,1)=  SIN(2._EB*NWAVE*XLOC(IAXIS,1))  * SIN(NWAVE*XLOC(JAXIS,1))**2._EB
+            ULOC(IAXIS,1)= -SIN(NWAVE*XLOC(IAXIS,1))**2 * SIN(2._EB*NWAVE*XLOC(JAXIS,1))
+            ULOC(JAXIS,1)=  SIN(2._EB*NWAVE*XLOC(IAXIS,1))  * SIN(NWAVE*XLOC(JAXIS,1))**2
 
             ! Velocity field in global axes:
             UGLOB        = MATMUL(ROTMAT,ULOC)
@@ -14693,6 +14707,7 @@ CASE(CC_FTYPE_CFGAS) ! Cut-cell -> use value from CUT_CELL data struct:
 
    IF (SF%TMP_GAS_FRONT > 0._EB) THEN
       B1%TMP_G = TMPA + EVALUATE_RAMP(T-T_BEGIN,SF%RAMP(TIME_TGF)%INDEX)*(SF%TMP_GAS_FRONT-TMPA)
+      IF (SF%EXTERNAL_FLUX<=TWENTY_EPSILON_EB) B1%Q_RAD_IN = B1%EMISSIVITY*SIGMA*B1%TMP_G**4
    ELSE
       B1%TMP_G = GET_CUTCELL_TMP(NM,ICC,JCC)
    ENDIF
@@ -14711,7 +14726,7 @@ CASE(CC_FTYPE_CFGAS) ! Cut-cell -> use value from CUT_CELL data struct:
    CALL GET_UVWGAS_CFACE(U_CAVG,V_CAVG,W_CAVG,IND1,IND2,UP,VP,WP,PREDFCT,NM)
 
    ! U_TANG use the norm of CC centroid area averaged velocity:
-   B1%U_TANG = SQRT( U_CAVG**2._EB + V_CAVG**2._EB + W_CAVG**2._EB )
+   B1%U_TANG = SQRT( U_CAVG**2 + V_CAVG**2 + W_CAVG**2 )
 
 END SELECT
 
@@ -15096,6 +15111,7 @@ CALL BLOCK_CC_SOLID_EXTWALLCELLS(FIRST_CALL)
 ! Reallocate and populate FDS edge and cell topology variables
 
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   CALL CHECK_REMOVABLE_OBST(NM)
    IF (.NOT.CC_ONLY_IBEDGES_FLAG) CALL GET_REGULAR_CUT_EDGES_BC(NM)
    CALL GET_SOLID_CUTCELL_EDGES_BC(NM)
 ENDDO
@@ -15925,7 +15941,8 @@ ENDDO MESH_LOOP_1
 IF (CC_O3E .AND. FIRST_CALL) CALL O3E_BUILD_BODY
 
 DEALLOCATE( ZZ_CC)
-IF(((.NOT.RESTART .AND. FIRST_CALL) .OR. (RESTART .AND. .NOT.FIRST_CALL)) .AND. N_GEOMETRY>0) DEALLOCATE(FDS_AREA_GEOM)
+IF(((.NOT.RESTART .AND. FIRST_CALL) .OR. (RESTART .AND. .NOT.FIRST_CALL)) .AND. N_GEOMETRY>0) &
+   DEALLOCATE(FDS_AREA_GEOM,BLOCKED_VEL_FACTOR)
 
 ! Populate Linked velocity arrays:
 CALL L2_CROSS_SUMS(CC_FV_MOM_VEL)
@@ -16621,7 +16638,7 @@ DO IF_=1,FV%FACE%N
       ICF=FV%FACE%SRC_ICF(IF_); JCF=FV%FACE%SRC_JCF(IF_)
       IF (ICF<1 .OR. ICF>MESHES(NM)%N_CUTFACE_MESH) CYCLE
       IF (CUT_FACE(ICF)%STATUS/=CC_GASPHASE) CYCLE
-      IW=CUT_FACE(ICF)%IWC
+      IW=CC_FV_CUTFACE_WALL(NM,IF_)
       I=CUT_FACE(ICF)%IJK(IAXIS); J=CUT_FACE(ICF)%IJK(JAXIS); K=CUT_FACE(ICF)%IJK(KAXIS)
       AX=CUT_FACE(ICF)%IJK(KAXIS+1)
       AF=CUT_FACE(ICF)%AREA(JCF)
@@ -16735,7 +16752,7 @@ DO IF_=1,FV%FACE%N
       ICF=FV%FACE%SRC_ICF(IF_); JCF=FV%FACE%SRC_JCF(IF_)
       IF (ICF<1 .OR. ICF>MESHES(NM)%N_CUTFACE_MESH) CYCLE
       IF (CUT_FACE(ICF)%STATUS/=CC_GASPHASE) CYCLE
-      IW=CUT_FACE(ICF)%IWC
+      IW=CC_FV_CUTFACE_WALL(NM,IF_)
       I=CUT_FACE(ICF)%IJK(IAXIS); J=CUT_FACE(ICF)%IJK(JAXIS); K=CUT_FACE(ICF)%IJK(KAXIS)
       AX=CUT_FACE(ICF)%IJK(KAXIS+1); AF=CUT_FACE(ICF)%AREA(JCF)
       IF (IW>0) THEN
@@ -17379,7 +17396,7 @@ DO IF_=1,FV%FACE%N_INT
       IF (ICF > MESHES(NM)%N_CUTFACE_MESH) CYCLE
       IF (CUT_FACE(ICF)%STATUS /= CC_GASPHASE) CYCLE
       IF (CUT_FACE(ICF)%IWC < 1) CYCLE
-      IW = CUT_FACE(ICF)%IWC
+      IW = CC_FV_CUTFACE_WALL(NM,IF_)
       SELECT CASE(WALL(IW)%BOUNDARY_TYPE)
       CASE(NULL_BOUNDARY,INTERPOLATED_BOUNDARY,PERIODIC_BOUNDARY)
          CYCLE
@@ -17405,7 +17422,7 @@ SUBROUTINE CC_CONDUCTION_HEAT_FLUX
 
 INTEGER :: AX,IRC,ICF,JCF,ICFA,IW,ILO,JLO,KLO,IHI,JHI,KHI,II,JJ,KK
 INTEGER :: IIG,JJG,KKG,IOR,ISIDE,ICC,JCC,IG,IGL,IGH
-REAL(EB) :: KPV(-1:0),FD,DL,KP_GAS,AF,X1F
+REAL(EB) :: KPV(-1:0),FD,DTDN,DL,KP_GAS,AF,X1F
 REAL(EB), ALLOCATABLE :: KG(:)
 LOGICAL :: WALL_BC
 TYPE(WALL_TYPE), POINTER :: WC
@@ -17499,8 +17516,10 @@ DO IF_=1,FV%FACE%N_INT
          END SELECT
          CALL K_OF(KG,IG,II,JJ,KK,TMPV(ISIDE),KPV(ISIDE))
       ENDDO
-      FD = (CCM1*KPV(-1)+CCP1*KPV(0))*(TMPV(0)-TMPV(-1))*IDX
-      FD = FD-(CCM1*KPV(-1)+CCP1*KPV(0))*FV%SK%C(0,FV%SK%ROW(IF_))
+      ! The non-orthogonal correction no larger than the two-point term, as for the species: heat only crosses to the
+      ! colder side.
+      DTDN = (TMPV(0)-TMPV(-1))*IDX
+      FD = (CCM1*KPV(-1)+CCP1*KPV(0))*(DTDN-MIN(ABS(DTDN),MAX(-ABS(DTDN),FV%SK%C(0,FV%SK%ROW(IF_)))))
       CALL CC_FV_ADD_CONDUCTION_FACE(NM,IF_,FV%FACE%NVEC(FV%FACE%X1AXIS(IF_),IF_)*FD)
    CASE(CC_FTYPE_CFGAS)
       ICF = FV%FACE%SRC_ICF(IF_)
@@ -17535,8 +17554,10 @@ DO IF_=1,FV%FACE%N_INT
          END SELECT
          CALL K_OF(KG,IG,II,JJ,KK,TMPV(ISIDE),KPV(ISIDE))
       ENDDO
-      FD = (CCM1*KPV(-1)+CCP1*KPV(0))*(TMPV(0)-TMPV(-1))*IDX
-      FD = FD-(CCM1*KPV(-1)+CCP1*KPV(0))*FV%SK%C(0,FV%SK%ROW(IF_))
+      ! The non-orthogonal correction no larger than the two-point term, as for the species: heat only crosses to the
+      ! colder side.
+      DTDN = (TMPV(0)-TMPV(-1))*IDX
+      FD = (CCM1*KPV(-1)+CCP1*KPV(0))*(DTDN-MIN(ABS(DTDN),MAX(-ABS(DTDN),FV%SK%C(0,FV%SK%ROW(IF_)))))
       CALL CC_FV_ADD_CONDUCTION_FACE(NM,IF_,FV%FACE%NVEC(FV%FACE%X1AXIS(IF_),IF_)*FD)
    END SELECT
 ENDDO
@@ -17623,7 +17644,7 @@ DO IF_=1,FV%FACE%N_INT
       JCF = FV%FACE%SRC_JCF(IF_)
       IF (ICF > MESHES(NM)%N_CUTFACE_MESH) CYCLE
       IF (CUT_FACE(ICF)%STATUS /= CC_GASPHASE .OR. CUT_FACE(ICF)%IWC < 1) CYCLE
-      IW = CUT_FACE(ICF)%IWC
+      IW = CC_FV_CUTFACE_WALL(NM,IF_)
       SELECT CASE(WALL(IW)%BOUNDARY_TYPE)
       CASE(NULL_BOUNDARY,INTERPOLATED_BOUNDARY,PERIODIC_BOUNDARY)
          CYCLE
@@ -18031,7 +18052,7 @@ DO IF_=1,FV%FACE%N_INT
       IF (ICF > MESHES(NM)%N_CUTFACE_MESH) CYCLE
       IF (CUT_FACE(ICF)%STATUS /= CC_GASPHASE) CYCLE
       IF (CUT_FACE(ICF)%IWC < 1) CYCLE
-      IW = CUT_FACE(ICF)%IWC
+      IW = CC_FV_CUTFACE_WALL(NM,IF_)
       SELECT CASE(WALL(IW)%BOUNDARY_TYPE)
       CASE(NULL_BOUNDARY,INTERPOLATED_BOUNDARY,PERIODIC_BOUNDARY)
          CYCLE
@@ -18608,6 +18629,24 @@ DO X1AXIS=IAXIS,KAXIS
    ENDDO
 ENDDO
 END SUBROUTINE CLIP_REG_NEIGHBORS
+
+!> \brief True if cell (I,J,K) is GEOM solid or in the cut-cell region.
+LOGICAL FUNCTION CC_REGION_OR_SOLID(I,J,K)
+INTEGER, INTENT(IN) :: I,J,K
+CC_REGION_OR_SOLID = CCVAR(I,J,K,CC_CGSC)/=CC_GASPHASE .OR. CCVAR(I,J,K,CC_UNKZ)>0
+END FUNCTION CC_REGION_OR_SOLID
+
+!> \brief Close the faces of cell (I,J,K) that lead to a GEOM solid or cut-cell region neighbor
+SUBROUTINE CC_CLOSE_FACES(I,J,K,FACE_OPEN)
+INTEGER, INTENT(IN) :: I,J,K
+LOGICAL, INTENT(INOUT) :: FACE_OPEN(-3:3)
+IF (CC_REGION_OR_SOLID(I-1,J,K)) FACE_OPEN(-1) = .FALSE.
+IF (CC_REGION_OR_SOLID(I+1,J,K)) FACE_OPEN( 1) = .FALSE.
+IF (CC_REGION_OR_SOLID(I,J-1,K)) FACE_OPEN(-2) = .FALSE.
+IF (CC_REGION_OR_SOLID(I,J+1,K)) FACE_OPEN( 2) = .FALSE.
+IF (CC_REGION_OR_SOLID(I,J,K-1)) FACE_OPEN(-3) = .FALSE.
+IF (CC_REGION_OR_SOLID(I,J,K+1)) FACE_OPEN( 3) = .FALSE.
+END SUBROUTINE CC_CLOSE_FACES
 
 SUBROUTINE CC_DENSITY(T,DT)
 
@@ -20403,14 +20442,8 @@ MESH_LOOP_DBND : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          ICF=FV%FACE%SRC_ICF(IF_); JCF=FV%FACE%SRC_JCF(IF_)
          IF (ICF<1 .OR. ICF>MESHES(NM)%N_CUTFACE_MESH) CYCLE
          IF (CUT_FACE(ICF)%STATUS/=CC_GASPHASE) CYCLE
-         IW=CUT_FACE(ICF)%IWC
+         IW=CC_FV_CUTFACE_WALL(NM,IF_)
          IF (IW<1) CYCLE
-         ! Two FV rows share a thin cut piece. The wall loop fluxes each, so the piece
-         ! would be deposited twice. Keep the row CUT_FACE%FC names; it uses this same
-         ! wall velocity and CUT_FACE%AREA.
-         IF (CC_GRID_WALL_IS_THIN_BARRIER(NM,IW)) THEN
-            IF (CUT_FACE(ICF)%FC(JCF)/=IF_) CYCLE
-         ENDIF
          IF (WALL(IW)%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
          WC=>WALL(IW); B1=>BOUNDARY_PROP1(WC%B1_INDEX); BC=>BOUNDARY_COORD(WC%BC_INDEX)
          I=CUT_FACE(ICF)%IJK(IAXIS); J=CUT_FACE(ICF)%IJK(JAXIS); K=CUT_FACE(ICF)%IJK(KAXIS)
@@ -21026,7 +21059,7 @@ SUBROUTINE CC_EDGE_TAU_OMG
 
 REAL(EB) :: VEL_T,VEL_GHOST,MUA,UUP(2),UUM(2),DRAG_FACTOR,HT_SCALE_FACTOR,VEG_HT
 INTEGER  :: IEP,JEP,KEP,SURF_INDEX,ITMP,SKIP_FCT,NPE_LIST_START,NPE_LIST_COUNT,IRCEDG,IRC,JRC,KRC,&
-            N_SOLID_CELLS_ON_EDGE,IOR,IVL,IIGM,IIGP,JJGM,JJGP,KKGM,KKGP,ICMM,ICMP,ICPM,ICPP
+            N_SOLID_CELLS_ON_EDGE,IOR,IVL,IIGM,IIGP,JJGM,JJGP,KKGM,KKGP,ICMM,ICMP,ICPM,ICPP,VELOCITY_BC_INDEX
 LOGICAL :: ALTERED_GRADIENT(-2:2),CORNER_EDGE
 REAL(EB):: XB_IB,OMEV_EP(-2:2),TAUV_EP(-2:2),DWDY,DVDZ,DUDZ,DWDX,DUDY,DVDX, &
            DUIDXJ_EP(-2:2),MU_DUIDXJ_EP(-2:2),EC_B(-2:2),EC_EP(-2:2),DEL_EP,VEL_GAS,CEP,CB,U1_T,U2_T
@@ -21532,7 +21565,10 @@ ORIENTATION_LOOP: DO IS=1,3
       ! Now get value at the boundary using wall model:
       VEL_GHOST = 0._EB
       SF=>SURFACE(SURF_INDEX)
-      SELECT CASE(SF%VELOCITY_BC_INDEX)
+      VELOCITY_BC_INDEX = SF%VELOCITY_BC_INDEX
+      ! Use no slip when roughness exceeds the distance to the velocity sample.
+      IF (SF%ROUGHNESS>DXN_STRM_UB) VELOCITY_BC_INDEX=NO_SLIP_BC
+      SELECT CASE(VELOCITY_BC_INDEX)
          CASE (FREE_SLIP_BC)
             VEL_GHOST = VEL_GAS
             DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)/(2._EB*DXN_STRM_UB)
@@ -21857,7 +21893,7 @@ REAL(EB), INTENT(IN), POINTER, DIMENSION(:,:,:) :: RHOP
 
 ! Local Variables:
 INTEGER  :: ICF,LCF,IRC,I,J,K,X1AXIS,JCF,ICC,JCC,ISIDE,IF_,IFACE
-REAL(EB) :: TNOW, TNOW2, RRHO, X1F, IDX, CCM1, CCP1, RHOV(-1:0), RHO0V(-1:0), FVCC, PRFCT
+REAL(EB) :: TNOW, RRHO, X1F, IDX, CCM1, CCP1, RHOV(-1:0), RHO0V(-1:0), FVCC, PRFCT
 TYPE(CC_FV_TYPE), POINTER :: FV
 
 IF ( FREEZE_VELOCITY .OR. SOLID_PHASE_ONLY ) RETURN
@@ -22057,7 +22093,7 @@ ENDDO CUTFACE_LOOP
 ENDIF CORRECT_GRAV_IF
 
 T_USED(14) = T_USED(14) + CURRENT_TIME() - TNOW
-IF (TIME_CC_IBM) T_CC_USED(CC_VELOCITY_FLUX_TIME_INDEX) = T_CC_USED(CC_VELOCITY_FLUX_TIME_INDEX) + CURRENT_TIME() - TNOW2
+IF (TIME_CC_IBM) T_CC_USED(CC_VELOCITY_FLUX_TIME_INDEX) = T_CC_USED(CC_VELOCITY_FLUX_TIME_INDEX) + CURRENT_TIME() - TNOW
 RETURN
 END SUBROUTINE CC_VELOCITY_FLUX
 
@@ -23292,6 +23328,18 @@ CFACE_LOOP : DO ICF=1,N_EXTERNAL_CFACE_CELLS+N_INTWALL_CFACE_CELLS+N_INTERNAL_CF
    ENDIF
 ENDDO CFACE_LOOP
 
+! Cut faces on a thin obstruction have gas on both sides and no CFACE: zero normal velocity.
+THIN_LOOP : DO LCF=1,SIZE(MESHES(NM)%CF_GAS)
+   ICF=MESHES(NM)%CF_GAS(LCF); CF => CUT_FACE(ICF)
+   IF (CF%IWC<=N_EXTERNAL_WALL_CELLS) CYCLE THIN_LOOP
+   IF (.NOT.CC_GRID_WALL_IS_THIN_BARRIER(NM,CF%IWC)) CYCLE THIN_LOOP
+   DO JCF=1,CF%NFACE
+      DUUDT = -RFODT*CC_FV_CUTFACE_MOM(NM,ICF,JCF,CC_FV_MOM_VEL)
+      IF (CORRECTOR) DUUDT = DUUDT-RFODT*CC_FV_CUTFACE_MOM(NM,ICF,JCF,CC_FV_MOM_VELS)
+      CALL CC_FV_SET_CUTFACE_FORCE(NM,ICF,JCF,-DUUDT)
+   ENDDO
+ENDDO THIN_LOOP
+
 ! Now set WALL_WORK(IW) to zero in EXTERNAL WALL CELLS of type CC_SOLID:
 ! This Follows what is being done for external boundaries inside OBSTS (NULL_BOUNDARY).
 EWC_LOOP : DO IW=1,N_EXTERNAL_WALL_CELLS
@@ -23362,7 +23410,7 @@ REAL(EB), INTENT(IN) :: DT
 ! Local Variables:
 INTEGER :: I,J,K,IW,II,JJ,KK,IIG,JJG,KKG,IOR,X1AXIS,ICF,JCF,IIO,JJO,KKO,IIO1,IIO2,JJO1,JJO2,KKO1,KKO2,ICC_LO,ICC_HI,IF_,IRC
 INTEGER :: IROW
-REAL(EB):: ITERATIVE_FACTOR, UN_NEW, UN_NEW_OTHER, VELOCITY_ERROR, IDX, DUDT, DVDT, DWDT, DA_OTHER, AREA_FC, TNOW
+REAL(EB):: ITERATIVE_FACTOR, UN_NEW, UN_NEW_OTHER, VELOCITY_ERROR, IDX, IDX_OTHER, DUDT, DVDT, DWDT, DA_OTHER, AREA_FC, TNOW
 REAL(EB):: X_LO, X_HI  ! Centroid coordinates for proper IDX calculation in RC faces
 TYPE(OMESH_TYPE), POINTER :: OM
 TYPE(MESH_TYPE), POINTER :: M2
@@ -23534,13 +23582,13 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
 
                      ICF = M2%FCVAR(IIO,JJO,KKO,CC_IDCF,X1AXIS)
                      IF (ICF>0) THEN
-                        CF2 =>M2%CUT_FACE(ICF); IDX = M2%RDXN(IIO)
+                        CF2 =>M2%CUT_FACE(ICF); IDX_OTHER = M2%RDXN(IIO)
                         DO JCF=1,CF2%NFACE
                               DA_OTHER = DA_OTHER  + CF2%AREA(JCF)
                               IF_=CF2%FC(JCF)
                               IROW = OM%CFHALO_ROW0(ICF)+JCF-1
-                              IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
-                              DUDT = -OM%CFHALO_FN(IROW) - IDX*(OM%H(IIO+1,JJO,KKO)-OM%H(IIO,JJO,KKO))
+                              IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
+                              DUDT = -OM%CFHALO_FN(IROW) - IDX_OTHER*(OM%H(IIO+1,JJO,KKO)-OM%H(IIO,JJO,KKO))
                               UN_NEW_OTHER = UN_NEW_OTHER + (OM%CFHALO_VEL(IROW) + DT*DUDT)*CF2%AREA(JCF)
                         ENDDO
                      ELSE
@@ -23550,8 +23598,8 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                         IF (ICC_LO>0) THEN; X_LO=M2%CUT_CELL(ICC_LO)%XYZCEN(IAXIS,1); ELSE; X_LO=M2%XC(IIO); ENDIF
                         IF (ICC_HI>0) THEN; X_HI=M2%CUT_CELL(ICC_HI)%XYZCEN(IAXIS,1); ELSE; X_HI=M2%XC(IIO+1); ENDIF
                         IRC = M2%FCVAR(IIO,JJO,KKO,CC_IDRC,X1AXIS); IF_=0; IF (IRC>0) IF_=M2%RC_FACE(IRC)%FC
-                        IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
-                        DUDT = -OM%FVX(IIO,JJO,KKO) - IDX*(OM%H(IIO+1,JJO,KKO)-OM%H(IIO,JJO,KKO))
+                        IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
+                        DUDT = -OM%FVX(IIO,JJO,KKO) - IDX_OTHER*(OM%H(IIO+1,JJO,KKO)-OM%H(IIO,JJO,KKO))
                         UN_NEW_OTHER = UN_NEW_OTHER + (OM%U(IIO,JJO,KKO) + DT*DUDT)*AREA_FC
                      ENDIF
                   ENDDO
@@ -23566,13 +23614,13 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
 
                      ICF = M2%FCVAR(IIO-1,JJO,KKO,CC_IDCF,X1AXIS)
                      IF (ICF>0) THEN
-                        CF2 =>M2%CUT_FACE(ICF); IDX = M2%RDXN(IIO-1)
+                        CF2 =>M2%CUT_FACE(ICF); IDX_OTHER = M2%RDXN(IIO-1)
                         DO JCF=1,CF2%NFACE
                               DA_OTHER = DA_OTHER  + CF2%AREA(JCF)
                               IF_=CF2%FC(JCF)
                               IROW = OM%CFHALO_ROW0(ICF)+JCF-1
-                              IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
-                              DUDT = -OM%CFHALO_FN(IROW) - IDX*(OM%H(IIO,JJO,KKO)-OM%H(IIO-1,JJO,KKO))
+                              IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
+                              DUDT = -OM%CFHALO_FN(IROW) - IDX_OTHER*(OM%H(IIO,JJO,KKO)-OM%H(IIO-1,JJO,KKO))
                               UN_NEW_OTHER = UN_NEW_OTHER + (OM%CFHALO_VEL(IROW) + DT*DUDT)*CF2%AREA(JCF)
                         ENDDO
                      ELSE
@@ -23582,8 +23630,8 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                         IF (ICC_LO>0) THEN; X_LO=M2%CUT_CELL(ICC_LO)%XYZCEN(IAXIS,1); ELSE; X_LO=M2%XC(IIO-1); ENDIF
                         IF (ICC_HI>0) THEN; X_HI=M2%CUT_CELL(ICC_HI)%XYZCEN(IAXIS,1); ELSE; X_HI=M2%XC(IIO); ENDIF
                         IRC = M2%FCVAR(IIO-1,JJO,KKO,CC_IDRC,X1AXIS); IF_=0; IF (IRC>0) IF_=M2%RC_FACE(IRC)%FC
-                        IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
-                        DUDT = -OM%FVX(IIO-1,JJO,KKO) - IDX*(OM%H(IIO,JJO,KKO)-OM%H(IIO-1,JJO,KKO))
+                        IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
+                        DUDT = -OM%FVX(IIO-1,JJO,KKO) - IDX_OTHER*(OM%H(IIO,JJO,KKO)-OM%H(IIO-1,JJO,KKO))
                         UN_NEW_OTHER = UN_NEW_OTHER + (OM%U(IIO-1,JJO,KKO) + DT*DUDT)*AREA_FC
                      ENDIF
                   ENDDO
@@ -23598,13 +23646,13 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
 
                      ICF = M2%FCVAR(IIO,JJO,KKO,CC_IDCF,X1AXIS)
                      IF (ICF>0) THEN
-                        CF2 =>M2%CUT_FACE(ICF); IDX = M2%RDYN(JJO)
+                        CF2 =>M2%CUT_FACE(ICF); IDX_OTHER = M2%RDYN(JJO)
                         DO JCF=1,CF2%NFACE
                               DA_OTHER = DA_OTHER  + CF2%AREA(JCF)
                               IF_=CF2%FC(JCF)
                               IROW = OM%CFHALO_ROW0(ICF)+JCF-1
-                              IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
-                              DVDT = -OM%CFHALO_FN(IROW) - IDX*(OM%H(IIO,JJO+1,KKO)-OM%H(IIO,JJO,KKO))
+                              IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
+                              DVDT = -OM%CFHALO_FN(IROW) - IDX_OTHER*(OM%H(IIO,JJO+1,KKO)-OM%H(IIO,JJO,KKO))
                               UN_NEW_OTHER = UN_NEW_OTHER + (OM%CFHALO_VEL(IROW) + DT*DVDT)*CF2%AREA(JCF)
                         ENDDO
                      ELSE
@@ -23614,8 +23662,8 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                         IF (ICC_LO>0) THEN; X_LO=M2%CUT_CELL(ICC_LO)%XYZCEN(JAXIS,1); ELSE; X_LO=M2%YC(JJO); ENDIF
                         IF (ICC_HI>0) THEN; X_HI=M2%CUT_CELL(ICC_HI)%XYZCEN(JAXIS,1); ELSE; X_HI=M2%YC(JJO+1); ENDIF
                         IRC = M2%FCVAR(IIO,JJO,KKO,CC_IDRC,X1AXIS); IF_=0; IF (IRC>0) IF_=M2%RC_FACE(IRC)%FC
-                        IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
-                        DVDT = -OM%FVY(IIO,JJO,KKO) - IDX*(OM%H(IIO,JJO+1,KKO)-OM%H(IIO,JJO,KKO))
+                        IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
+                        DVDT = -OM%FVY(IIO,JJO,KKO) - IDX_OTHER*(OM%H(IIO,JJO+1,KKO)-OM%H(IIO,JJO,KKO))
                         UN_NEW_OTHER = UN_NEW_OTHER + (OM%V(IIO,JJO,KKO) + DT*DVDT)*AREA_FC
                      ENDIF
                   ENDDO
@@ -23630,13 +23678,13 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
 
                      ICF = M2%FCVAR(IIO,JJO-1,KKO,CC_IDCF,X1AXIS)
                      IF (ICF>0) THEN
-                        CF2 =>M2%CUT_FACE(ICF); IDX = M2%RDYN(JJO-1)
+                        CF2 =>M2%CUT_FACE(ICF); IDX_OTHER = M2%RDYN(JJO-1)
                         DO JCF=1,CF2%NFACE
                               DA_OTHER = DA_OTHER  + CF2%AREA(JCF)
                               IF_=CF2%FC(JCF)
                               IROW = OM%CFHALO_ROW0(ICF)+JCF-1
-                              IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
-                              DVDT = -OM%CFHALO_FN(IROW) - IDX*(OM%H(IIO,JJO,KKO)-OM%H(IIO,JJO-1,KKO))
+                              IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
+                              DVDT = -OM%CFHALO_FN(IROW) - IDX_OTHER*(OM%H(IIO,JJO,KKO)-OM%H(IIO,JJO-1,KKO))
                               UN_NEW_OTHER = UN_NEW_OTHER + (OM%CFHALO_VEL(IROW) + DT*DVDT)*CF2%AREA(JCF)
                         ENDDO
                      ELSE
@@ -23646,8 +23694,8 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                         IF (ICC_LO>0) THEN; X_LO=M2%CUT_CELL(ICC_LO)%XYZCEN(JAXIS,1); ELSE; X_LO=M2%YC(JJO-1); ENDIF
                         IF (ICC_HI>0) THEN; X_HI=M2%CUT_CELL(ICC_HI)%XYZCEN(JAXIS,1); ELSE; X_HI=M2%YC(JJO); ENDIF
                         IRC = M2%FCVAR(IIO,JJO-1,KKO,CC_IDRC,X1AXIS); IF_=0; IF (IRC>0) IF_=M2%RC_FACE(IRC)%FC
-                        IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
-                        DVDT = -OM%FVY(IIO,JJO-1,KKO) - IDX*(OM%H(IIO,JJO,KKO)-OM%H(IIO,JJO-1,KKO))
+                        IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
+                        DVDT = -OM%FVY(IIO,JJO-1,KKO) - IDX_OTHER*(OM%H(IIO,JJO,KKO)-OM%H(IIO,JJO-1,KKO))
                         UN_NEW_OTHER = UN_NEW_OTHER + (OM%V(IIO,JJO-1,KKO) + DT*DVDT)*AREA_FC
                      ENDIF
                   ENDDO
@@ -23662,13 +23710,13 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
 
                      ICF = M2%FCVAR(IIO,JJO,KKO,CC_IDCF,X1AXIS)
                      IF (ICF>0) THEN
-                        CF2 =>M2%CUT_FACE(ICF); IDX = M2%RDZN(KKO)
+                        CF2 =>M2%CUT_FACE(ICF); IDX_OTHER = M2%RDZN(KKO)
                         DO JCF=1,CF2%NFACE
                               DA_OTHER = DA_OTHER  + CF2%AREA(JCF)
                               IF_=CF2%FC(JCF)
                               IROW = OM%CFHALO_ROW0(ICF)+JCF-1
-                              IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
-                              DWDT = -OM%CFHALO_FN(IROW) - IDX*(OM%H(IIO,JJO,KKO+1)-OM%H(IIO,JJO,KKO))
+                              IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
+                              DWDT = -OM%CFHALO_FN(IROW) - IDX_OTHER*(OM%H(IIO,JJO,KKO+1)-OM%H(IIO,JJO,KKO))
                               UN_NEW_OTHER = UN_NEW_OTHER + (OM%CFHALO_VEL(IROW) + DT*DWDT)*CF2%AREA(JCF)
                         ENDDO
                      ELSE
@@ -23678,8 +23726,8 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                         IF (ICC_LO>0) THEN; X_LO=M2%CUT_CELL(ICC_LO)%XYZCEN(KAXIS,1); ELSE; X_LO=M2%ZC(KKO); ENDIF
                         IF (ICC_HI>0) THEN; X_HI=M2%CUT_CELL(ICC_HI)%XYZCEN(KAXIS,1); ELSE; X_HI=M2%ZC(KKO+1); ENDIF
                         IRC = M2%FCVAR(IIO,JJO,KKO,CC_IDRC,X1AXIS); IF_=0; IF (IRC>0) IF_=M2%RC_FACE(IRC)%FC
-                        IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
-                        DWDT = -OM%FVZ(IIO,JJO,KKO) - IDX*(OM%H(IIO,JJO,KKO+1)-OM%H(IIO,JJO,KKO))
+                        IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
+                        DWDT = -OM%FVZ(IIO,JJO,KKO) - IDX_OTHER*(OM%H(IIO,JJO,KKO+1)-OM%H(IIO,JJO,KKO))
                         UN_NEW_OTHER = UN_NEW_OTHER + (OM%W(IIO,JJO,KKO) + DT*DWDT)*AREA_FC
                      ENDIF
                   ENDDO
@@ -23694,13 +23742,13 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
 
                      ICF = M2%FCVAR(IIO,JJO,KKO-1,CC_IDCF,X1AXIS)
                      IF (ICF>0) THEN
-                        CF2 =>M2%CUT_FACE(ICF); IDX = M2%RDZN(KKO-1)
+                        CF2 =>M2%CUT_FACE(ICF); IDX_OTHER = M2%RDZN(KKO-1)
                         DO JCF=1,CF2%NFACE
                               DA_OTHER = DA_OTHER  + CF2%AREA(JCF)
                               IF_=CF2%FC(JCF)
                               IROW = OM%CFHALO_ROW0(ICF)+JCF-1
-                              IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
-                              DWDT = -OM%CFHALO_FN(IROW) - IDX*(OM%H(IIO,JJO,KKO)-OM%H(IIO,JJO,KKO-1))
+                              IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
+                              DWDT = -OM%CFHALO_FN(IROW) - IDX_OTHER*(OM%H(IIO,JJO,KKO)-OM%H(IIO,JJO,KKO-1))
                               UN_NEW_OTHER = UN_NEW_OTHER + (OM%CFHALO_VEL(IROW) + DT*DWDT)*CF2%AREA(JCF)
                         ENDDO
                      ELSE
@@ -23710,8 +23758,8 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                         IF (ICC_LO>0) THEN; X_LO=M2%CUT_CELL(ICC_LO)%XYZCEN(KAXIS,1); ELSE; X_LO=M2%ZC(KKO-1); ENDIF
                         IF (ICC_HI>0) THEN; X_HI=M2%CUT_CELL(ICC_HI)%XYZCEN(KAXIS,1); ELSE; X_HI=M2%ZC(KKO); ENDIF
                         IRC = M2%FCVAR(IIO,JJO,KKO-1,CC_IDRC,X1AXIS); IF_=0; IF (IRC>0) IF_=M2%RC_FACE(IRC)%FC
-                        IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
-                        DWDT = -OM%FVZ(IIO,JJO,KKO-1) - IDX*(OM%H(IIO,JJO,KKO)-OM%H(IIO,JJO,KKO-1))
+                        IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
+                        DWDT = -OM%FVZ(IIO,JJO,KKO-1) - IDX_OTHER*(OM%H(IIO,JJO,KKO)-OM%H(IIO,JJO,KKO-1))
                         UN_NEW_OTHER = UN_NEW_OTHER + (OM%W(IIO,JJO,KKO-1) + DT*DWDT)*AREA_FC
                      ENDIF
                   ENDDO
@@ -23729,13 +23777,13 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
 
                      ICF = M2%FCVAR(IIO,JJO,KKO,CC_IDCF,X1AXIS)
                      IF (ICF>0) THEN
-                        CF2 =>M2%CUT_FACE(ICF); IDX = M2%RDXN(IIO)
+                        CF2 =>M2%CUT_FACE(ICF); IDX_OTHER = M2%RDXN(IIO)
                         DO JCF=1,CF2%NFACE
                               DA_OTHER = DA_OTHER  + CF2%AREA(JCF)
                               IF_=CF2%FC(JCF)
                               IROW = OM%CFHALO_ROW0(ICF)+JCF-1
-                              IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
-                              DUDT = -OM%CFHALO_FN(IROW) - IDX*(OM%HS(IIO+1,JJO,KKO)-OM%HS(IIO,JJO,KKO))
+                              IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
+                              DUDT = -OM%CFHALO_FN(IROW) - IDX_OTHER*(OM%HS(IIO+1,JJO,KKO)-OM%HS(IIO,JJO,KKO))
                               UN_NEW_OTHER = UN_NEW_OTHER + &
                               0.5_EB*( OM%CFHALO_VEL(IROW)+OM%CFHALO_VELS(IROW) + DT*DUDT )*CF2%AREA(JCF)
                         ENDDO
@@ -23746,8 +23794,8 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                         IF (ICC_LO>0) THEN; X_LO=M2%CUT_CELL(ICC_LO)%XYZCEN(IAXIS,1); ELSE; X_LO=M2%XC(IIO); ENDIF
                         IF (ICC_HI>0) THEN; X_HI=M2%CUT_CELL(ICC_HI)%XYZCEN(IAXIS,1); ELSE; X_HI=M2%XC(IIO+1); ENDIF
                         IRC = M2%FCVAR(IIO,JJO,KKO,CC_IDRC,X1AXIS); IF_=0; IF (IRC>0) IF_=M2%RC_FACE(IRC)%FC
-                        IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
-                        DUDT = -OM%FVX(IIO,JJO,KKO) - IDX*(OM%HS(IIO+1,JJO,KKO)-OM%HS(IIO,JJO,KKO))
+                        IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
+                        DUDT = -OM%FVX(IIO,JJO,KKO) - IDX_OTHER*(OM%HS(IIO+1,JJO,KKO)-OM%HS(IIO,JJO,KKO))
                         UN_NEW_OTHER = UN_NEW_OTHER + &
                         0.5_EB*(OM%U(IIO,JJO,KKO)+OM%US(IIO,JJO,KKO) + DT*DUDT)*AREA_FC
                      ENDIF
@@ -23763,13 +23811,13 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
 
                      ICF = M2%FCVAR(IIO-1,JJO,KKO,CC_IDCF,X1AXIS)
                      IF (ICF>0) THEN
-                        CF2 =>M2%CUT_FACE(ICF); IDX = M2%RDXN(IIO-1)
+                        CF2 =>M2%CUT_FACE(ICF); IDX_OTHER = M2%RDXN(IIO-1)
                         DO JCF=1,CF2%NFACE
                               DA_OTHER = DA_OTHER  + CF2%AREA(JCF)
                               IF_=CF2%FC(JCF)
                               IROW = OM%CFHALO_ROW0(ICF)+JCF-1
-                              IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
-                              DUDT = -OM%CFHALO_FN(IROW) - IDX*(OM%HS(IIO,JJO,KKO)-OM%HS(IIO-1,JJO,KKO))
+                              IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
+                              DUDT = -OM%CFHALO_FN(IROW) - IDX_OTHER*(OM%HS(IIO,JJO,KKO)-OM%HS(IIO-1,JJO,KKO))
                               UN_NEW_OTHER = UN_NEW_OTHER + &
                               0.5_EB*( OM%CFHALO_VEL(IROW)+OM%CFHALO_VELS(IROW) + DT*DUDT )*CF2%AREA(JCF)
                         ENDDO
@@ -23780,8 +23828,8 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                         IF (ICC_LO>0) THEN; X_LO=M2%CUT_CELL(ICC_LO)%XYZCEN(IAXIS,1); ELSE; X_LO=M2%XC(IIO-1); ENDIF
                         IF (ICC_HI>0) THEN; X_HI=M2%CUT_CELL(ICC_HI)%XYZCEN(IAXIS,1); ELSE; X_HI=M2%XC(IIO); ENDIF
                         IRC = M2%FCVAR(IIO-1,JJO,KKO,CC_IDRC,X1AXIS); IF_=0; IF (IRC>0) IF_=M2%RC_FACE(IRC)%FC
-                        IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
-                        DUDT = -OM%FVX(IIO-1,JJO,KKO) - IDX*(OM%HS(IIO,JJO,KKO)-OM%HS(IIO-1,JJO,KKO))
+                        IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
+                        DUDT = -OM%FVX(IIO-1,JJO,KKO) - IDX_OTHER*(OM%HS(IIO,JJO,KKO)-OM%HS(IIO-1,JJO,KKO))
                         UN_NEW_OTHER = UN_NEW_OTHER + &
                         0.5_EB*(OM%U(IIO-1,JJO,KKO)+OM%US(IIO-1,JJO,KKO) + DT*DUDT)*AREA_FC
                      ENDIF
@@ -23797,13 +23845,13 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
 
                      ICF = M2%FCVAR(IIO,JJO,KKO,CC_IDCF,X1AXIS)
                      IF (ICF>0) THEN
-                        CF2 =>M2%CUT_FACE(ICF); IDX = M2%RDYN(JJO)
+                        CF2 =>M2%CUT_FACE(ICF); IDX_OTHER = M2%RDYN(JJO)
                         DO JCF=1,CF2%NFACE
                               DA_OTHER = DA_OTHER  + CF2%AREA(JCF)
                               IF_=CF2%FC(JCF)
                               IROW = OM%CFHALO_ROW0(ICF)+JCF-1
-                              IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
-                              DVDT = -OM%CFHALO_FN(IROW) - IDX*(OM%HS(IIO,JJO+1,KKO)-OM%HS(IIO,JJO,KKO))
+                              IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
+                              DVDT = -OM%CFHALO_FN(IROW) - IDX_OTHER*(OM%HS(IIO,JJO+1,KKO)-OM%HS(IIO,JJO,KKO))
                               UN_NEW_OTHER = UN_NEW_OTHER + &
                               0.5_EB*( OM%CFHALO_VEL(IROW)+OM%CFHALO_VELS(IROW) + DT*DVDT )*CF2%AREA(JCF)
                         ENDDO
@@ -23814,8 +23862,8 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                         IF (ICC_LO>0) THEN; X_LO=M2%CUT_CELL(ICC_LO)%XYZCEN(JAXIS,1); ELSE; X_LO=M2%YC(JJO); ENDIF
                         IF (ICC_HI>0) THEN; X_HI=M2%CUT_CELL(ICC_HI)%XYZCEN(JAXIS,1); ELSE; X_HI=M2%YC(JJO+1); ENDIF
                         IRC = M2%FCVAR(IIO,JJO,KKO,CC_IDRC,X1AXIS); IF_=0; IF (IRC>0) IF_=M2%RC_FACE(IRC)%FC
-                        IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
-                        DVDT = -OM%FVY(IIO,JJO,KKO) - IDX*(OM%HS(IIO,JJO+1,KKO)-OM%HS(IIO,JJO,KKO))
+                        IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
+                        DVDT = -OM%FVY(IIO,JJO,KKO) - IDX_OTHER*(OM%HS(IIO,JJO+1,KKO)-OM%HS(IIO,JJO,KKO))
                         UN_NEW_OTHER = UN_NEW_OTHER + &
                         0.5_EB*(OM%V(IIO,JJO,KKO)+OM%VS(IIO,JJO,KKO) + DT*DVDT)*AREA_FC
                      ENDIF
@@ -23831,13 +23879,13 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
 
                      ICF = M2%FCVAR(IIO,JJO-1,KKO,CC_IDCF,X1AXIS)
                      IF (ICF>0) THEN
-                        CF2 =>M2%CUT_FACE(ICF); IDX = M2%RDYN(JJO-1)
+                        CF2 =>M2%CUT_FACE(ICF); IDX_OTHER = M2%RDYN(JJO-1)
                         DO JCF=1,CF2%NFACE
                               DA_OTHER = DA_OTHER  + CF2%AREA(JCF)
                               IF_=CF2%FC(JCF)
                               IROW = OM%CFHALO_ROW0(ICF)+JCF-1
-                              IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
-                              DVDT = -OM%CFHALO_FN(IROW) - IDX*(OM%HS(IIO,JJO,KKO)-OM%HS(IIO,JJO-1,KKO))
+                              IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
+                              DVDT = -OM%CFHALO_FN(IROW) - IDX_OTHER*(OM%HS(IIO,JJO,KKO)-OM%HS(IIO,JJO-1,KKO))
                               UN_NEW_OTHER = UN_NEW_OTHER + &
                               0.5_EB*( OM%CFHALO_VEL(IROW)+OM%CFHALO_VELS(IROW) + DT*DVDT )*CF2%AREA(JCF)
                         ENDDO
@@ -23848,8 +23896,8 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                         IF (ICC_LO>0) THEN; X_LO=M2%CUT_CELL(ICC_LO)%XYZCEN(JAXIS,1); ELSE; X_LO=M2%YC(JJO-1); ENDIF
                         IF (ICC_HI>0) THEN; X_HI=M2%CUT_CELL(ICC_HI)%XYZCEN(JAXIS,1); ELSE; X_HI=M2%YC(JJO); ENDIF
                         IRC = M2%FCVAR(IIO,JJO-1,KKO,CC_IDRC,X1AXIS); IF_=0; IF (IRC>0) IF_=M2%RC_FACE(IRC)%FC
-                        IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
-                        DVDT = -OM%FVY(IIO,JJO-1,KKO) - IDX*(OM%HS(IIO,JJO,KKO)-OM%HS(IIO,JJO-1,KKO))
+                        IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
+                        DVDT = -OM%FVY(IIO,JJO-1,KKO) - IDX_OTHER*(OM%HS(IIO,JJO,KKO)-OM%HS(IIO,JJO-1,KKO))
                         UN_NEW_OTHER = UN_NEW_OTHER + &
                         0.5_EB*(OM%V(IIO,JJO-1,KKO)+OM%VS(IIO,JJO-1,KKO) + DT*DVDT)*AREA_FC
                      ENDIF
@@ -23865,13 +23913,13 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
 
                      ICF = M2%FCVAR(IIO,JJO,KKO,CC_IDCF,X1AXIS)
                      IF (ICF>0) THEN
-                        CF2 =>M2%CUT_FACE(ICF); IDX = M2%RDZN(KKO)
+                        CF2 =>M2%CUT_FACE(ICF); IDX_OTHER = M2%RDZN(KKO)
                         DO JCF=1,CF2%NFACE
                               DA_OTHER = DA_OTHER  + CF2%AREA(JCF)
                               IF_=CF2%FC(JCF)
                               IROW = OM%CFHALO_ROW0(ICF)+JCF-1
-                              IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
-                              DWDT = -OM%CFHALO_FN(IROW) - IDX*(OM%HS(IIO,JJO,KKO+1)-OM%HS(IIO,JJO,KKO))
+                              IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
+                              DWDT = -OM%CFHALO_FN(IROW) - IDX_OTHER*(OM%HS(IIO,JJO,KKO+1)-OM%HS(IIO,JJO,KKO))
                               UN_NEW_OTHER = UN_NEW_OTHER + &
                               0.5_EB*( OM%CFHALO_VEL(IROW)+OM%CFHALO_VELS(IROW) + DT*DWDT )*CF2%AREA(JCF)
                         ENDDO
@@ -23882,8 +23930,8 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                         IF (ICC_LO>0) THEN; X_LO=M2%CUT_CELL(ICC_LO)%XYZCEN(KAXIS,1); ELSE; X_LO=M2%ZC(KKO); ENDIF
                         IF (ICC_HI>0) THEN; X_HI=M2%CUT_CELL(ICC_HI)%XYZCEN(KAXIS,1); ELSE; X_HI=M2%ZC(KKO+1); ENDIF
                         IRC = M2%FCVAR(IIO,JJO,KKO,CC_IDRC,X1AXIS); IF_=0; IF (IRC>0) IF_=M2%RC_FACE(IRC)%FC
-                        IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
-                        DWDT = -OM%FVZ(IIO,JJO,KKO) - IDX*(OM%HS(IIO,JJO,KKO+1)-OM%HS(IIO,JJO,KKO))
+                        IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
+                        DWDT = -OM%FVZ(IIO,JJO,KKO) - IDX_OTHER*(OM%HS(IIO,JJO,KKO+1)-OM%HS(IIO,JJO,KKO))
                         UN_NEW_OTHER = UN_NEW_OTHER + &
                         0.5_EB*(OM%W(IIO,JJO,KKO)+OM%WS(IIO,JJO,KKO) + DT*DWDT)*AREA_FC
                      ENDIF
@@ -23899,13 +23947,13 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
 
                      ICF = M2%FCVAR(IIO,JJO,KKO-1,CC_IDCF,X1AXIS)
                      IF (ICF>0) THEN
-                        CF2 =>M2%CUT_FACE(ICF); IDX = M2%RDZN(KKO-1)
+                        CF2 =>M2%CUT_FACE(ICF); IDX_OTHER = M2%RDZN(KKO-1)
                         DO JCF=1,CF2%NFACE
                               DA_OTHER = DA_OTHER  + CF2%AREA(JCF)
                               IF_=CF2%FC(JCF)
                               IROW = OM%CFHALO_ROW0(ICF)+JCF-1
-                              IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
-                              DWDT = -OM%CFHALO_FN(IROW) - IDX*(OM%HS(IIO,JJO,KKO)-OM%HS(IIO,JJO,KKO-1))
+                              IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(CF2%XCENHIGH(X1AXIS,JCF)-CF2%XCENLOW(X1AXIS,JCF)))
+                              DWDT = -OM%CFHALO_FN(IROW) - IDX_OTHER*(OM%HS(IIO,JJO,KKO)-OM%HS(IIO,JJO,KKO-1))
                               UN_NEW_OTHER = UN_NEW_OTHER + &
                               0.5_EB*( OM%CFHALO_VEL(IROW)+OM%CFHALO_VELS(IROW) + DT*DWDT )*CF2%AREA(JCF)
                         ENDDO
@@ -23916,8 +23964,8 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                         IF (ICC_LO>0) THEN; X_LO=M2%CUT_CELL(ICC_LO)%XYZCEN(KAXIS,1); ELSE; X_LO=M2%ZC(KKO-1); ENDIF
                         IF (ICC_HI>0) THEN; X_HI=M2%CUT_CELL(ICC_HI)%XYZCEN(KAXIS,1); ELSE; X_HI=M2%ZC(KKO); ENDIF
                         IRC = M2%FCVAR(IIO,JJO,KKO-1,CC_IDRC,X1AXIS); IF_=0; IF (IRC>0) IF_=M2%RC_FACE(IRC)%FC
-                        IDX = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
-                        DWDT = -OM%FVZ(IIO,JJO,KKO-1) - IDX*(OM%HS(IIO,JJO,KKO)-OM%HS(IIO,JJO,KKO-1))
+                        IDX_OTHER = GET_FV_FACE_RDN(EWC%NOM,IF_,1._EB/(X_HI - X_LO))
+                        DWDT = -OM%FVZ(IIO,JJO,KKO-1) - IDX_OTHER*(OM%HS(IIO,JJO,KKO)-OM%HS(IIO,JJO,KKO-1))
                         UN_NEW_OTHER = UN_NEW_OTHER + &
                         0.5_EB*(OM%W(IIO,JJO,KKO-1)+OM%WS(IIO,JJO,KKO-1) + DT*DWDT)*AREA_FC
                      ENDIF
@@ -24681,7 +24729,7 @@ MESHES_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
                        ! normal vector to the boundary cut-face, as its CFACE has it:
                        NVEC(IAXIS:KAXIS) = GET_CUTFACE_INB_NVEC(NM,INBFC,INBFC_LOC)
                        DV(IAXIS:KAXIS) = XYZ(IAXIS:KAXIS) - XYZ_IP(IAXIS:KAXIS)
-                       NORM_DV = SQRT( DV(IAXIS)**2._EB + DV(JAXIS)**2._EB + DV(KAXIS)**2._EB )
+                       NORM_DV = SQRT( DV(IAXIS)**2 + DV(JAXIS)**2 + DV(KAXIS)**2 )
                        IF(NORM_DV > GEOMEPS) THEN ! Point in segment not same as pt to interp to.
                           DV(IAXIS:KAXIS) = (1._EB / NORM_DV) * DV(IAXIS:KAXIS)
                           DOTNVEC = NVEC(IAXIS)*DV(IAXIS) + NVEC(JAXIS)*DV(JAXIS) + NVEC(KAXIS)*DV(KAXIS)
@@ -24762,7 +24810,7 @@ MESHES_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
                 P1(IAXIS:KAXIS) = XYZ_PP(IAXIS:KAXIS)
             ENDIF
             DV(IAXIS:KAXIS)   = DIR_FCT * ( XYZ(IAXIS:KAXIS) - XYZ_PP(IAXIS:KAXIS) )
-            NORM_DV           = SQRT( DV(IAXIS)**2._EB + DV(JAXIS)**2._EB + DV(KAXIS)**2._EB )
+            NORM_DV           = SQRT( DV(IAXIS)**2 + DV(JAXIS)**2 + DV(KAXIS)**2 )
             DV(IAXIS:KAXIS) = (1._EB / NORM_DV) * DV(IAXIS:KAXIS) ! NOUT
 
             CALL GET_DELN(1.001_EB,DELN,DXCELL(I),DYCELL(J),DZCELL(K),NVEC=DV,CLOSE_PT=.TRUE.)
@@ -26257,7 +26305,7 @@ IF (PRESENT(NVEC)) THEN
    ! ENDIF
    DELN = FCTN*(DXLOC*ABS(NVEC(IAXIS))+DYLOC*ABS(NVEC(JAXIS))+DZLOC*ABS(NVEC(KAXIS)))
 ELSE
-   DELN = SQRT(DXLOC**2._EB+DYLOC**2._EB+DZLOC**2._EB)
+   DELN = SQRT(DXLOC**2+DYLOC**2+DZLOC**2)
 ENDIF
 RETURN
 END SUBROUTINE GET_DELN
@@ -26956,9 +27004,9 @@ CALL POINT_IN_POLYGON(PTCEN,VERT_CUTFACE+1,CFELEM,NVERT,X2AXIS,X3AXIS,MESHES(NM)
 IF (IN_POLY) THEN
    ! Same areas, xyz_p inside INBOUNDARY cut-face:
    XYZ_IP(IAXIS:KAXIS) = XYZ_P(IAXIS:KAXIS)
-   DIST   = SQRT( (XYZ(IAXIS)-XYZ_IP(IAXIS))**2._EB + &
-                  (XYZ(JAXIS)-XYZ_IP(JAXIS))**2._EB + &
-                  (XYZ(KAXIS)-XYZ_IP(KAXIS))**2._EB )
+   DIST   = SQRT( (XYZ(IAXIS)-XYZ_IP(IAXIS))**2 + &
+                  (XYZ(JAXIS)-XYZ_IP(JAXIS))**2 + &
+                  (XYZ(KAXIS)-XYZ_IP(KAXIS))**2 )
    FOUNDPT= .TRUE.
    ! Now check if point is in segment:
    IF (PRESENT(INSEG2)) THEN
@@ -26990,17 +27038,17 @@ DO IPT=1,NVFACE
     DP(IAXIS:JAXIS)     = X2X3_2(IAXIS:JAXIS) - X2X3_1(IAXIS:JAXIS)
     PCM1(IAXIS:JAXIS)   =  PTCEN(IAXIS:JAXIS) - X2X3_1(IAXIS:JAXIS)
     T      = DP(IAXIS)*PCM1(IAXIS) + DP(JAXIS)*PCM1(JAXIS)
-    DPDOTDP= DP(IAXIS)**2._EB + DP(JAXIS)**2._EB
+    DPDOTDP= DP(IAXIS)**2 + DP(JAXIS)**2
 
     IF ( T < GEOMEPS ) THEN
-        SQRDISTI = PCM1(IAXIS)**2._EB + PCM1(JAXIS)**2._EB ! x2x3_1 is closest pt.
+        SQRDISTI = PCM1(IAXIS)**2 + PCM1(JAXIS)**2 ! x2x3_1 is closest pt.
         T = 0._EB
     ELSEIF ( T >= DPDOTDP ) THEN
         PCM2(IAXIS:JAXIS) = PTCEN(IAXIS:JAXIS) - X2X3_2(IAXIS:JAXIS)
-        SQRDISTI = PCM2(IAXIS)**2._EB + PCM2(JAXIS)**2._EB ! x2x3_2 is closest pt.
+        SQRDISTI = PCM2(IAXIS)**2 + PCM2(JAXIS)**2 ! x2x3_2 is closest pt.
         T = DPDOTDP
     ELSE
-        SQRDISTI =(PCM1(IAXIS)**2._EB + PCM1(JAXIS)**2._EB) - T**2._EB/DPDOTDP
+        SQRDISTI =(PCM1(IAXIS)**2 + PCM1(JAXIS)**2) - T**2/DPDOTDP
     ENDIF
 
     ! Test:
@@ -27030,9 +27078,9 @@ IF (FOUNDPT) THEN
             XYZ_IP(JAXIS) = X2X3_IP(JAXIS)
             XYZ_IP(KAXIS) = (-A*XYZ_IP(IAXIS) -B*XYZ_IP(JAXIS) - D)/C
     END SELECT
-    DIST   = SQRT( (XYZ(IAXIS)-XYZ_IP(IAXIS))**2._EB + &
-                   (XYZ(JAXIS)-XYZ_IP(JAXIS))**2._EB + &
-                   (XYZ(KAXIS)-XYZ_IP(KAXIS))**2._EB )
+    DIST   = SQRT( (XYZ(IAXIS)-XYZ_IP(IAXIS))**2 + &
+                   (XYZ(JAXIS)-XYZ_IP(JAXIS))**2 + &
+                   (XYZ(KAXIS)-XYZ_IP(KAXIS))**2 )
 ENDIF
 
 DEALLOCATE(CFELEM)
@@ -27161,9 +27209,9 @@ LOWHIGH_IND_LOOP : DO LOWHIGH=LOW_IND,HIGH_IND
             ENDDO
             IF (INLIST) THEN
                XYZ_IP(IAXIS:KAXIS)  = (/ XFACE(INDI), YFACE(INDJ), ZFACE(INDK) /)
-               DIST   = SQRT( (XYZ(IAXIS)-XYZ_IP(IAXIS))**2._EB + &
-                              (XYZ(JAXIS)-XYZ_IP(JAXIS))**2._EB + &
-                              (XYZ(KAXIS)-XYZ_IP(KAXIS))**2._EB )
+               DIST   = SQRT( (XYZ(IAXIS)-XYZ_IP(IAXIS))**2 + &
+                              (XYZ(JAXIS)-XYZ_IP(JAXIS))**2 + &
+                              (XYZ(KAXIS)-XYZ_IP(KAXIS))**2 )
                IFCPT  = ICF
                ! Find local point:
                DO IPT=1,MESHES(NM)%CUT_FACE(ICF)%NVERT
@@ -27200,8 +27248,8 @@ LOWHIGH_IND_LOOP : DO LOWHIGH=LOW_IND,HIGH_IND
             DO IVERT=1,MESHES(NM)%CUT_FACE(ICF)%NVERT
                ISCORN = .FALSE.
                DO ICORN=1,4
-                  IF( SQRT( (XY1(ICORN,IAXIS)-MESHES(NM)%CUT_FACE(ICF)%XYZVERT(X2AXIS,IVERT))**2._EB + &
-                            (XY1(ICORN,JAXIS)-MESHES(NM)%CUT_FACE(ICF)%XYZVERT(X3AXIS,IVERT))**2._EB ) &
+                  IF( SQRT( (XY1(ICORN,IAXIS)-MESHES(NM)%CUT_FACE(ICF)%XYZVERT(X2AXIS,IVERT))**2 + &
+                            (XY1(ICORN,JAXIS)-MESHES(NM)%CUT_FACE(ICF)%XYZVERT(X3AXIS,IVERT))**2 ) &
                             < GEOMEPS) THEN
                      ISCORN = .TRUE.
                      EXIT
@@ -27214,9 +27262,9 @@ LOWHIGH_IND_LOOP : DO LOWHIGH=LOW_IND,HIGH_IND
                ENDIF
             ENDDO
             IF (INLIST) THEN
-               DIST   = SQRT( (XYZ(IAXIS)-XYZ_IP(IAXIS))**2._EB + &
-                              (XYZ(JAXIS)-XYZ_IP(JAXIS))**2._EB + &
-                              (XYZ(KAXIS)-XYZ_IP(KAXIS))**2._EB )
+               DIST   = SQRT( (XYZ(IAXIS)-XYZ_IP(IAXIS))**2 + &
+                              (XYZ(JAXIS)-XYZ_IP(JAXIS))**2 + &
+                              (XYZ(KAXIS)-XYZ_IP(KAXIS))**2 )
                IFCPT     = ICF
                IFCPT_LOC = IVERT
                FOUNDPT   = .TRUE.
@@ -27237,6 +27285,31 @@ ENDDO LOWHIGH_IND_LOOP
 
 RETURN
 END SUBROUTINE GET_CLOSEPT_CCVT
+
+
+! ----------------------- CHECK_REMOVABLE_OBST -------------------------------
+
+SUBROUTINE CHECK_REMOVABLE_OBST(NM)
+
+! The control volumes and faces of the cut-cell region are set up once, with every OBST of the input file in place. Stop if an
+! OBST that can be created or removed is in or next to this region, which reaches CC_FV_GCELL_HALO_LAYERS beyond the cut cells.
+
+INTEGER, INTENT(IN) :: NM
+INTEGER :: N,NL
+TYPE(OBSTRUCTION_TYPE), POINTER :: OB
+
+CALL POINT_TO_MESH(NM)
+NL = CC_FV_GCELL_HALO_LAYERS + 1
+DO N=1,N_OBST
+   OB => OBSTRUCTION(N)
+   IF (.NOT.OB%REMOVABLE) CYCLE
+   IF (ALL(CCVAR(OB%I1+1-NL:OB%I2+NL,OB%J1+1-NL:OB%J2+NL,OB%K1+1-NL:OB%K2+NL,CC_CGSC)/=CC_CUTCFE)) CYCLE
+   WRITE(LU_ERR,'(3A,I0,A,I0,A,I0,A)') 'ERROR: OBST ',TRIM(OB%ID),', number ',OB%ORDINAL,' in mesh ',NM, &
+      ', can be created or removed and needs at least ',NL,' cells between it and the cells cut by a GEOM.'
+   STOP_STATUS = SETUP_STOP
+ENDDO
+
+END SUBROUTINE CHECK_REMOVABLE_OBST
 
 
 ! ----------------------- SET_CC_MATVEC_DATA ---------------------------------
@@ -27776,13 +27849,13 @@ END SUBROUTINE CC_SEAM_H_MATRIX
 
 SUBROUTINE FV_RC_LEGACY_ROW(NM,IF_,IPZ,NM1,UNK_OWNER,IND,IND_LOC,ISIDE,BIJ,FOUND)
 ! RC face in the pressure matrix. IND is the two legacy unknowns, ISIDE the side on this mesh.
-! UNK_OWNER>0 selects the side that holds that unknown. UNK_OWNER==0 selects the interior side
-! of a boundary face, which is the row of a seam tail (a seam tail has no owner CV).
+! UNK_OWNER>0 selects the side that holds that unknown; the caller has checked its zone. UNK_OWNER==0 selects
+! the interior side of a boundary face, which is the row of a seam tail (a seam tail has no owner CV).
 INTEGER, INTENT(IN) :: NM,IF_,IPZ,NM1,UNK_OWNER
 INTEGER, INTENT(OUT) :: IND(LOW_IND:HIGH_IND),IND_LOC(LOW_IND:HIGH_IND),ISIDE
 REAL(EB), INTENT(OUT) :: BIJ
 LOGICAL, INTENT(OUT) :: FOUND
-INTEGER :: IRC,I,J,K,X1AXIS,II,JJ,KK,ICV
+INTEGER :: IRC,I,J,K,X1AXIS,II,JJ,KK
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_RCFACE_TYPE), POINTER :: RCF
 
@@ -27806,9 +27879,6 @@ IF (UNK_OWNER>0) THEN
    ELSE
       RETURN
    ENDIF
-   ICV = M%FV%FACE%OWNER_CV(IF_)
-   IF (ICV<1) RETURN
-   II = M%FV%CV%IJK(IAXIS,ICV); JJ = M%FV%CV%IJK(JAXIS,ICV); KK = M%FV%CV%IJK(KAXIS,ICV)
 ELSE
    I = RCF%IJK(IAXIS); J = RCF%IJK(JAXIS); K = RCF%IJK(KAXIS); X1AXIS = RCF%IJK(KAXIS+1)
    II = I; JJ = J; KK = K
@@ -27831,8 +27901,8 @@ ELSE
    CASE DEFAULT
       RETURN
    END SELECT
+   IF (ZONE_SOLVE(PRESSURE_ZONE(II,JJ,KK))%CONNECTED_ZONE_PARENT /= IPZ) RETURN
 ENDIF
-IF (ZONE_SOLVE(PRESSURE_ZONE(II,JJ,KK))%CONNECTED_ZONE_PARENT /= IPZ) RETURN
 IND_LOC = IND - ZONE_SOLVE(IPZ)%UNKH_IND(NM1)
 CALL GET_FV_FACE_PRESSURE_BIJ(NM,IF_,BIJ)
 IF (BIJ<=TWO_EPSILON_EB) RETURN
@@ -28077,7 +28147,7 @@ IF (LOOP_FLAG .AND. FV%FACE%SEAM_RC_LO>=1) THEN
    DO IF_=FV%FACE%SEAM_RC_LO,FV%FACE%SEAM_RC_HI
       IF (CC_REFINEMENT_SEAM_WALL(NM,FV%FACE%IWC(IF_))) CYCLE
       CALL FV_RC_LEGACY_ROW(NM,IF_,IPZ,NM1,0,IND,IND_LOC,ISIDE,BIJ,FOUND)
-      IF (.NOT.FOUND .OR. BIJ<=TWO_EPSILON_EB) CYCLE
+      IF (.NOT.FOUND) CYCLE
       CALL ADD_INPLACE_NNZ_H_WHLDOM(ISIDE,ISIDE,IND,IND_LOC,IPZ)
    ENDDO
 ENDIF
@@ -28374,6 +28444,7 @@ INTEGER :: IERR
 INTEGER :: IRLO,IRHI,JRLO,JRHI,KRLO,KRHI
 INTEGER, ALLOCATABLE, DIMENSION(:,:,:) :: IREGMAP
 INTEGER, ALLOCATABLE, DIMENSION(:,:,:,:) :: IRCMAP
+INTEGER, ALLOCATABLE, DIMENSION(:) :: IRC_WALL
 TYPE(CC_REGFACEZ_TYPE), POINTER, DIMENSION(:) :: REGFACE_Z
 TYPE(MESH_TYPE), POINTER :: M
 
@@ -28507,6 +28578,7 @@ MAIN_MESH_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          ENDDO
       END SELECT
    ENDDO IBNDINT_LOOP_X
+   CALL ADD_OBST_REGFACES
    M%CC_NREGFACE_Z(X1AXIS) = IREG
    IF(ALLOCATED(M%CC_REGFACE_IAXIS_Z)) DEALLOCATE(M%CC_REGFACE_IAXIS_Z)
    ALLOCATE(M%CC_REGFACE_IAXIS_Z(IREG))
@@ -28589,6 +28661,7 @@ MAIN_MESH_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          ENDDO
       END SELECT
    ENDDO IBNDINT_LOOP_Y
+   CALL ADD_OBST_REGFACES
    M%CC_NREGFACE_Z(X1AXIS) = IREG
    IF(ALLOCATED(M%CC_REGFACE_JAXIS_Z)) DEALLOCATE(M%CC_REGFACE_JAXIS_Z)
    ALLOCATE(M%CC_REGFACE_JAXIS_Z(IREG))
@@ -28671,6 +28744,7 @@ MAIN_MESH_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          ENDDO
       END SELECT
    ENDDO IBNDINT_LOOP_Z
+   CALL ADD_OBST_REGFACES
    M%CC_NREGFACE_Z(X1AXIS) = IREG
    IF(ALLOCATED(M%CC_REGFACE_KAXIS_Z)) DEALLOCATE(M%CC_REGFACE_KAXIS_Z)
    ALLOCATE(M%CC_REGFACE_KAXIS_Z(IREG))
@@ -28718,7 +28792,12 @@ MAIN_MESH_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             JNFACE = INDXI1(XJAXIS)
             KNFACE = INDXI1(XKAXIS)
 
-            IJKFACE(INFACE,JNFACE,KNFACE,X1AXIS,OZPOS) = 1
+            IW = CC_GRID_GET_CARTESIAN_FACE_WALL(NM,IJK(IAXIS),IJK(JAXIS),IJK(KAXIS),X1AXIS,LOWHIGH)
+            IF (CC_GRID_WALL_IS_THIN_BARRIER(NM,IW)) THEN
+               IJKFACE(INFACE,JNFACE,KNFACE,X1AXIS,OZPOS) = IJKFACE(INFACE,JNFACE,KNFACE,X1AXIS,OZPOS) + 1
+            ELSE
+               IJKFACE(INFACE,JNFACE,KNFACE,X1AXIS,OZPOS) = 1
+            ENDIF
             IJKFACE(INFACE,JNFACE,KNFACE,X1AXIS,ICPOS) = ICC
             IJKFACE(INFACE,JNFACE,KNFACE,X1AXIS,JCPOS) = JCC
             IJKFACE(INFACE,JNFACE,KNFACE,X1AXIS,IFPOS) = IFACE
@@ -28820,6 +28899,11 @@ MAIN_MESH_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       END SELECT
 
       IF(IJKFACE(IIF,JJF,KKF,X1AXIS,OZPOS) < 1) CYCLE GUARD_CUT_CELL_LOOP_1B ! Not an RC_FACE.
+
+      IF (CC_GRID_WALL_IS_THIN_BARRIER(NM,IW)) THEN
+         CALL ADD_THIN_RCFACE
+         CYCLE GUARD_CUT_CELL_LOOP_1B
+      ENDIF
 
       ! None of the following defined RCFACES in block boundaries have been added to RC_FACE before:
       ICC   = IJKFACE(IIF,JJF,KKF,X1AXIS,ICPOS)
@@ -28977,6 +29061,10 @@ MAIN_MESH_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             ! Which face?
             LOWHIGH = CC%FACE_LIST(2,IFACE)
             X1AXIS  = CC%FACE_LIST(3,IFACE)
+
+            ! Faces on a thin OBST were added in the wall cell loop.
+            IW = CC_GRID_GET_CARTESIAN_FACE_WALL(NM,IJK(IAXIS),IJK(JAXIS),IJK(KAXIS),X1AXIS,LOWHIGH)
+            IF (CC_GRID_WALL_IS_THIN_BARRIER(NM,IW)) CYCLE IFC_LOOP
 
             SELECT CASE(X1AXIS)
             CASE(IAXIS)
@@ -29202,14 +29290,20 @@ MAIN_MESH_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             KRLO=MIN(KRLO,M%RC_FACE(IRC)%IJK(KAXIS)) ; KRHI=MAX(KRHI,M%RC_FACE(IRC)%IJK(KAXIS))
          ENDDO
          ALLOCATE(IRCMAP(IRLO:IRHI,JRLO:JRHI,KRLO:KRHI,IAXIS:KAXIS)) ; IRCMAP = 0
+         ! The two entries of a thin OBST face are told apart by their wall cells.
+         ALLOCATE(IRC_WALL(1:M%N_EXTERNAL_WALL_CELLS+M%N_INTERNAL_WALL_CELLS)) ; IRC_WALL = 0
          DO IRC=1,M%CC_NRCFACE_Z
+            IF (CC_GRID_WALL_IS_THIN_BARRIER(NM,M%RC_FACE(IRC)%IWC)) THEN
+               IRC_WALL(M%RC_FACE(IRC)%IWC) = IRC
+               CYCLE
+            ENDIF
             X1AXIS=M%RC_FACE(IRC)%IJK(KAXIS+1)
             I=M%RC_FACE(IRC)%IJK(IAXIS) ; J=M%RC_FACE(IRC)%IJK(JAXIS) ; K=M%RC_FACE(IRC)%IJK(KAXIS)
             IF (IRCMAP(I,J,K,X1AXIS)/=0) THEN
                WRITE(LU_ERR,*) 'GET_GASPHASE_REGRCFACES_DATA: duplicate RCGAS/RC_FACE link, NM=',NM, &
                                ' IFV=',M%RC_FACE(IRCMAP(I,J,K,X1AXIS))%FC,' IRC=',IRC
                STOP_STATUS = SETUP_STOP
-               DEALLOCATE(IRCMAP)
+               DEALLOCATE(IRCMAP,IRC_WALL)
                RETURN
             ENDIF
             IRCMAP(I,J,K,X1AXIS)=IRC
@@ -29222,12 +29316,13 @@ MAIN_MESH_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             K=M%FV%FACE%IJK_FACE(KAXIS,IFV)
             IF (I<IRLO .OR. I>IRHI .OR. J<JRLO .OR. J>JRHI .OR. K<KRLO .OR. K>KRHI) CYCLE
             IRC=IRCMAP(I,J,K,X1AXIS)
+            IF (CC_GRID_WALL_IS_THIN_BARRIER(NM,M%FV%FACE%IWC(IFV))) IRC=IRC_WALL(M%FV%FACE%IWC(IFV))
             IF (IRC<1) CYCLE
             IF (M%FV%FACE%SRC_IRC(IFV)>0 .OR. M%RC_FACE(IRC)%FC>0) THEN
                WRITE(LU_ERR,*) 'GET_GASPHASE_REGRCFACES_DATA: duplicate RCGAS/RC_FACE link, NM=',NM, &
                                ' IFV=',IFV,' IRC=',IRC
                STOP_STATUS = SETUP_STOP
-               DEALLOCATE(IRCMAP)
+               DEALLOCATE(IRCMAP,IRC_WALL)
                RETURN
             ENDIF
             M%FV%FACE%SRC_IRC(IFV) = IRC
@@ -29236,7 +29331,7 @@ MAIN_MESH_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             ! solid state of the two hosts, so let a legacy wall win where it has one.
             IF (M%RC_FACE(IRC)%IWC > 0) M%FV%FACE%IWC(IFV) = M%RC_FACE(IRC)%IWC
          ENDDO
-         DEALLOCATE(IRCMAP)
+         DEALLOCATE(IRCMAP,IRC_WALL)
       ENDIF
       DO IFV=1,M%FV%FACE%N_INT
          IF (M%FV%FACE%FTYPE(IFV)/=CC_FTYPE_RCGAS) CYCLE
@@ -29321,6 +29416,72 @@ IF (DEBUG_MATVEC_DATA) THEN
 ENDIF
 
 RETURN
+
+CONTAINS
+
+SUBROUTINE ADD_OBST_REGFACES
+! Faces normal to X1AXIS on an OBST, with a regular gas cell in front and a cut cell behind: an entry for the regular side.
+! The cut cell is inside the OBST, or it is gas behind a thin OBST and has its own RC face.
+INTEGER :: IWT,SIDE
+TYPE(BOUNDARY_COORD_TYPE), POINTER :: BCT
+DO IWT=N_EXTERNAL_WALL_CELLS+1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+   IF (WALL(IWT)%BOUNDARY_TYPE/=SOLID_BOUNDARY) CYCLE
+   BCT => BOUNDARY_COORD(WALL(IWT)%BC_INDEX)
+   IF (ABS(BCT%IOR)/=X1AXIS) CYCLE
+   IF (CCVAR(BCT%IIG,BCT%JJG,BCT%KKG,CC_CGSC)/=CC_GASPHASE .OR. CCVAR(BCT%IIG,BCT%JJG,BCT%KKG,CC_UNKZ)<=0) CYCLE
+   IF (CCVAR(BCT%II,BCT%JJ,BCT%KK,CC_CGSC)==CC_GASPHASE) CYCLE
+   IREG = IREG+1
+   SIDE = LOW_IND
+   IJKBUFFER(IAXIS:KAXIS,IREG) = (/BCT%IIG,BCT%JJG,BCT%KKG/)
+   IF (BCT%IOR>0) THEN
+      SIDE = HIGH_IND
+      IJKBUFFER(X1AXIS,IREG) = IJKBUFFER(X1AXIS,IREG)-1
+   ENDIF
+   IJKBUFFER(KAXIS+1,IREG) = IWT
+   LOHIBUFF(SIDE,IREG) = .TRUE.
+ENDDO
+END SUBROUTINE ADD_OBST_REGFACES
+
+SUBROUTINE ADD_THIN_RCFACE
+! RC face on a thin OBST, for the side of wall cell IW. No entry when the gas cell there is regular.
+IF (THIN_FACE_PIECE(BC%IIG,BC%JJG,BC%KKG,LOW_IND+HIGH_IND-LOWHIGH_TEST)<1) RETURN
+IRC = IRC+1
+CUT_CELL(ICC)%FACE_LIST(4,IFACE) = IRC
+M%RC_FACE(IRC)%IJK(IAXIS:KAXIS+1) = (/IIF,JJF,KKF,X1AXIS/)
+M%RC_FACE(IRC)%IWC = IW
+CALL SET_THIN_RCFACE_CELL(LOWHIGH_TEST,BC%IIG,BC%JJG,BC%KKG)
+CALL SET_THIN_RCFACE_CELL(LOW_IND+HIGH_IND-LOWHIGH_TEST,II,JJ,KK)
+END SUBROUTINE ADD_THIN_RCFACE
+
+INTEGER FUNCTION THIN_FACE_PIECE(IC,JC,KC,SIDE)
+! Gas piece JCC of cut cell (IC,JC,KC) with the full Cartesian face on side SIDE of the cell, 0 if none. Sets ICC and IFACE.
+INTEGER, INTENT(IN) :: IC,JC,KC,SIDE
+THIN_FACE_PIECE = 0
+IF (CCVAR(IC,JC,KC,CC_CGSC)/=CC_CUTCFE) RETURN
+ICC = CCVAR(IC,JC,KC,CC_IDCC)
+DO JCC=1,CUT_CELL(ICC)%NCELL
+   IF (CUT_CELL(ICC)%UNKZ(JCC)<1) CYCLE
+   DO IFC=1,CUT_CELL(ICC)%CCELEM(1,JCC)
+      IFACE = CUT_CELL(ICC)%CCELEM(IFC+1,JCC)
+      IF (ANY(CUT_CELL(ICC)%FACE_LIST(1:3,IFACE)/=(/CC_FTYPE_RCGAS,SIDE,X1AXIS/))) CYCLE
+      THIN_FACE_PIECE = JCC
+      RETURN
+   ENDDO
+ENDDO
+END FUNCTION THIN_FACE_PIECE
+
+SUBROUTINE SET_THIN_RCFACE_CELL(SIDE,IC,JC,KC)
+! Cell (IC,JC,KC) on side SIDE of RC face IRC.
+INTEGER, INTENT(IN) :: SIDE,IC,JC,KC
+IF (THIN_FACE_PIECE(IC,JC,KC,LOW_IND+HIGH_IND-SIDE)>0) THEN
+   M%RC_FACE(IRC)%XCEN(IAXIS:KAXIS,SIDE) = CUT_CELL(ICC)%XYZCEN(IAXIS:KAXIS,JCC)
+   M%RC_FACE(IRC)%CELL_LIST(IAXIS:KAXIS+1,SIDE) = (/CC_FTYPE_CFGAS,ICC,JCC,IFC/)
+ELSE
+   M%RC_FACE(IRC)%XCEN(IAXIS:KAXIS,SIDE) = (/XCELL(IC),YCELL(JC),ZCELL(KC)/)
+   M%RC_FACE(IRC)%CELL_LIST(IAXIS:KAXIS+1,SIDE) = (/CC_FTYPE_RGGAS,IC,JC,KC/)
+ENDIF
+END SUBROUTINE SET_THIN_RCFACE_CELL
+
 END SUBROUTINE GET_GASPHASE_REGRCFACES_DATA
 
 
@@ -30386,7 +30547,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       ! The zone sum in DIVERGENCE_PART_1 ran before this face integral was written.
       IF (N_ZONE>0) THEN
          IPZ=MFV%PRESSURE_ZONE(I,J,K)
-         IF (IPZ>=1 .AND. IPZ<=N_ZONE) THEN
+         IF (IPZ>=1 .AND. IPZ<=N_ZONE .AND. MFV%INTERPOLATED_MESH(I,J,K)==0) THEN
             IF (.NOT.MFV%CELL(MFV%CELL_INDEX(I,J,K))%SOLID) &
                DSUM(IPZ)=DSUM(IPZ)+MFV%DX(I)*MFV%DY(J)*MFV%DZ(K)*(TH_DIV(IS)-DPOLD)
          ENDIF
@@ -30424,7 +30585,8 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       ! Same zone-sum correction for a cut-cell host the regular row skipped.
       IF (N_ZONE>0) THEN
          IPZ=MFV%PRESSURE_ZONE(I,J,K)
-         IF (IPZ>=1 .AND. IPZ<=N_ZONE) DSUM(IPZ)=DSUM(IPZ)+VOL*(DIVVOL/VOL-DPOLD)
+         IF (IPZ>=1 .AND. IPZ<=N_ZONE .AND. MFV%INTERPOLATED_MESH(I,J,K)==0) &
+            DSUM(IPZ)=DSUM(IPZ)+VOL*(DIVVOL/VOL-DPOLD)
       ENDIF
       MFV%WORK1(I,J,K)=RTRMVOL/VOL
    ENDDO
@@ -30615,6 +30777,8 @@ TYPE(MESH_TYPE), POINTER :: MFV
 MFV=>MESHES(NM)
 BIJ=0._EB
 IF (IF_<1) RETURN
+! A thin obstruction separates the cells on its two sides.
+IF (CC_GRID_WALL_IS_THIN_BARRIER(NM,MFV%FV%FACE%IWC(IF_))) RETURN
 SELECT CASE(MFV%FV%FACE%FTYPE(IF_))
 CASE(CC_FTYPE_RCGAS)
    IRC=MFV%FV%FACE%SRC_IRC(IF_)
@@ -31161,11 +31325,12 @@ TYPE(MESH_TYPE), POINTER :: M
 TYPE(CC_FV_TYPE), POINTER :: FV
 INTEGER, ALLOCATABLE, DIMENSION(:,:) :: FACE_LIST,FACELAUX
 REAL(EB), ALLOCATABLE,DIMENSION(:)   :: FACE_AREA,FACEARAUX
-! Global link list, the same on every process, sorted by GR(1:4) = axis and centroid in micrometres. GI: 1 type
+! Global link list, the same on every process, sorted by GR(1:4) = axis and centroid in whole micrometres. GI: 1 type
 ! (CC_FTYPE_CFGAS or RGGAS), 2 owner mesh, 3:5 ICF,JCF,0 or I,J,K there, 6 id, 7 group (founder id, 0 = unlinked),
-! 8 piece 1 of the same cut face. GR: 5:7 piece-1 centroid, 8 area, 9 slot area. REC: this process's records
-! (see ADD_LINK_REC).
+! 8 piece 1 of the same cut face. GR: 5:7 centroid of piece 1 or of the Cartesian face, not rounded, 8 area, 9 slot
+! area. REC: this process's records (see ADD_LINK_REC).
 INTEGER, PARAMETER :: NFR=11
+REAL(EB), PARAMETER :: KEY_TOL=1.E-3_EB ! Micrometres. Two meshes compute the centroid of a face they share within it.
 INTEGER, ALLOCATABLE, DIMENSION(:,:) :: GI
 REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: GR,REC
 TYPE GUARD_HELD_TYPE
@@ -31176,8 +31341,8 @@ TYPE(GUARD_HELD_TYPE), ALLOCATABLE :: GH(:)
 SIZE_FACE = 20; ALLOCATE(FACE_LIST(4,SIZE_FACE),FACE_AREA(SIZE_FACE),REC(NFR,64))
 NREC = 0
 ! The domain's bounds as keys. A target beyond them is a guard face across a periodic boundary.
-DOM_LO = ANINT((/XS_MIN,YS_MIN,ZS_MIN/)*1.E6_EB)
-DOM_HI = ANINT((/XF_MAX,YF_MAX,ZF_MAX/)*1.E6_EB)
+DOM_LO = (/XS_MIN,YS_MIN,ZS_MIN/)*1.E6_EB
+DOM_HI = (/XF_MAX,YF_MAX,ZF_MAX/)*1.E6_EB
 
 ! Define Face Linking:
 ! Important approximation: As we do not compute cut-face volumes from the computational geometry engine (4 times cost),
@@ -31319,12 +31484,13 @@ SUBROUTINE ALLOC_LINK_STORAGE
   M%LNK_PIECE = ROWP(1:NP)
   DEALLOCATE(ROWC,ROWP)
 
-  ! Allocate UN_ULNK: the linked faces, then the interpolated-boundary wall cells (CC_RESTORE_UVW_UNLINKED's order).
+  ! Allocate UN_ULNK: the linked faces, then the wall cells that face another mesh (CC_RESTORE_UVW_UNLINKED's order).
+  ! A wall cell covered by an OBST counts too, because it becomes an interpolated boundary when the OBST is removed.
   COUNT = NC+NP
   DO IW=1,M%N_EXTERNAL_WALL_CELLS
-     WC=>M%WALL(IW)
-     IF (WC%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) CYCLE
      EWC=>M%EXTERNAL_WALL(IW)
+     IF (EWC%NOM==0) CYCLE
+     WC=>M%WALL(IW)
      BC =>M%BOUNDARY_COORD(WC%BC_INDEX)
      I  = BC%II; J = BC%JJ; K = BC%KK; X1AXIS = ABS(BC%IOR)
      SELECT CASE(BC%IOR)
@@ -31372,8 +31538,9 @@ END FUNCTION L2_FACE_IS_GUARD
 LOGICAL FUNCTION L2_NBR_SKIP(AX,IDX,II,JJ,KK)
 ! Out of 1:BAR is skipped, except the first conforming interpolated guard at L2. The boundary is that of the cell beside
 ! face II,JJ,KK in the mesh: index 0 on the face's own axis is the low plane of the mesh, the cell beside it is 1.
+! A face across a thin OBST is skipped too.
 INTEGER, INTENT(IN) :: AX,IDX,II,JJ,KK
-INTEGER :: ILO,IHI,IC,IW,IOR
+INTEGER :: ILO,IHI,IC,IW,IOR,S,SIDE,IJK(IAXIS:KAXIS)
 L2_NBR_SKIP = .TRUE.
 IF (AX==IAXIS) THEN
    ILO = 1
@@ -31387,6 +31554,15 @@ ELSE
 ENDIF
 IF (IDX>=ILO .AND. IDX<=IHI) THEN
    L2_NBR_SKIP = .FALSE.
+   ! The thin OBST is on the side toward IDX of one of the two cells of face (II,JJ,KK).
+   IJK = (/II,JJ,KK/)
+   SIDE = HIGH_IND
+   IF (IDX<IJK(AX)) SIDE = LOW_IND
+   DO S=LOW_IND,HIGH_IND
+      IW = CC_GRID_GET_CARTESIAN_FACE_WALL(NM,IJK(IAXIS),IJK(JAXIS),IJK(KAXIS),AX,SIDE)
+      IF (CC_GRID_WALL_IS_THIN_BARRIER(NM,IW)) L2_NBR_SKIP = .TRUE.
+      IJK(X1AXIS) = IJK(X1AXIS)+1
+   ENDDO
    RETURN
 ENDIF
 IF (IDX/=0 .AND. IDX/=IHI+1) RETURN
@@ -31734,7 +31910,8 @@ SUBROUTINE L2G_BUILD
 INTEGER :: N,NA,G
 INTEGER, ALLOCATABLE :: ORD(:)
 REAL(EB), ALLOCATABLE :: R(:,:),RA(:,:)
-ALLOCATE(R(14,64))
+REAL(EB) :: K4(4)
+ALLOCATE(R(17,64))
 N = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M => MESHES(NM)
@@ -31745,22 +31922,23 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       DO JCF=1,CF%NFACE
          IF (N==SIZE(R,2)) CALL LGROW(R)
          N = N+1
-         R(1:4,N) = PIECE_KEY(CF,JCF)
+         K4 = PIECE_KEY(CF,JCF)
+         R(1:4,N) = ANINT(K4)
          R(5:8,N) = (/REAL(NM,EB),REAL(ICF,EB),REAL(JCF,EB),MERGE(1._EB,0._EB,CC_FV_UNKF_CF(NM,ICF,JCF)>0)/)
          R(9:14,N) = (/PIECE_KEY(CF,1),CF%AREA(JCF), &
                        SLOT_ACRT(CF%IJK(IAXIS),CF%IJK(JAXIS),CF%IJK(KAXIS),CF%IJK(KAXIS+1))/)
+         R(15:17,N) = K4(2:4)
       ENDDO
    ENDDO
 ENDDO
-CALL L2G_GATHER(14,R,N,RA,NA)
+CALL L2G_GATHER(17,R,N,RA,NA)
 CALL KEY_SORT(RA,5,NA,ORD)
 ALLOCATE(GI(8,MAX(1,NA)),GR(9,MAX(1,NA)))
 GN = 0
 DO N=1,NA
    G = ORD(N)
-   IF (GN>0) THEN
-      IF (KEY_CMP(GR(1:4,GN),RA(1:4,G))==0) CYCLE
-   ENDIF
+   K4 = (/RA(1,G),RA(15:17,G)/)
+   IF (L2G_FIND(K4)>0) CYCLE
    GN = GN+1
    GR(:,GN) = (/RA(1:4,G),RA(10:12,G),RA(13:14,G)/)
    GI(:,GN) = (/CC_FTYPE_CFGAS,NINT(RA(5:7,G)),0,GN,0,0/)
@@ -31786,29 +31964,60 @@ ENDDO
 END SUBROUTINE L2G_TO_MESH
 
 SUBROUTINE RECORD_L2_PICK
-! Largest area wins. Equal area: the candidate nearest the piece (keys in micrometres: the distance is exact), then
-! the one along the lower axis, then the smaller key. A mirror (x->-x, ...) keeps all but the last test, which only
-! separates the two sides of a piece symmetric in itself.
-INTEGER :: ICAND,BEST,AX,AXB
-REAL(EB) :: KP(4),KT(4),KB(4),D2,D2B
-KP = PIECE_KEY(CF,JCF)
+! Largest area wins. Equal area: the candidate nearest the piece, then the one along the lower axis, then the low
+! side. Areas and distances that differ by round-off are equal, so a piece picks the same face on one mesh and on
+! several. A mirror (x->-x, ...) keeps all but the last test, which only separates the two sides of a piece symmetric
+! in itself.
+REAL(EB), PARAMETER :: AREA_TOL=1.E-6_EB,DIST_TOL=2._EB ! Relative area; distance in micrometres.
+INTEGER :: ICAND,BEST,SLOT,SLOT_BEST,DIJK(IAXIS:KAXIS)
+REAL(EB) :: AREA_MAX,DIST_MIN,DIST(COUNT)
+AREA_MAX = 0._EB
 DO ICAND=1,COUNT
-   KT = TARGET_KEY(ICAND)
-   D2 = SUM((KT-KP)**2)
-   AX = MAXLOC(ABS(FACE_LIST(2:4,ICAND)-(/I,J,K/)),DIM=1)
-   IF (ICAND>1) THEN
-      IF (FACE_AREA(ICAND)<FACE_AREA(BEST)) CYCLE
-      IF (FACE_AREA(ICAND)==FACE_AREA(BEST)) THEN
-         IF (D2>D2B .OR. (D2==D2B .AND. (AX>AXB .OR. (AX==AXB .AND. KEY_CMP(KT,KB)>=0)))) CYCLE
-      ENDIF
-   ENDIF
-   BEST = ICAND
-   D2B = D2
-   AXB = AX
-   KB = KT
+   DIST(ICAND) = -1._EB
+   IF (L2_TARGET_IN_OBST(ICAND)) CYCLE
+   DIST(ICAND) = NORM2(TARGET_KEY(ICAND)-PIECE_KEY(CF,JCF))
+   AREA_MAX = MAX(AREA_MAX,FACE_AREA(ICAND))
 ENDDO
-CALL ADD_LINK_REC(0,BEST)
+DIST_MIN = HUGE(1._EB)
+DO ICAND=1,COUNT
+   IF (FACE_AREA(ICAND)<(1._EB-AREA_TOL)*AREA_MAX) DIST(ICAND) = -1._EB
+   IF (DIST(ICAND)>=0._EB) DIST_MIN = MIN(DIST_MIN,DIST(ICAND))
+ENDDO
+BEST = 0
+SLOT_BEST = HUGE(1)
+DO ICAND=1,COUNT
+   IF (DIST(ICAND)<0._EB .OR. DIST(ICAND)>DIST_MIN+DIST_TOL) CYCLE
+   DIJK = FACE_LIST(2:4,ICAND)-(/I,J,K/)
+   SLOT = 2*MAXLOC(ABS(DIJK),DIM=1)
+   IF (SUM(DIJK)<0) SLOT = SLOT-1
+   IF (SLOT>=SLOT_BEST) CYCLE
+   SLOT_BEST = SLOT
+   BEST = ICAND
+ENDDO
+IF (BEST>0) CALL ADD_LINK_REC(0,BEST)
 END SUBROUTINE RECORD_L2_PICK
+
+LOGICAL FUNCTION L2_TARGET_IN_OBST(IC)
+! True when candidate IC of FACE_LIST lies in or on an OBST, thick or thin: no gas piece is linked to it.
+INTEGER, INTENT(IN) :: IC
+INTEGER :: S,NOM,IJK(IAXIS:KAXIS),IJKO(IAXIS:KAXIS)
+L2_TARGET_IN_OBST = .FALSE.
+IJK = FACE_LIST(2:4,IC)
+DO S=LOW_IND,HIGH_IND
+   NOM = NM
+   IJKO = IJK
+   ! A cell past the mesh edge is looked up in the mesh that holds it.
+   IF (ANY(IJK<1) .OR. ANY(IJK>(/M%IBAR,M%JBAR,M%KBAR/))) CALL SEARCH_OTHER_MESHES(M%XC(IJK(IAXIS)), &
+      M%YC(IJK(JAXIS)),M%ZC(IJK(KAXIS)),NOM,IJKO(IAXIS),IJKO(JAXIS),IJKO(KAXIS))
+   IF (NOM>0) THEN
+      IF (CC_GRID_CARTESIAN_HOST_IS_SOLID(NOM,IJKO(IAXIS),IJKO(JAXIS),IJKO(KAXIS))) L2_TARGET_IN_OBST = .TRUE.
+      ! A wall cell on the face between two gas cells is on a thin OBST.
+      IF (CC_GRID_GET_CARTESIAN_FACE_WALL(NOM,IJKO(IAXIS),IJKO(JAXIS),IJKO(KAXIS),X1AXIS,LOW_IND+HIGH_IND-S) > &
+          MESHES(NOM)%N_EXTERNAL_WALL_CELLS) L2_TARGET_IN_OBST = .TRUE.
+   ENDIF
+   IJK(X1AXIS) = IJK(X1AXIS)+1
+ENDDO
+END FUNCTION L2_TARGET_IN_OBST
 
 SUBROUTINE FORCE_UNLINKED_FACES
 ! A piece still unlinked records its neighbour along its normal on each side the mesh holds: a cut face, else a gas
@@ -31837,6 +32046,7 @@ DO ICF=1,M%N_CUTFACE_MESH
          ELSE
             CYCLE
          ENDIF
+         IF (L2_TARGET_IN_OBST(1)) CYCLE
          CALL ADD_LINK_REC((S+3)/2,1)
       ENDDO
    ENDDO
@@ -31844,16 +32054,21 @@ ENDDO
 END SUBROUTINE FORCE_UNLINKED_FACES
 
 SUBROUTINE ADD_LINK_REC(SIDE,IC)
-! Record of piece (ICF,JCF): 1:4 its key, 5 side (0 pick, 1 low, 2 high), 6 mesh, 7 target type (candidate IC),
-! 8:10 target centroid, 11 target slot area. A target across a periodic boundary is named by its image in the domain,
-! as the mesh that holds it names it.
+! Record of piece (ICF,JCF): 1:4 its key in the list, 5 side (0 pick, 1 low, 2 high), 6 mesh, 7 target type
+! (candidate IC), 8:10 target centroid, not rounded, 11 target slot area. A target across a periodic boundary is named
+! by its image in the domain, as the mesh that holds it names it.
 INTEGER, INTENT(IN) :: SIDE,IC
-REAL(EB) :: K4(4)
+INTEGER :: G
+REAL(EB) :: KP(4),K4(4)
 IF (NREC==SIZE(REC,2)) CALL LGROW(REC)
 NREC = NREC+1
+KP = PIECE_KEY(CF,JCF)
+G = L2G_FIND(KP)
+KP = ANINT(KP)
+IF (G>0) KP = GR(1:4,G)
 K4 = TARGET_KEY(IC)
-K4(2:4) = K4(2:4)+MERGE(DOM_HI-DOM_LO,0._EB,K4(2:4)<DOM_LO)-MERGE(DOM_HI-DOM_LO,0._EB,K4(2:4)>DOM_HI)
-REC(:,NREC) = (/PIECE_KEY(CF,JCF),REAL(SIDE,EB),REAL(NM,EB),REAL(FACE_LIST(1,IC),EB),K4(2:4), &
+K4(2:4) = K4(2:4)+MERGE(DOM_HI-DOM_LO,0._EB,K4(2:4)<DOM_LO-KEY_TOL)-MERGE(DOM_HI-DOM_LO,0._EB,K4(2:4)>DOM_HI+KEY_TOL)
+REC(:,NREC) = (/KP,REAL(SIDE,EB),REAL(NM,EB),REAL(FACE_LIST(1,IC),EB),K4(2:4), &
                 SLOT_ACRT(FACE_LIST(2,IC),FACE_LIST(3,IC),FACE_LIST(4,IC),X1AXIS)/)
 END SUBROUTINE ADD_LINK_REC
 
@@ -31962,7 +32177,7 @@ SUBROUTINE L2G_ADD_TARGETS(RD,ND)
 ! Cartesian faces met for the first time join the list, unlinked, owner unknown until L2G_STORE.
 INTEGER, INTENT(IN) :: ND
 REAL(EB), INTENT(IN) :: RD(:,:)
-INTEGER :: N,NN,G
+INTEGER :: N,NN,G,GN_OLD
 INTEGER, ALLOCATABLE :: ORD(:),GI2(:,:)
 REAL(EB), ALLOCATABLE :: GR2(:,:)
 REAL(EB) :: K4(4)
@@ -31976,18 +32191,20 @@ DO N=1,ND
    IF (L2G_FIND(K4)>0) CYCLE
    NN = NN+1
    GIDMAX = GIDMAX+1
-   GR2(:,NN) = (/K4,0._EB,0._EB,0._EB,RD(11,N),RD(11,N)/)
+   GR2(:,NN) = (/ANINT(K4),K4(2:4),RD(11,N),RD(11,N)/)
    GI2(:,NN) = (/CC_FTYPE_RGGAS,0,0,0,0,GIDMAX,0,0/)
 ENDDO
 IF (NN==GN) RETURN
 CALL KEY_SORT(GR2,4,NN,ORD)
 DEALLOCATE(GI,GR)
 ALLOCATE(GI(8,NN),GR(9,NN))
+GN_OLD = GN
 GN = 0
 DO N=1,NN
    G = ORD(N)
-   IF (GN>0) THEN
-      IF (KEY_CMP(GR(1:4,GN),GR2(1:4,G))==0) CYCLE
+   IF (G>GN_OLD) THEN
+      K4 = (/GR2(1,G),GR2(5:7,G)/)
+      IF (L2G_FIND(K4)>0) CYCLE
    ENDIF
    GN = GN+1
    GI(:,GN) = GI2(:,G)
@@ -32189,17 +32406,36 @@ CALL MPI_ALLGATHERV(SR,NF*NS,MPI_DOUBLE_PRECISION,RA,CNT,DSP,MPI_DOUBLE_PRECISIO
 END SUBROUTINE L2G_GATHER
 
 INTEGER FUNCTION L2G_FIND(K4)
-! List index of key K4, 0 if absent.
+! List index of the face with axis and centroid K4, 0 if absent. Round-off decides how a coordinate halfway between two
+! whole micrometres is rounded, so such a coordinate is looked up both ways.
+REAL(EB), INTENT(IN) :: K4(4)
+INTEGER :: DI,DJ,DK
+REAL(EB) :: KL(4),KH(4),KEY(4)
+KL = ANINT(K4-KEY_TOL)
+KH = ANINT(K4+KEY_TOL)
+DO DK=0,NINT(KH(4)-KL(4))
+   DO DJ=0,NINT(KH(3)-KL(3))
+      DO DI=0,NINT(KH(2)-KL(2))
+         KEY = KL+REAL((/0,DI,DJ,DK/),EB)
+         L2G_FIND = L2G_FIND_KEY(KEY)
+         IF (L2G_FIND>0) RETURN
+      ENDDO
+   ENDDO
+ENDDO
+END FUNCTION L2G_FIND
+
+INTEGER FUNCTION L2G_FIND_KEY(K4)
+! List index of key K4, in whole micrometres, 0 if absent.
 REAL(EB), INTENT(IN) :: K4(4)
 INTEGER :: LO,HI,MID,C
-L2G_FIND = 0
+L2G_FIND_KEY = 0
 LO = 1
 HI = GN
 DO WHILE (LO<=HI)
    MID = (LO+HI)/2
    C = KEY_CMP(GR(1:4,MID),K4)
    IF (C==0) THEN
-      L2G_FIND = MID
+      L2G_FIND_KEY = MID
       RETURN
    ENDIF
    IF (C<0) THEN
@@ -32208,14 +32444,14 @@ DO WHILE (LO<=HI)
       HI = MID-1
    ENDIF
 ENDDO
-END FUNCTION L2G_FIND
+END FUNCTION L2G_FIND_KEY
 
 FUNCTION PIECE_KEY(C,JC) RESULT(K4)
 ! Axis and centroid of cut piece JC, in micrometres.
 TYPE(CC_CUTFACE_TYPE), INTENT(IN) :: C
 INTEGER, INTENT(IN) :: JC
 REAL(EB) :: K4(4)
-K4 = (/REAL(C%IJK(KAXIS+1),EB),ANINT(C%XYZCEN(IAXIS:KAXIS,JC)*1.E6_EB)/)
+K4 = (/REAL(C%IJK(KAXIS+1),EB),C%XYZCEN(IAXIS:KAXIS,JC)*1.E6_EB/)
 END FUNCTION PIECE_KEY
 
 FUNCTION CART_KEY(AX,TI,TJ,TK) RESULT(K4)
@@ -32226,7 +32462,7 @@ K4 = (/REAL(AX,EB),M%XC(TI),M%YC(TJ),M%ZC(TK)/)
 IF (AX==IAXIS) K4(2) = M%X(TI)
 IF (AX==JAXIS) K4(3) = M%Y(TJ)
 IF (AX==KAXIS) K4(4) = M%Z(TK)
-K4(2:4) = ANINT(K4(2:4)*1.E6_EB)
+K4(2:4) = K4(2:4)*1.E6_EB
 END FUNCTION CART_KEY
 
 FUNCTION TARGET_KEY(IC) RESULT(K4)

@@ -30,6 +30,12 @@ CHARACTER(80) :: TCFORM
 LOGICAL :: DRY,FROM_BNDF=.FALSE.
 INTEGER, PARAMETER :: FIRE_ARRIVAL_INDEX=90
 REAL(FB), PARAMETER :: FIRE_ARRIVAL_LIMIT=9.E5_FB ! Arrival times below the unburned-cell placeholder
+REAL(FB), ALLOCATABLE, DIMENSION(:,:) :: SLCF_MIN_CACHE,SLCF_MAX_CACHE
+LOGICAL,  ALLOCATABLE, DIMENSION(:,:) :: SLCF_BOUND_INIT
+REAL(FB), ALLOCATABLE, DIMENSION(:,:) :: BNDF_MIN_CACHE,BNDF_MAX_CACHE
+LOGICAL,  ALLOCATABLE, DIMENSION(:,:) :: BNDF_BOUND_INIT
+REAL(FB), ALLOCATABLE, DIMENSION(:,:) :: BNDG_MIN_CACHE,BNDG_MAX_CACHE
+LOGICAL,  ALLOCATABLE, DIMENSION(:,:) :: BNDG_BOUND_INIT
 
 PUBLIC ASSIGN_FILE_NAMES,INITIALIZE_GLOBAL_DUMPS,INITIALIZE_MESH_DUMPS,WRITE_STATUS_FILES, &
        TIMINGS,FLUSH_GLOBAL_BUFFERS,READ_RESTART,WRITE_DIAGNOSTICS, &
@@ -325,17 +331,26 @@ ALLOCATE(FN_ISOF2(N_ISOF,NMESHES))
 ALLOCATE(LU_ISOF2(N_ISOF,NMESHES))
 ALLOCATE(FN_SLCF(3*N_SLCF_MAX,NMESHES))
 ALLOCATE(LU_SLCF(3*N_SLCF_MAX,NMESHES))
+ALLOCATE(SLCF_MIN_CACHE(N_SLCF_MAX,NMESHES))  ; SLCF_MIN_CACHE  = 0._FB
+ALLOCATE(SLCF_MAX_CACHE(N_SLCF_MAX,NMESHES))  ; SLCF_MAX_CACHE  = 0._FB
+ALLOCATE(SLCF_BOUND_INIT(N_SLCF_MAX,NMESHES)) ; SLCF_BOUND_INIT = .FALSE.
 ALLOCATE(FN_SLCF_GEOM(N_SLCF_MAX,NMESHES))
 ALLOCATE(LU_SLCF_GEOM(N_SLCF_MAX,NMESHES))
 ALLOCATE(FN_GEOM(2)) ! later each geometry group may have a separate file
 ALLOCATE(LU_GEOM(2))
 ALLOCATE(FN_BNDF(2*N_BNDF,NMESHES))
 ALLOCATE(LU_BNDF(2*N_BNDF,NMESHES))
+ALLOCATE(BNDF_MIN_CACHE(N_BNDF,NMESHES))  ; BNDF_MIN_CACHE  = 0._FB
+ALLOCATE(BNDF_MAX_CACHE(N_BNDF,NMESHES))  ; BNDF_MAX_CACHE  = 0._FB
+ALLOCATE(BNDF_BOUND_INIT(N_BNDF,NMESHES)) ; BNDF_BOUND_INIT = .FALSE.
 IF (CC_IBM) THEN
    ALLOCATE(FN_CFACE_GEOM(NMESHES))
    ALLOCATE(LU_CFACE_GEOM(NMESHES))
    ALLOCATE(FN_BNDG(2*N_BNDF,NMESHES))
    ALLOCATE(LU_BNDG(2*N_BNDF,NMESHES))
+   ALLOCATE(BNDG_MIN_CACHE(N_BNDF,NMESHES))  ; BNDG_MIN_CACHE  = 0._FB
+   ALLOCATE(BNDG_MAX_CACHE(N_BNDF,NMESHES))  ; BNDG_MAX_CACHE  = 0._FB
+   ALLOCATE(BNDG_BOUND_INIT(N_BNDF,NMESHES)) ; BNDG_BOUND_INIT = .FALSE.
 ENDIF
 IF (N_RADF_MAX>0) THEN
    ALLOCATE(FN_RADF(N_RADF_MAX,NMESHES))
@@ -2762,6 +2777,7 @@ TYPE(SPECIES_MIXTURE_TYPE),POINTER :: SM
 TYPE(PROPERTY_TYPE), POINTER :: PY
 TYPE(ISOSURFACE_FILE_TYPE), POINTER :: IS
 TYPE(BOUNDARY_FILE_TYPE), POINTER :: BF
+TYPE(VENTS_TYPE), POINTER :: VT
 TYPE(DEVICE_TYPE), POINTER :: DV
 TYPE(SLICE_TYPE), POINTER :: SL
 TYPE(MATERIAL_TYPE),POINTER :: ML
@@ -3416,6 +3432,22 @@ PROPERTY_LOOP: DO N=1,N_PROP
    WRITE(LU_OUTPUT,'(A,A   )') '     Smokeview ID                ', TRIM(PY%SMOKEVIEW_ID(1))
 ENDDO PROPERTY_LOOP
 
+! Report the eddy shape in principal-stress coordinates for each turbulent vent section.
+
+IF (SYNTHETIC_EDDY_METHOD) THEN
+   WRITE(LU_OUTPUT,'(//A/)') ' Synthetic Eddy Method'
+   DO NM=1,NMESHES
+      M => MESHES(NM)
+      DO N=1,M%N_VENT
+         VT => M%VENTS(N)
+         IF (VT%N_EDDY==0) CYCLE
+         WRITE(LU_OUTPUT,'(A,I0,2A)') '    Mesh ',NM,', VENT: ',TRIM(VT%ID)
+         WRITE(LU_OUTPUT,'(A,ES13.5)') '    EDDY_GAMMA2: ',VT%EDDY_GAMMA2
+         WRITE(LU_OUTPUT,'(A,3ES13.5)') '    Principal eddy lengths (m): ',VT%L_EDDY
+      ENDDO
+   ENDDO
+ENDIF
+
 ! Write out maximum and minimum density and temperature
 
 WRITE(LU_OUTPUT,'(//A/)')       ' Cut-off Density and Temperature'
@@ -3502,6 +3534,32 @@ WRITE_RADIATION: IF (RADIATION .AND. ALLOCATED(RSA)) THEN
    WRITE(LU_OUTPUT,'(A,I4)')   '   Number of control angles ', NUMBER_RADIATION_ANGLES
    WRITE(LU_OUTPUT,'(A,I4)')   '   Time step increment      ', TIME_STEP_INCREMENT
    WRITE(LU_OUTPUT,'(A,I4)')   '   Angle increment          ', ANGLE_INCREMENT
+   IF (ALLOW_RANDOM_RADIATION_ROTATION) THEN
+      WRITE(LU_OUTPUT,'(A)')   '   Random rotation            on'
+   ELSE
+      WRITE(LU_OUTPUT,'(A)')   '   Random rotation            off'
+   ENDIF
+   SELECT CASE (RAD_DIFF_SCHEME)
+      CASE (1) ; WRITE(LU_OUTPUT,'(A)') '   Spatial differencing       STEP'
+      CASE (2) ; WRITE(LU_OUTPUT,'(A)') '   Spatial differencing       DIAMOND'
+      CASE (3) ; WRITE(LU_OUTPUT,'(A)') '   Spatial differencing       EXPONENTIAL'
+   END SELECT
+   IF (RADIATION_AVERAGE .AND. RADIATION_SMOOTHING_TIME>0._EB) THEN
+      WRITE(LU_OUTPUT,'(A,ES9.2,A)') '   Running average            EXPONENTIAL, smoothing time ', &
+                                     RADIATION_SMOOTHING_TIME*TIME_SHRINK_FACTOR,' s'
+   ELSEIF (RADIATION_AVERAGE) THEN
+      WRITE(LU_OUTPUT,'(A,F8.5)') '   Running average            EXPONENTIAL, smoothing factor ',RADIATION_SMOOTHING_FACTOR
+   ELSE
+      WRITE(LU_OUTPUT,'(3A)')  '   Running average            off (',TRIM(RADIATION_AVERAGE_OFF_REASON),')'
+   ENDIF
+   IF (RADIATION_AVERAGE .AND. DYNAMIC_RAD_AVERAGE) &
+      WRITE(LU_OUTPUT,'(A,F6.3,A)') '   Dynamic smoothing          on, delta ',DYNAMIC_RAD_AVERAGE_DELTA, &
+                                    ' (band on the averaged total emission, restart floor; CHID_rad_tau.csv)'
+   IF (KBA_SWEEP) THEN
+      WRITE(LU_OUTPUT,'(A)')   '   KBA sweep                  on'
+   ELSE
+      WRITE(LU_OUTPUT,'(3A)')  '   KBA sweep                  off (',TRIM(KBA_SWEEP_OFF_REASON),')'
+   ENDIF
    IF (CYLINDRICAL .OR. .NOT.TWO_D) THEN
       WRITE(LU_OUTPUT,'(A)')   '   Theta band N_phi   Solid angle'
    ELSE
@@ -3603,6 +3661,15 @@ WRITE(LU_CORE(NM)) RHO
 WRITE(LU_CORE(NM)) TMP
 WRITE(LU_CORE(NM)) Q
 WRITE(LU_CORE(NM)) QR
+! Radiation running average: a record saying whether the average was on and whether the mean G follows, written either
+! way so that a restart can continue, start again, or skip the average.
+WRITE(LU_CORE(NM)) RADIATION_AVERAGE,ALLOCATED(MESHES(NM)%UII_MEAN)
+IF (RADIATION_AVERAGE) THEN
+   WRITE(LU_CORE(NM)) RADIATION_SMOOTHING_FACTOR,RADIATION_SMOOTHING_TIME,DYNAMIC_RAD_AVERAGE,DYNAMIC_RAD_AVERAGE_DELTA
+   WRITE(LU_CORE(NM)) MESHES(NM)%RAD_AVG_DURATION,MESHES(NM)%RAD_AVG_TIME,RAD_DYNAMIC_E_MEAN,RAD_DYNAMIC_VAR
+   IF (ALLOCATED(MESHES(NM)%UII_MEAN)) WRITE(LU_CORE(NM)) MESHES(NM)%UII_MEAN
+   IF (ALLOCATED(MESHES(NM)%UIID_MEAN)) WRITE(LU_CORE(NM)) MESHES(NM)%UIID_MEAN   ! band models (same input on restart)
+ENDIF
 WRITE(LU_CORE(NM)) CHI_R
 WRITE(LU_CORE(NM)) UII
 IF (RADIATION) WRITE(LU_CORE(NM)) UIID
@@ -3749,12 +3816,13 @@ SUBROUTINE READ_RESTART(T,DT,NM)
 
 USE COMP_FUNCTIONS, ONLY: SHUTDOWN
 USE CC_SCALARS, ONLY: CC_O3E_READ_RESTART
+USE RADCONS, ONLY: WIDE_BAND_MODEL,WSGG_MODEL
 USE MEMORY_FUNCTIONS, ONLY: REALLOCATE,PACK_PARTICLE,PACK_WALL,PACK_THIN_WALL,PACK_CFACE,ALLOCATE_STORAGE
 REAL(EB), INTENT(OUT) :: T,DT
-REAL(EB) :: STIME
+REAL(EB) :: STIME,RAD_SMOOTHING_FACTOR,RAD_SMOOTHING_TIME,RAD_DYNAMIC_DELTA
 INTEGER :: NOM,N,N_T_E_MAX,IP,CLASS_INDEX,IW,ITW,SURF_INDEX,ICF,RC,IC,LC
 INTEGER, INTENT(IN) :: NM
-LOGICAL :: EX
+LOGICAL :: EX,RAD_AVG_IN_FILE,RAD_HISTORY,RAD_DYNAMIC
 CHARACTER(MESSAGE_LENGTH) :: MESSAGE
 TYPE(OMESH_TYPE), POINTER :: M2
 TYPE(DUCT_TYPE), POINTER :: DU
@@ -3796,6 +3864,35 @@ READ(LU_RESTART(NM))  RHO
 READ(LU_RESTART(NM))  TMP
 READ(LU_RESTART(NM))  Q
 READ(LU_RESTART(NM))  QR
+! Radiation running average. If the restart file has no average, it starts again at the restart time (the clock is set
+! once T is known, below). If the file has an average but the average is now off, its records are skipped.
+READ(LU_RESTART(NM)) RAD_AVG_IN_FILE,RAD_HISTORY
+IF (RAD_AVG_IN_FILE .AND. .NOT.RADIATION_AVERAGE) THEN
+   READ(LU_RESTART(NM))  ! filter settings
+   READ(LU_RESTART(NM))  ! averaging time
+   IF (RAD_HISTORY) READ(LU_RESTART(NM))   ! mean G
+ELSEIF (.NOT.RAD_AVG_IN_FILE .AND. RADIATION_AVERAGE) THEN
+   IF (NM==1) WRITE(LU_ERR,'(A)') 'WARNING: The restart file has no radiation running average. It starts again at '//&
+                                  'the restart time.'
+ELSEIF (RAD_AVG_IN_FILE) THEN
+   READ(LU_RESTART(NM)) RAD_SMOOTHING_FACTOR,RAD_SMOOTHING_TIME,RAD_DYNAMIC,RAD_DYNAMIC_DELTA
+   IF (RAD_SMOOTHING_FACTOR/=RADIATION_SMOOTHING_FACTOR .OR. &
+       RAD_SMOOTHING_TIME/=RADIATION_SMOOTHING_TIME .OR. (RAD_DYNAMIC.NEQV.DYNAMIC_RAD_AVERAGE) .OR. &
+       (DYNAMIC_RAD_AVERAGE .AND. RAD_DYNAMIC_DELTA/=DYNAMIC_RAD_AVERAGE_DELTA)) THEN
+      CALL SHUTDOWN('ERROR: Keep the radiation averaging settings unchanged on restart.', &
+                    PROCESS_0_ONLY=.FALSE.) ; RETURN
+   ENDIF
+   ! The averaged total emission and the variance of DYNAMIC_RAD_AVERAGE are global: the same in every mesh file
+   READ(LU_RESTART(NM)) MESHES(NM)%RAD_AVG_DURATION,MESHES(NM)%RAD_AVG_TIME,RAD_DYNAMIC_E_MEAN,RAD_DYNAMIC_VAR
+   IF (RAD_HISTORY) THEN
+      ALLOCATE(MESHES(NM)%UII_MEAN, MOLD=QR)
+      READ(LU_RESTART(NM)) MESHES(NM)%UII_MEAN
+      IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) THEN
+         ALLOCATE(MESHES(NM)%UIID_MEAN, MOLD=UIID)
+         READ(LU_RESTART(NM)) MESHES(NM)%UIID_MEAN
+      ENDIF
+   ENDIF
+ENDIF
 READ(LU_RESTART(NM))  CHI_R
 READ(LU_RESTART(NM))  UII
 IF (RADIATION) READ(LU_RESTART(NM)) UIID
@@ -3830,6 +3927,7 @@ READ(LU_RESTART(NM)) STIME,ICYC,BC_CLOCK,WALL_COUNTER,DT, &
                      RTE_SOURCE_CORRECTION_FACTOR,RAD_Q_SUM,KFST4_SUM,ENTHALPY_SUM(NM)
 
 T = (STIME-T_BEGIN)/TIME_SHRINK_FACTOR+T_BEGIN
+IF (RADIATION_AVERAGE .AND. .NOT.RAD_AVG_IN_FILE) MESHES(NM)%RAD_AVG_TIME = T  ! the average starts again here
 
 READ(LU_RESTART(NM)) DT_BNDF,DT_CPU,DT_CTRL,DT_DEVC,DT_FLUSH,DT_GEOM,DT_HRR,DT_ISOF,DT_MASS,DT_PART,DT_PL3D,DT_PROF,DT_RADF,&
                      DT_SLCF,DT_SL3D,DT_SMOKE3D,DT_UVW
@@ -6349,20 +6447,40 @@ QUANTITY_LOOP: DO IQ=1,NQT
          IQ2 = IQ + N_SLCF_MAX
          CHANGE_BOUND = 0
          IF (ABS(STIME-T_BEGIN)<TWENTY_EPSILON_EB) THEN
-           SLICE_MIN_BOUND = SLICE_MIN
-           SLICE_MAX_BOUND = SLICE_MAX
-           CHANGE_BOUND    = 1
+            SLICE_MIN_BOUND = SLICE_MIN
+            SLICE_MAX_BOUND = SLICE_MAX
+            SLCF_MIN_CACHE(IQ,NM)  = SLICE_MIN_BOUND
+            SLCF_MAX_CACHE(IQ,NM)  = SLICE_MAX_BOUND
+            SLCF_BOUND_INIT(IQ,NM) = .TRUE.
+            CHANGE_BOUND    = 1
          ELSE
-            OPEN(LU_SLCF(IQ2,NM),FILE=FN_SLCF(IQ2,NM),ACTION='READ')
-            READ(LU_SLCF(IQ2,NM),FMT=*,IOSTAT=IERROR)T_BOUND, SLICE_MIN_BOUND, SLICE_MAX_BOUND
-            CLOSE(LU_SLCF(IQ2,NM))
-            IF (IERROR /= 0 .OR. SLICE_MIN < SLICE_MIN_BOUND) THEN
-              SLICE_MIN_BOUND = SLICE_MIN
-              CHANGE_BOUND = 1
+            IF (.NOT.SLCF_BOUND_INIT(IQ,NM)) THEN
+               OPEN(LU_SLCF(IQ2,NM),FILE=FN_SLCF(IQ2,NM),ACTION='READ',IOSTAT=IERROR)
+               IF (IERROR==0) THEN
+                  READ(LU_SLCF(IQ2,NM),FMT=*,IOSTAT=IERROR) T_BOUND, SLICE_MIN_BOUND, SLICE_MAX_BOUND
+                  CLOSE(LU_SLCF(IQ2,NM))
+               ENDIF
+               IF (IERROR/=0) THEN
+                  SLICE_MIN_BOUND = SLICE_MIN
+                  SLICE_MAX_BOUND = SLICE_MAX
+                  CHANGE_BOUND    = 1
+               ENDIF
+               SLCF_MIN_CACHE(IQ,NM)  = SLICE_MIN_BOUND
+               SLCF_MAX_CACHE(IQ,NM)  = SLICE_MAX_BOUND
+               SLCF_BOUND_INIT(IQ,NM) = .TRUE.
+            ELSE
+               SLICE_MIN_BOUND = SLCF_MIN_CACHE(IQ,NM)
+               SLICE_MAX_BOUND = SLCF_MAX_CACHE(IQ,NM)
             ENDIF
-            IF (IERROR /= 0 .OR. SLICE_MAX > SLICE_MAX_BOUND) THEN
-              SLICE_MAX_BOUND = SLICE_MAX
-              CHANGE_BOUND = 1
+            IF (SLICE_MIN < SLICE_MIN_BOUND) THEN
+               SLICE_MIN_BOUND = SLICE_MIN
+               SLCF_MIN_CACHE(IQ,NM) = SLICE_MIN_BOUND
+               CHANGE_BOUND = 1
+            ENDIF
+            IF (SLICE_MAX > SLICE_MAX_BOUND) THEN
+               SLICE_MAX_BOUND = SLICE_MAX
+               SLCF_MAX_CACHE(IQ,NM) = SLICE_MAX_BOUND
+               CHANGE_BOUND = 1
             ENDIF
          ENDIF
          IF (CHANGE_BOUND == 1) THEN
@@ -6388,6 +6506,9 @@ QUANTITY_LOOP: DO IQ=1,NQT
                               SLICE_MIN, SLICE_MAX)
             SLICE_MIN_BOUND = SLICE_MIN
             SLICE_MAX_BOUND = SLICE_MAX
+            SLCF_MIN_CACHE(IQ,NM)  = SLICE_MIN_BOUND
+            SLCF_MAX_CACHE(IQ,NM)  = SLICE_MAX_BOUND
+            SLCF_BOUND_INIT(IQ,NM) = .TRUE.
             CHANGE_BOUND = 1
          ELSE
             ! data file at subsequent time steps
@@ -6396,16 +6517,33 @@ QUANTITY_LOOP: DO IQ=1,NQT
                               0,STIME,I1,I2,J1,J2,K1,K2,DEBUG,&
                               IND,Y_INDEX,Z_INDEX,PART_INDEX,VELO_INDEX,0,PROP_INDEX,REAC_INDEX,T,DT,NM, &
                               SLICE_MIN, SLICE_MAX)
-            OPEN(LU_SLCF(IQ2,NM),FILE=FN_SLCF(IQ2,NM),ACTION='READ')
-            READ(LU_SLCF(IQ2,NM),FMT=*,IOSTAT=IERROR)T_BOUND, SLICE_MIN_BOUND, SLICE_MAX_BOUND
-            CLOSE(LU_SLCF(IQ2,NM))
-            IF (IERROR /= 0 .OR. SLICE_MIN < SLICE_MIN_BOUND) THEN
-              SLICE_MIN_BOUND = SLICE_MIN
-              CHANGE_BOUND = 1
+            IF (.NOT.SLCF_BOUND_INIT(IQ,NM)) THEN
+               OPEN(LU_SLCF(IQ2,NM),FILE=FN_SLCF(IQ2,NM),ACTION='READ',IOSTAT=IERROR)
+               IF (IERROR==0) THEN
+                  READ(LU_SLCF(IQ2,NM),FMT=*,IOSTAT=IERROR) T_BOUND, SLICE_MIN_BOUND, SLICE_MAX_BOUND
+                  CLOSE(LU_SLCF(IQ2,NM))
+               ENDIF
+               IF (IERROR/=0) THEN
+                  SLICE_MIN_BOUND = SLICE_MIN
+                  SLICE_MAX_BOUND = SLICE_MAX
+                  CHANGE_BOUND    = 1
+               ENDIF
+               SLCF_MIN_CACHE(IQ,NM)  = SLICE_MIN_BOUND
+               SLCF_MAX_CACHE(IQ,NM)  = SLICE_MAX_BOUND
+               SLCF_BOUND_INIT(IQ,NM) = .TRUE.
+            ELSE
+               SLICE_MIN_BOUND = SLCF_MIN_CACHE(IQ,NM)
+               SLICE_MAX_BOUND = SLCF_MAX_CACHE(IQ,NM)
             ENDIF
-            IF (IERROR /= 0 .OR. SLICE_MAX > SLICE_MAX_BOUND) THEN
-              SLICE_MAX_BOUND = SLICE_MAX
-              CHANGE_BOUND = 1
+            IF (SLICE_MIN < SLICE_MIN_BOUND) THEN
+               SLICE_MIN_BOUND = SLICE_MIN
+               SLCF_MIN_CACHE(IQ,NM) = SLICE_MIN_BOUND
+               CHANGE_BOUND = 1
+            ENDIF
+            IF (SLICE_MAX > SLICE_MAX_BOUND) THEN
+               SLICE_MAX_BOUND = SLICE_MAX
+               SLCF_MAX_CACHE(IQ,NM) = SLICE_MAX_BOUND
+               CHANGE_BOUND = 1
             ENDIF
          ENDIF
          IF (CHANGE_BOUND == 1) THEN
@@ -6642,8 +6780,18 @@ DEVICE_LOOP: DO N=1,N_DEVC
 
    SDV%VALUE_1 = 0._EB
    SDV%VALUE_2 = 0._EB
-   IF (DV%SPATIAL_STATISTIC(1:3)=='MAX') SDV%VALUE_1 = -HUGE(0.0_EB) + 1.0_EB
-   IF (DV%SPATIAL_STATISTIC(1:3)=='MIN') SDV%VALUE_1 =  HUGE(0.0_EB) - 1.0_EB
+   IF (DV%SPATIAL_STATISTIC(1:3)=='MAX') THEN
+      SDV%VALUE_1 = -HUGE(0.0_EB) + 1.0_EB
+      SDV%VALUE_2 = REAL(SDV%MESH,EB)
+      IF (DV%SPATIAL_STATISTIC=='MAX X' .OR. DV%SPATIAL_STATISTIC=='MAX Y' .OR. DV%SPATIAL_STATISTIC=='MAX Z') &
+         SDV%VALUE_3 = -HUGE(0.0_EB)
+   ENDIF
+   IF (DV%SPATIAL_STATISTIC(1:3)=='MIN') THEN
+      SDV%VALUE_1 =  HUGE(0.0_EB) - 1.0_EB
+      SDV%VALUE_2 = REAL(SDV%MESH,EB)
+      IF (DV%SPATIAL_STATISTIC=='MIN X' .OR. DV%SPATIAL_STATISTIC=='MIN Y' .OR. DV%SPATIAL_STATISTIC=='MIN Z') &
+         SDV%VALUE_3 = HUGE(0.0_EB)
+   ENDIF    
 
    ! Select hvac or gas phase or solid phase output quantity
 
@@ -6763,7 +6911,7 @@ DEVICE_LOOP: DO N=1,N_DEVC
                                                  REAC_INDEX=DV%REAC_INDEX,DEVC_INDEX=N)
 
             CASE DEFAULT GAS_STATS_SELECT
-
+            
                K_DEVICE_CELL_LOOP: DO K=SDV%K1,SDV%K2
                   J_DEVICE_CELL_LOOP: DO J=SDV%J1,SDV%J2
                      I_DEVICE_CELL_LOOP: DO I=SDV%I1,SDV%I2
@@ -6823,18 +6971,42 @@ DEVICE_LOOP: DO N=1,N_DEVC
                                     CASE('MAX','MAXLOC X','MAXLOC Y','MAXLOC Z')
                                        IF (VALUE>SDV%VALUE_1) THEN
                                           SDV%VALUE_1 = VALUE
-                                          SDV%VALUE_2 = REAL(SDV%MESH,EB)
                                           IF (DV%SPATIAL_STATISTIC=='MAXLOC X') SDV%VALUE_3 = XC(I)
                                           IF (DV%SPATIAL_STATISTIC=='MAXLOC Y') SDV%VALUE_3 = YC(J)
                                           IF (DV%SPATIAL_STATISTIC=='MAXLOC Z') SDV%VALUE_3 = ZC(K)
                                        ENDIF
+                                    CASE('MAX X','MAX Y','MAX Z')
+                                       IF (DV%SPATIAL_STATISTIC=='MAX X' .AND. XC(I) > SDV%VALUE_3) THEN
+                                          SDV%VALUE_1 = VALUE
+                                          SDV%VALUE_3 = XC(I)
+                                       ENDIF
+                                       IF (DV%SPATIAL_STATISTIC=='MAX Y' .AND. YC(J) > SDV%VALUE_3) THEN
+                                          SDV%VALUE_1 = VALUE
+                                          SDV%VALUE_3 = YC(J)
+                                       ENDIF
+                                       IF (DV%SPATIAL_STATISTIC=='MAX Z' .AND. ZC(K) > SDV%VALUE_3) THEN
+                                          SDV%VALUE_1 = VALUE
+                                          SDV%VALUE_3 = ZC(K)
+                                       ENDIF
                                     CASE('MIN','MINLOC X','MINLOC Y','MINLOC Z')
                                        IF (VALUE<SDV%VALUE_1) THEN
                                           SDV%VALUE_1 = VALUE
-                                          SDV%VALUE_2 = REAL(SDV%MESH,EB)
                                           IF (DV%SPATIAL_STATISTIC=='MINLOC X') SDV%VALUE_3 = XC(I)
                                           IF (DV%SPATIAL_STATISTIC=='MINLOC Y') SDV%VALUE_3 = YC(J)
                                           IF (DV%SPATIAL_STATISTIC=='MINLOC Z') SDV%VALUE_3 = ZC(K)
+                                       ENDIF
+                                    CASE('MIN X','MIN Y','MIN Z')
+                                       IF (DV%SPATIAL_STATISTIC=='MIN X' .AND. XC(I) < SDV%VALUE_3) THEN
+                                          SDV%VALUE_1 = VALUE
+                                          SDV%VALUE_3 = XC(I)
+                                       ENDIF
+                                       IF (DV%SPATIAL_STATISTIC=='MIN Y' .AND. YC(J) < SDV%VALUE_3) THEN
+                                          SDV%VALUE_1 = VALUE
+                                          SDV%VALUE_3 = YC(J)
+                                       ENDIF
+                                       IF (DV%SPATIAL_STATISTIC=='MIN Z' .AND. ZC(K) < SDV%VALUE_3) THEN
+                                          SDV%VALUE_1 = VALUE
+                                          SDV%VALUE_3 = ZC(K)
                                        ENDIF
                                     CASE('MEAN')
                                        SDV%VALUE_1 = SDV%VALUE_1 + VALUE
@@ -6975,19 +7147,47 @@ IF (DV%SPATIAL_STATISTIC/='null' .AND. (VALUE <= DV%QUANTITY_RANGE(2) .AND. VALU
       CASE('MAX','MAXLOC X','MAXLOC Y','MAXLOC Z')
          IF (VALUE>SDV%VALUE_1) THEN
             SDV%VALUE_1 = VALUE
-            SDV%VALUE_2 = REAL(SDV%MESH,EB)
             IF (DV%SPATIAL_STATISTIC=='MAXLOC X') SDV%VALUE_3 = X_CENTER
             IF (DV%SPATIAL_STATISTIC=='MAXLOC Y') SDV%VALUE_3 = Y_CENTER
             IF (DV%SPATIAL_STATISTIC=='MAXLOC Z') SDV%VALUE_3 = Z_CENTER
          ENDIF
+      CASE('MAX X','MAX Y','MAX Z')
+            SDV%VALUE_1 = VALUE
+            SDV%VALUE_2 = REAL(SDV%MESH,EB)
+            IF (DV%SPATIAL_STATISTIC=='MAX X' .AND. X_CENTER > SDV%VALUE_3) THEN
+               SDV%VALUE_1 = VALUE
+               SDV%VALUE_3 = X_CENTER
+            ENDIF
+            IF (DV%SPATIAL_STATISTIC=='MAX Y' .AND. Y_CENTER > SDV%VALUE_3) THEN
+               SDV%VALUE_1 = VALUE
+               SDV%VALUE_3 = Y_CENTER
+            ENDIF
+            IF (DV%SPATIAL_STATISTIC=='MAX Z' .AND. Z_CENTER > SDV%VALUE_3) THEN
+               SDV%VALUE_1 = VALUE
+               SDV%VALUE_3 = Z_CENTER
+            ENDIF 
       CASE('MIN','MINLOC X','MINLOC Y','MINLOC Z')
          IF (VALUE<SDV%VALUE_1) THEN
             SDV%VALUE_1 = VALUE
-            SDV%VALUE_2 = REAL(SDV%MESH,EB)
             IF (DV%SPATIAL_STATISTIC=='MINLOC X') SDV%VALUE_3 = X_CENTER
             IF (DV%SPATIAL_STATISTIC=='MINLOC Y') SDV%VALUE_3 = Y_CENTER
             IF (DV%SPATIAL_STATISTIC=='MINLOC Z') SDV%VALUE_3 = Z_CENTER
          ENDIF
+      CASE('MIN X','MIN Y','MIN Z')
+            SDV%VALUE_1 = VALUE
+            SDV%VALUE_2 = REAL(SDV%MESH,EB)
+            IF (DV%SPATIAL_STATISTIC=='MIN X' .AND. X_CENTER < SDV%VALUE_3) THEN
+               SDV%VALUE_1 = VALUE
+               SDV%VALUE_3 = X_CENTER
+            ENDIF
+            IF (DV%SPATIAL_STATISTIC=='MIN Y' .AND. Y_CENTER < SDV%VALUE_3) THEN
+               SDV%VALUE_1 = VALUE
+               SDV%VALUE_3 = Y_CENTER
+            ENDIF
+            IF (DV%SPATIAL_STATISTIC=='MIN Z' .AND. Z_CENTER < SDV%VALUE_3) THEN
+               SDV%VALUE_1 = VALUE
+               SDV%VALUE_3 = Z_CENTER
+            ENDIF 
       CASE('MEAN')
          SDV%VALUE_1 = SDV%VALUE_1 + VALUE*PWT
          SDV%VALUE_2 = SDV%VALUE_2 + PWT
@@ -7410,7 +7610,7 @@ REAL(EB), INTENT(IN) :: T,DT
 INTEGER, INTENT(IN) :: II,JJ,KK,IND,NM
 INTEGER, INTENT(IN), OPTIONAL :: Y_INDEX,Z_INDEX,ELEM_INDX,PART_INDEX,VELO_INDEX,PIPE_INDEX,PROP_INDEX,REAC_INDEX,DEVC_INDEX,&
                                  ICC_IN,JCC_IN
-REAL(EB) :: H_TC,TMP_TC,RE_D,NUSSELT,VEL,K_G,MU_G,COSTHETA,FAC,&
+REAL(EB) :: H_TC,TMP_TC,G_TC,RE_D,NUSSELT,VEL,K_G,MU_G,COSTHETA,FAC,&
             Q_SUM,TMP_G,UU,VV,WW,VEL2,Y_MF_INT,PATHLENGTH,EXT_COEF,MASS_EXT_COEF,ZZ_FUEL,ZZ_OX,&
             VELSR,WATER_VOL_FRAC,WATER_TEMP,RHS,DT_C,DT_E,T_RATIO,Y_E_LAG, H_G,H_G_SUM,CPBAR,CP,ZZ_GET(1:N_TRACKED_SPECIES),RCON,&
             EXPON,Y_SPECIES,Y_SPECIES2,Y_H2O,R_Y_H2O,R_DN,SGN,Y_ALL(N_SPECIES),H_S,D_Z_N(0:I_MAX_TEMP),&
@@ -7559,6 +7759,7 @@ IND_SELECT: SELECT CASE(IND)
       GAS_PHASE_OUTPUT_RES = MU(II,JJ,KK)
    CASE(18)  ! INTEGRATED INTENSITY
       GAS_PHASE_OUTPUT_RES = UII(II,JJ,KK)*0.001_EB
+      IF (ALLOCATED(MESHES(NM)%UII_MEAN)) GAS_PHASE_OUTPUT_RES = MESHES(NM)%UII_MEAN(II,JJ,KK)*0.001_EB
    CASE(19)  ! RADIATION LOSS
       GAS_PHASE_OUTPUT_RES = QR(II,JJ,KK)*0.001_EB
    CASE(20)  ! PARTICLE RADIATION LOSS
@@ -7710,7 +7911,7 @@ IND_SELECT: SELECT CASE(IND)
       ENDIF
 
    CASE(57)  ! MAXIMUM VELOCITY ERROR
-      GAS_PHASE_OUTPUT_RES = MAXVAL(VELOCITY_ERROR_MAX)
+      GAS_PHASE_OUTPUT_RES = GLOBAL_VELOCITY_ERROR_MAX
 
    CASE(58)  ! PRESSURE ITERATIONS
       GAS_PHASE_OUTPUT_RES = PRESSURE_ITERATIONS
@@ -7824,7 +8025,7 @@ IND_SELECT: SELECT CASE(IND)
       DWDZ = RDZ(KKK)*(W(III,JJJ,KKK)-W(III,JJJ,KM1))
 
       ! Q = 1/2 (tr(Dij)^2 - tr(Dij^2))
-      GAS_PHASE_OUTPUT_RES = 0.5_EB*( (DUDX+DVDY+DWDZ)**2._EB            - &  ! tr(Dij)^2
+      GAS_PHASE_OUTPUT_RES = 0.5_EB*( (DUDX+DVDY+DWDZ)**2            - &  ! tr(Dij)^2
                                       (DUDX*DUDX + DUDY*DVDX + DUDZ*DWDX + &  ! tr(Dij^2) = Dik*Dki
                                        DVDX*DUDY + DVDY*DVDY + DVDZ*DWDY + &
                                        DWDX*DUDZ + DWDY*DVDZ + DWDZ*DWDZ))
@@ -7951,8 +8152,10 @@ IND_SELECT: SELECT CASE(IND)
             H_TC    = PY%HEAT_TRANSFER_COEFFICIENT
          ENDIF
          FAC = 6._EB/(PY%DENSITY*PY%SPECIFIC_HEAT(NINT(DV%TMP_L))*PY%DIAMETER)*DT
+         G_TC = UII(II,JJ,KK)
+         IF (ALLOCATED(MESHES(NM)%UII_MEAN)) G_TC = MESHES(NM)%UII_MEAN(II,JJ,KK)
          DV%TMP_L = (DV%TMP_L + FAC*(H_TC*(TMP_G-0.5_EB*DV%TMP_L) + &
-                     PY%EMISSIVITY*(0.25_EB*UII(II,JJ,KK)+SIGMA*DV%TMP_L**4))) / &
+                     PY%EMISSIVITY*(0.25_EB*G_TC+SIGMA*DV%TMP_L**4))) / &
                     (1._EB + FAC*(0.5_EB*H_TC+2._EB*PY%EMISSIVITY*SIGMA*DV%TMP_L**3))
       ENDIF
       GAS_PHASE_OUTPUT_RES = DV%TMP_L - TMPM
@@ -10999,17 +11202,37 @@ FILE_LOOP: DO NF=1,N_BNDF
    IF (REAL(T-T_BEGIN,FB)<2._FB*EPSILON(REAL(T,FB))) THEN
       BNDF_VAL_MIN = BOUND_MIN
       BNDF_VAL_MAX = BOUND_MAX
+      BNDF_MIN_CACHE(NF,NM)  = BNDF_VAL_MIN
+      BNDF_MAX_CACHE(NF,NM)  = BNDF_VAL_MAX
+      BNDF_BOUND_INIT(NF,NM) = .TRUE.
       CHANGE_BOUND = 1
    ELSE
-      OPEN(LU_BNDF(NF+N_BNDF,NM),FILE=FN_BNDF(NF+N_BNDF,NM),ACTION='READ')
-      READ(LU_BNDF(NF+N_BNDF,NM),FMT=*,IOSTAT=IERROR)BNDF_TIME, BNDF_VAL_MIN, BNDF_VAL_MAX
-      CLOSE(LU_BNDF(NF+N_BNDF,NM))
-      IF( IERROR /= 0 .OR. BOUND_MIN < BNDF_VAL_MIN) THEN
+      IF (.NOT.BNDF_BOUND_INIT(NF,NM)) THEN
+         OPEN(LU_BNDF(NF+N_BNDF,NM),FILE=FN_BNDF(NF+N_BNDF,NM),ACTION='READ',IOSTAT=IERROR)
+         IF (IERROR==0) THEN
+            READ(LU_BNDF(NF+N_BNDF,NM),FMT=*,IOSTAT=IERROR) BNDF_TIME, BNDF_VAL_MIN, BNDF_VAL_MAX
+            CLOSE(LU_BNDF(NF+N_BNDF,NM))
+         ENDIF
+         IF (IERROR/=0) THEN
+            BNDF_VAL_MIN = BOUND_MIN
+            BNDF_VAL_MAX = BOUND_MAX
+            CHANGE_BOUND = 1
+         ENDIF
+         BNDF_MIN_CACHE(NF,NM)  = BNDF_VAL_MIN
+         BNDF_MAX_CACHE(NF,NM)  = BNDF_VAL_MAX
+         BNDF_BOUND_INIT(NF,NM) = .TRUE.
+      ELSE
+         BNDF_VAL_MIN = BNDF_MIN_CACHE(NF,NM)
+         BNDF_VAL_MAX = BNDF_MAX_CACHE(NF,NM)
+      ENDIF
+      IF (BOUND_MIN < BNDF_VAL_MIN) THEN
          BNDF_VAL_MIN = BOUND_MIN
+         BNDF_MIN_CACHE(NF,NM) = BNDF_VAL_MIN
          CHANGE_BOUND = 1
       ENDIF
-      IF( IERROR /= 0 .OR. BOUND_MAX > BNDF_VAL_MAX) THEN
+      IF (BOUND_MAX > BNDF_VAL_MAX) THEN
          BNDF_VAL_MAX = BOUND_MAX
+         BNDF_MAX_CACHE(NF,NM) = BNDF_VAL_MAX
          CHANGE_BOUND = 1
       ENDIF
    ENDIF
@@ -11036,6 +11259,9 @@ IF (CC_IBM) THEN
                                    BOUND_MIN, BOUND_MAX, OPT_BNDF_INDEX=NF)
          BNDF_VAL_MIN = BOUND_MIN
          BNDF_VAL_MAX = BOUND_MAX
+         BNDG_MIN_CACHE(NF,NM)  = BNDF_VAL_MIN
+         BNDG_MAX_CACHE(NF,NM)  = BNDF_VAL_MAX
+         BNDG_BOUND_INIT(NF,NM) = .TRUE.
          CHANGE_BOUND = 1
       ELSE
          ! data file at subsequent time steps
@@ -11043,16 +11269,33 @@ IF (CC_IBM) THEN
          CALL DUMP_SLICE_GEOM_DATA(LU_BNDG(NF,NM),.FALSE.,.TRUE.,"INBOUND_FACES",0,STIME,I1,I2,J1,J2,K1,K2,BF%DEBUG, &
                          IND,BF%Y_INDEX,BF%Z_INDEX,BF%PART_INDEX,0,0,BF%PROP_INDEX,0,T,DT,NM, &
                          BOUND_MIN, BOUND_MAX, OPT_BNDF_INDEX=NF)
-         OPEN(LU_BNDG(NF+N_BNDF,NM),FILE=FN_BNDG(NF+N_BNDF,NM), ACTION='READ')
-         READ(LU_BNDG(NF+N_BNDF,NM),FMT=*,IOSTAT=IERROR)BNDF_TIME, BNDF_VAL_MIN, BNDF_VAL_MAX
-         CLOSE(LU_BNDG(NF+N_BNDF,NM))
-         IF (IERROR /= 0 .OR. BOUND_MIN < BNDF_VAL_MIN) THEN
-           BNDF_VAL_MIN = BOUND_MIN
-           CHANGE_BOUND = 1
+         IF (.NOT.BNDG_BOUND_INIT(NF,NM)) THEN
+            OPEN(LU_BNDG(NF+N_BNDF,NM),FILE=FN_BNDG(NF+N_BNDF,NM),ACTION='READ',IOSTAT=IERROR)
+            IF (IERROR==0) THEN
+               READ(LU_BNDG(NF+N_BNDF,NM),FMT=*,IOSTAT=IERROR) BNDF_TIME, BNDF_VAL_MIN, BNDF_VAL_MAX
+               CLOSE(LU_BNDG(NF+N_BNDF,NM))
+            ENDIF
+            IF (IERROR/=0) THEN
+               BNDF_VAL_MIN = BOUND_MIN
+               BNDF_VAL_MAX = BOUND_MAX
+               CHANGE_BOUND = 1
+            ENDIF
+            BNDG_MIN_CACHE(NF,NM)  = BNDF_VAL_MIN
+            BNDG_MAX_CACHE(NF,NM)  = BNDF_VAL_MAX
+            BNDG_BOUND_INIT(NF,NM) = .TRUE.
+         ELSE
+            BNDF_VAL_MIN = BNDG_MIN_CACHE(NF,NM)
+            BNDF_VAL_MAX = BNDG_MAX_CACHE(NF,NM)
          ENDIF
-         IF (IERROR /= 0 .OR. BOUND_MAX > BNDF_VAL_MAX) THEN
-           BNDF_VAL_MAX = BOUND_MAX
-           CHANGE_BOUND = 1
+         IF (BOUND_MIN < BNDF_VAL_MIN) THEN
+            BNDF_VAL_MIN = BOUND_MIN
+            BNDG_MIN_CACHE(NF,NM) = BNDF_VAL_MIN
+            CHANGE_BOUND = 1
+         ENDIF
+         IF (BOUND_MAX > BNDF_VAL_MAX) THEN
+            BNDF_VAL_MAX = BOUND_MAX
+            BNDG_MAX_CACHE(NF,NM) = BNDF_VAL_MAX
+            CHANGE_BOUND = 1
          ENDIF
       ENDIF
       IF (CHANGE_BOUND == 1) THEN

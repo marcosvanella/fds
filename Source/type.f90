@@ -313,6 +313,8 @@ TYPE BOUNDARY_PROP1_TYPE
    REAL(EB) :: Q_CON_GHOST=0._EB     !< CC_O3E: part of the solid's front ghost temperature due to that heat (K)
    REAL(EB) :: Q_RAD_IN=0._EB        !< Incoming radiative flux (W/m2)
    REAL(EB) :: Q_RAD_OUT=0._EB       !< Outgoing radiative flux (W/m2)
+   REAL(EB) :: Q_RAD_IN_RAW=0._EB,Q_RAD_IN_MEAN=0._EB,RAD_AVG_DURATION=0._EB,RAD_AVG_TIME=-1.E20_EB
+   LOGICAL :: RAD_AVG_APPLIED=.FALSE. !< Q_RAD_IN holds the applied mean (radiation running average)
    REAL(EB) :: EMISSIVITY=1._EB      !< Surface emissivity
    REAL(EB) :: AREA_ADJUST=1._EB     !< Ratio of actual surface area to grid cell face area
    REAL(EB) :: T_IGN=0._EB           !< Ignition time (s)
@@ -478,7 +480,7 @@ TYPE EXTERNAL_WALL_TYPE
    INTEGER :: PRESSURE_BC_TYPE                        !< Poisson boundary condition, NEUMANN or DIRICHLET
    INTEGER :: BOUNDARY_TYPE_PREVIOUS=0                !< Boundary type at previous time step
    INTEGER :: SURF_INDEX_ORIG=0                       !< Original SURFace index for this cell
-   REAL(EB) :: AREA_RATIO                             !< Ratio of face areas of adjoining cells
+   REAL(EB) :: AREA_RATIO=0._EB                       !< Ratio of face areas of adjoining cells
    REAL(EB) :: DUNDT=0._EB                            !< \f$ \partial u_n / \partial t \f$
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: FVN         !< Flux-limited \f$ \int \rho Y_\alpha u_n \f$
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: FVNS        !< Estimated value of FVN at next time step
@@ -1189,7 +1191,7 @@ TYPE GEOMETRY_TYPE
               READ_BINARY=.FALSE.,IS_TERRAIN=.FALSE.,HAVE_NODE=.FALSE.
    INTEGER :: N_VERTS_BASE,N_FACES_BASE,N_VOLUS_BASE,N_VERTS,N_EDGES,N_FACES,N_VOLUS,NSUB_GEOMS,GEOM_TYPE,IJK(3),N_LEVELS,&
               DEVC_INDEX=-1,CTRL_INDEX=-1,PROP_INDEX=-1,DEVC_INDEX_O=-1,CTRL_INDEX_O=-1,MATL_INDEX=-1,&
-              CYLINDER_NSEG_THETA,CYLINDER_NSEG_AXIS,CELL_BLOCK_IOR=0
+              CYLINDER_NSEG_THETA,CYLINDER_NSEG_AXIS,CELL_BLOCK_IOR=0,MULT_INDEX=0
    INTEGER, DIMENSION(3) :: RGB=-1
    REAL(EB) :: GEOM_VOLUME,GEOM_AREA,GEOM_XYZCEN(3),OMEGA=0._EB,XYZ0(3),AZIM_BASE,ELEV_BASE,SCALE_BASE(3),XYZ_BASE(3),&
                AZIM,ELEV,SCALE(3),XYZ(3),AZIM_DOT,ELEV_DOT,SCALE_DOT(3),XYZ_DOT(3),GAXIS(3),GROTATE,GROTATE_DOT,GROTATE_BASE,&
@@ -1384,7 +1386,6 @@ TYPE CC_CUTCELL_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)      ::               IG !< (1:NCELL) FV GCELL index; 0 if not in GCELL inventory.
    INTEGER,  ALLOCATABLE, DIMENSION(:)      ::              ICV !< (1:NCELL) active owner CV on this mesh; 0: inactive or remote.
    INTEGER,  ALLOCATABLE, DIMENSION(:)      ::        NOADVANCE !< Array to define if cut-cell should be blocked. (1:NCELL)
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:)    ::     BODTRI_DONOR !< (1:2,1:NCELL) donor body/triangle of faces made by blocking.
    INTEGER                                  ::       N_NOMICC=0 !< Number of entries in NOMICC
    INTEGER,  ALLOCATABLE, DIMENSION(:,:)    ::           NOMICC !< OMESH cut-cells array. (1:2,1:N_NOMICC)
 
@@ -2029,7 +2030,7 @@ TYPE VENTS_TYPE
    INTEGER :: N_EDDY=0
    REAL(EB) :: TURBULENCE_INTENSITY=0._EB !< I=u'/U=v'/U=w'/U; U=local mean at eddy; R~I^2 U^2 via amplitudes
    REAL(EB) :: R_IJ(3,3)=0._EB,EDDY_BOX_VOLUME=0._EB, &
-              L_EDDY(3)=0._EB,EDDY_C1=0._EB,EDDY_C2=1._EB,DFSEM_ROT(3,3)=0._EB, &
+               L_EDDY(3)=0._EB,EDDY_C1=0._EB,EDDY_GAMMA2=1._EB,DFSEM_ROT(3,3)=0._EB, &
                X_EDDY_MIN=0._EB,X_EDDY_MAX=0._EB, &
                Y_EDDY_MIN=0._EB,Y_EDDY_MAX=0._EB, &
                Z_EDDY_MIN=0._EB,Z_EDDY_MAX=0._EB
@@ -2341,6 +2342,7 @@ TYPE MULTIPLIER_TYPE
    INTEGER  :: N_LOWER                              !< Lower bound of n index
    INTEGER  :: N_UPPER                              !< Upper bound of n index
    INTEGER  :: N_COPIES                             !< Total number of copies of the original item
+   INTEGER  :: MOVE_INDEX=0                         !< Transformation repeated by a GEOM multiplier
    LOGICAL, ALLOCATABLE, DIMENSION(:,:,:) :: SKIP   !< Flag to skip copies in one of three directions
    CHARACTER(LABEL_LENGTH) :: ID                    !< Identifying string
    LOGICAL :: SEQUENTIAL=.FALSE.                    !< Flag indicating of the MULT creates a series of copies or 3D array
@@ -2683,7 +2685,6 @@ TYPE EDGE_TYPE
    REAL(EB), DIMENSION(-2:2) :: OMEGA=-1.E6_EB                !< Vorticity at boundary with one of four orientations
    REAL(EB), DIMENSION(-2:2) :: TAU=-1.E6_EB                  !< Strain at boundary with one of four orientations
    REAL(EB), DIMENSION(2) :: EDGE_INTERPOLATION_FACTOR=1._EB  !< Strain at boundary with one of four orientations
-   REAL(EB), DIMENSION(2) :: GHOST_WEIGHT=1._EB               !< Weight of other mesh's velocity in ghost value, each direction
    REAL(EB) :: U_AVG=-1.E6_EB                                 !< Stored velocity component at edge (m/s)
    REAL(EB) :: V_AVG=-1.E6_EB                                 !< Stored velocity component at edge (m/s)
    REAL(EB) :: W_AVG=-1.E6_EB                                 !< Stored velocity component at edge (m/s)
