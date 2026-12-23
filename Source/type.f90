@@ -1650,7 +1650,13 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CSP     !< Start of the sample list of each segment's arm (arms 2S-1 and 2S)
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CSI     !< Velocity values of the samples
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: CSW     !< Their weights, times the arm's normal component
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: CSV     !< (2,:) values of the walls' normal velocity at each segment, or 0
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: CSV     !< Velocity of each arm's wall along its normal, over the arm's size,
+                                                    !< per stage (m/s)
+   INTEGER :: NCW=0                                 !< Number of arms whose wall blows or sucks
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CWA     !< Those arms
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CWP     !< Start of each one's list of moving CFACEs
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CWJ     !< Those CFACEs, as rows of UWC
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CWW     !< (:,3) weights of their velocity components
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: CRR     !< Product of each arm, per stage (m2/s2)
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CTP     !< Start of the list of returns of each face the segments reach
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CTI     !< Those faces, in memory order

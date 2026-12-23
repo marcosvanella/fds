@@ -320,6 +320,17 @@ TYPE O3E_CELL_WALL_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MN      !< (:,3) their area vectors (m2)
 END TYPE O3E_CELL_WALL_TYPE
 TYPE(O3E_CELL_WALL_TYPE), SAVE, ALLOCATABLE, DIMENSION(:), TARGET :: O3E_CW
+!< CC_O3E setup only (O3E_BUILD_ARMS to O3E_CORNER_LISTS): per mesh, the segments and the samples of the corner term.
+TYPE O3E_CORNER_TYPE
+   INTEGER :: NSG=0                                 !< Number of segments
+   INTEGER :: NCB=0                                 !< Number of samples
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SG      !< (15,segment) coefficient, normals of its two triangles, GEOM, the two
+                                                    !< triangles, mid-point, sizes of its two arms over the mean cell size
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CB      !< (15,sample) segment, arm, velocity value, axis, trilinear weight, mass and
+                                                    !< area of the piece, normal component, Cartesian face, FACE row, offsets of
+                                                    !< the centroids of the low and the high cell from the face, whole face's mass
+END TYPE O3E_CORNER_TYPE
+TYPE(O3E_CORNER_TYPE), SAVE, ALLOCATABLE, DIMENSION(:), TARGET :: O3E_CN
 !< Per mesh, the members of its link groups that it holds, in one global order (axis, x, y, z): M(1)=1-3 (Cartesian
 !< face, axis) or 4 (own cut piece), M(2)=link number, M(3:5)=I,J,K or ICF,JCF, M(6)=1 when this mesh counts the
 !< member in the cross-mesh sum; A=area. XG(IL)=this rank's slot for link IL, 0 when one mesh holds it all.
@@ -6236,11 +6247,13 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_CFV(NM)
 ENDDO
 CALL O3E_CELL_WALLS
+IF (CC_O3E_FLUX) ALLOCATE(O3E_CN(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_EDGES(NM,C(NM)%NP,C(NM)%BAND)
    CALL O3E_BUILD_ARMS(NM,C(NM)%BAND)
    CALL O3E_BUILD_ROT(NM)
 ENDDO
+IF (CC_O3E_FLUX) CALL O3E_CORNER_LISTS
 CALL O3E_SEAM_WALLS
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_VISC(NM,C(NM)%NP,C(NM)%BAND)
@@ -7692,8 +7705,7 @@ INTEGER, ALLOCATABLE :: ORD(:),RN(:),WC(:),SQ(:),RE(:),RS(:)
 INTEGER :: NCT,NPB,NWB,NLK,NKB,NKL,NFB,NFR,NDR,NTM,NZR,NWT,NTV,NTR,NTL
 INTEGER, ALLOCATABLE :: CI(:,:,:),CM(:),CN(:,:),PP(:),WP(:),KC(:),WE(:,:,:),WT(:,:),TG(:),TQ(:)
 INTEGER :: NCB,NSG
-INTEGER, ALLOCATABLE :: SLX(:)
-LOGICAL :: OWN,FAR,NOM
+LOGICAL :: OWN,FAR
 REAL(EB) :: HC,WCR
 REAL(EB), ALLOCATABLE :: CB(:,:),SGT(:,:)
 REAL(EB), ALLOCATABLE :: SGA(:,:,:),SWA(:,:,:),STA(:,:,:),PB(:,:),WB(:,:),LB(:,:),KB(:,:),FB(:,:),FRB(:,:),DB(:,:),TC(:), &
@@ -7838,8 +7850,11 @@ DO I=1,L
    CALL WALL_ROW(RE(I),RS(I))
    O%WRJ(O%WRP(I):O%WRP(I+1)-1) = HJ(1:NJ); O%WRW(O%WRP(I):O%WRP(I+1)-1) = HW(1:NJ)
 ENDDO
-IF (CC_O3E_FLUX) CALL CORNER_LISTS
-IF (CC_O3E_FLUX) CALL CONV_LISTS
+IF (CC_O3E_FLUX) THEN                                         ! kept for O3E_CORNER_LISTS, with the places of the values
+   O3E_CN(NM)%NSG = NSG; O3E_CN(NM)%NCB = NCB; CB(3,1:NCB) = REAL(RN(NINT(CB(3,1:NCB))),EB)
+   CALL MOVE_ALLOC(SGT,O3E_CN(NM)%SG); CALL MOVE_ALLOC(CB,O3E_CN(NM)%CB)
+   CALL CONV_LISTS
+ENDIF
 DEALLOCATE(R,UW,ORD,RN)
 
 CONTAINS
@@ -8462,23 +8477,22 @@ END SUBROUTINE CONV_LISTS
 SUBROUTINE CORNER_ARMS
 ! The corner term at the sharp convex edges of the bodies (FDS's corner-edge rule). Each edge of a GEOM is cut at the
 ! grid planes into segments. A segment has two arms, one per triangle: an arm samples the velocity along its triangle's
-! normal half a cell beyond the edge in the triangle's plane, from the gas pieces of the eight faces around that point
-! (trilinear weights times the pieces' mass fractions, over their sum). The segment's coefficient is its length over
+! normal half a cell beyond the edge in the triangle's plane, from the gas pieces of the eight faces around that point, each
+! weighted by its part of the layer of one cell beyond the triangle (SAMPLE_LISTS). The segment's coefficient is its length over
 ! four cells times its corner weight: the mean over the arms of FDS's measure (CC_CORNER_WEIGHT) of the solid fraction
-! of a ball of half a cell a quarter cell behind the other triangle's plane.
-INTEGER :: IG,IEG,IC,J,K,QA,IP,NC0,NCUT,NR0,NB0,NBAR(3),TRI(2),OFF(3),I0(3),NF(3)
-REAL(EB) :: VH,PHI,LAM,CK,SL,XP1,LO(3),HI(3),XD0(3),XD1(3),RDC(3),XV(3,2),T3(3),N3(3,2),D3(3,2),CT(3,2),XA(3),XB(3), &
-            XM(3),PQ(3,2),XI(3),FR(3),WB(2)
+! of a ball of half a cell a quarter cell behind the other triangle's plane, each at most that of the wedge alone.
+! Along the arms and the edge a cell is counted between the mesh's own planes.
+INTEGER :: IG,IEG,IC,J,K,QA,IP,NCUT,NR0,NB0,NBAR(3),TRI(2),OFF(3),I0(3),NF(3)
+LOGICAL :: PER(3)
+REAL(EB) :: PHI,LAM,SL,XP1,WW,LO(3),HI(3),XD0(3),XD1(3),RDC(3),DEN(3,2),XV(3,2),T3(3),N3(3,2),D3(3,2),CT(3,2),XA(3),XB(3), &
+            XM(3),PQ(3,2),XI(3),FR(3),WB(2),AL(2),EN(3),XK(3)
 REAL(EB), ALLOCATABLE :: SC(:)
-VH = M%DXI*M%DETA*M%DZETA; HC = VH**ONTH
+HC = (M%DXI*M%DETA*M%DZETA)**ONTH
 LO = (/M%XS,M%YS,M%ZS/); HI = (/M%XF,M%YF,M%ZF/); RDC = (/M%RDXI,M%RDETA,M%RDZETA/); NBAR = (/M%IBAR,M%JBAR,M%KBAR/)
 XD0 = (/XS_MIN,YS_MIN,ZS_MIN/); XD1 = (/XF_MAX,YF_MAX,ZF_MAX/)
-IF (NMESHES>1 .AND. CC_O3E_CORNER_RATE/=0._EB) THEN
-   WRITE(LU_ERR,'(A)') 'ERROR: CC_O3E_CORNER_RATE is for one mesh only.'
-   STOP_STATUS = SETUP_STOP; RETURN
-ENDIF
-NSG = 0; NCB = 0; ALLOCATE(SC(23+SUM(NBAR)),CB(8,1024),SGT(9,64),SLX(SIZE(M%BOUNDARY_PROP1)))
-SLX = 0; SLX(O%CFV) = (/(J,J=1,SIZE(O%CFV))/)
+PER = (/PERIODIC_DOMAIN_X,PERIODIC_DOMAIN_Y,PERIODIC_DOMAIN_Z/)
+DEN(:,1) = (/M%DX(1),M%DY(1),M%DZ(1)/); DEN(:,2) = (/M%DX(M%IBAR),M%DY(M%JBAR),M%DZ(M%KBAR)/)   ! cells at the mesh's sides
+NSG = 0; NCB = 0; ALLOCATE(SC(23+SUM(NBAR)),CB(15,1024),SGT(15,64))
 GEOMETRY_LOOP: DO IG=1,N_GEOMETRY
    EDGE_LOOP: DO IEG=1,GEOMETRY(IG)%N_EDGES
       IF (GEOMETRY(IG)%EDGE_FACES(1,IEG)/=2) CYCLE EDGE_LOOP               ! an open side of a surface
@@ -8490,7 +8504,7 @@ GEOMETRY_LOOP: DO IG=1,N_GEOMETRY
             K = GEOMETRY(IG)%FACES(3*TRI(QA)-3+J); CT(:,QA) = CT(:,QA)+GEOMETRY(IG)%VERTS(3*K-2:3*K)/3._EB
          ENDDO
       ENDDO
-      IF (ANY(MAX(XV(:,1),XV(:,2))<LO-2._EB/RDC) .OR. ANY(MIN(XV(:,1),XV(:,2))>HI+2._EB/RDC)) CYCLE EDGE_LOOP
+      IF (ANY(MAX(XV(:,1),XV(:,2))<LO-2._EB*DEN(:,1)) .OR. ANY(MIN(XV(:,1),XV(:,2))>HI+2._EB*DEN(:,2))) CYCLE EDGE_LOOP
       T3 = (XV(:,2)-XV(:,1))/NORM2(XV(:,2)-XV(:,1)); XM = 0.5_EB*(XV(:,1)+XV(:,2))
       CALL CROSS_PRODUCT(D3(:,1),N3(:,1),T3)
       IF (DOT_PRODUCT(D3(:,1),CT(:,1)-XM)<0._EB) THEN
@@ -8498,6 +8512,8 @@ GEOMETRY_LOOP: DO IG=1,N_GEOMETRY
       ENDIF
       CALL CROSS_PRODUCT(D3(:,2),T3,N3(:,2))
       IF (DOT_PRODUCT(D3(:,1),N3(:,2)-N3(:,1))>=0._EB) CYCLE EDGE_LOOP   ! flat (equal normals give zero) or inside: no weight
+      WW = WEDGE_WEIGHT(DOT_PRODUCT(N3(:,1),N3(:,2)),-DOT_PRODUCT(D3(:,1),N3(:,2)))
+      IF (WW<=0._EB) CYCLE EDGE_LOOP
       ! The edge's cuts at the grid planes, in order along it.
       SC(1) = 0._EB; SC(2) = 1._EB; NCUT = 2
       DO K=IAXIS,KAXIS
@@ -8508,7 +8524,7 @@ GEOMETRY_LOOP: DO IG=1,N_GEOMETRY
                CASE(JAXIS); XP1 = M%Y(MIN(MAX(J,0),NBAR(K)))
                CASE DEFAULT; XP1 = M%Z(MIN(MAX(J,0),NBAR(K)))
             END SELECT
-            XP1 = XP1+REAL(J-MIN(MAX(J,0),NBAR(K)),EB)/RDC(K)
+            XP1 = XP1+REAL(J-MIN(MAX(J,0),NBAR(K)),EB)*DEN(K,MERGE(1,2,J<0))
             SL = (XP1-XV(K,1))/(XV(K,2)-XV(K,1))
             IF (SL<=0._EB .OR. SL>=1._EB) CYCLE
             NCUT = NCUT+1; SC(NCUT) = SL
@@ -8525,144 +8541,109 @@ GEOMETRY_LOOP: DO IG=1,N_GEOMETRY
       ENDDO
       SEGMENT_LOOP: DO IC=1,NCUT-1
          XA = XV(:,1)+SC(IC)*(XV(:,2)-XV(:,1)); XB = XV(:,1)+SC(IC+1)*(XV(:,2)-XV(:,1))
-         XM = 0.5_EB*(XA+XB); SL = NORM2(XB-XA)
-         IF (ANY(XM<LO-2._EB/RDC) .OR. ANY(XM>HI+2._EB/RDC)) CYCLE SEGMENT_LOOP
-         IF (ANY(XM<=XD0) .OR. ANY(XM>=XD1)) CYCLE SEGMENT_LOOP           ! on the domain's boundary: not an edge of the flow
+         XM = 0.5_EB*(XA+XB); SL = NORM2(MESH_PLACE(XB)-MESH_PLACE(XA))     ! the length counted in cells along the edge
+         IF (ANY(XM<LO-2._EB*DEN(:,1)) .OR. ANY(XM>HI+2._EB*DEN(:,2))) CYCLE SEGMENT_LOOP
+         IF (ANY(.NOT.PER .AND. (XM<=XD0 .OR. XM>=XD1))) CYCLE SEGMENT_LOOP   ! on a side of the domain: not an edge of the flow
          DO QA=1,2
-            PQ(:,QA) = XM-0.5_EB*HC*D3(:,QA)
-         ENDDO
-         DO QA=1,2
-            XA = PQ(:,QA)-0.25_EB*HC*N3(:,3-QA)
-            PHI = CC_BALL_SOLID_FRACTION(NM,XA,0.5_EB*HC)
+            EN = -D3(:,QA); AL(QA) = 2._EB*HALF_CELL(XM,EN)/HC; PQ(:,QA) = XM+0.5_EB*HC*AL(QA)*EN
+            XK = XM+0.5_EB*HC*EN-0.25_EB*HC*N3(:,3-QA); PHI = CC_BALL_SOLID_FRACTION(NM,XK,0.5_EB*HC)
             IF (PHI<-1.E-9_EB) PHI = PHI+1._EB                                ! the ball's centre in the solid
-            WB(QA) = MIN(1._EB,MAX(0._EB,2._EB-2._EB*PHI/(5._EB/32._EB)))
+            WB(QA) = MIN(WW,MAX(0._EB,2._EB-2._EB*PHI/(5._EB/32._EB)))
          ENDDO
          IF (SUM(WB)*SL<=0._EB) CYCLE SEGMENT_LOOP
-         NSG = NSG+1; CALL GROW(SGT,NSG); SGT(:,NSG) = (/0.125_EB*SUM(WB)*SL/HC,N3(:,1),N3(:,2),0._EB,0._EB/)
-         NR0 = NR; NB0 = NCB; OWN = .FALSE.; FAR = .FALSE.; NOM = .FALSE.
+         NSG = NSG+1; CALL GROW(SGT,NSG)
+         SGT(:,NSG) = (/0.125_EB*SUM(WB)*SL,N3(:,1),N3(:,2),REAL((/IG,TRI/),EB),XM,AL/)
+         NR0 = NR; NB0 = NCB; OWN = .FALSE.; FAR = .FALSE.
          ARM_LOOP: DO QA=1,2
             COMPONENT_LOOP: DO K=IAXIS,KAXIS
                IF (N3(K,QA)==0._EB) CYCLE COMPONENT_LOOP
-               XI = (PQ(:,QA)-LO)*RDC+0.5_EB; XI(K) = XI(K)-0.5_EB
-               I0 = FLOOR(XI); FR = XI-REAL(I0,EB)
-               NC0 = NCB; CK = 0._EB
+               XA = MESH_PLACE(PQ(:,QA))
+               XI = (/PLACE_IN(M%IBP1+1,M%XC,PQ(1,QA)),PLACE_IN(M%JBP1+1,M%YC,PQ(2,QA)),PLACE_IN(M%KBP1+1,M%ZC,PQ(3,QA))/)
+               XI(K) = XA(K); I0 = FLOOR(XI); FR = XI-REAL(I0,EB)
                DO IP=0,7
                   OFF = (/IAND(IP,1),IAND(IP/2,1),IAND(IP/4,1)/)
                   LAM = PRODUCT(MERGE(FR,1._EB-FR,OFF==1))
                   IF (LAM<=0._EB) CYCLE
                   NF = I0+OFF
                   FAR = FAR .OR. ANY(NF<MERGE(0,1,(/IAXIS,JAXIS,KAXIS/)==K) .OR. NF>NBAR)
-                  CALL CORNER_PIECES(NF,K,QA,LAM,N3(K,QA),VH,CK)
+                  CALL CORNER_PIECES(NF,K,QA,LAM,N3(K,QA))
                ENDDO
-               IF (CK>0._EB) CB(5,NC0+1:NCB) = CB(5,NC0+1:NCB)/CK
             ENDDO COMPONENT_LOOP
          ENDDO ARM_LOOP
          IF (.NOT.OWN) THEN                                              ! no face of this mesh's region: not held here
             NR = NR0; NCB = NB0; NSG = NSG-1
             CYCLE SEGMENT_LOOP
          ENDIF
-         IF (NOM) THEN
-            WRITE(LU_ERR,'(A,I0,A,3F10.4,A)') 'ERROR: CC_O3E_FLUX, mesh ',NM,': the body edge at',XM, &
-                                              ' reads a piece whose mass this mesh does not have.'
-            STOP_STATUS = SETUP_STOP; RETURN
-         ENDIF
-         IF (SIZE(O%CFV)>0 .AND. (ANY(XM<LO) .OR. ANY(XM>HI))) THEN
-            WRITE(LU_ERR,'(A,I0,A,3F10.4,A)') 'ERROR: CC_O3E_FLUX, mesh ',NM,': the body edge at',XM, &
-                                              ' is held outside its mesh, which has blowing walls.'
-            STOP_STATUS = SETUP_STOP; RETURN
-         ENDIF
-         ! A segment that reads another mesh's faces needs that mesh's cells to be this one's (the same planes).
+         ! A segment that reads another mesh's faces needs that mesh's cells to be this one's, by FDS's rule for aligned cells.
          DO J=1,MERGE(M%N_NEIGHBORING_MESHES,0,FAR)
             ASSOCIATE (MO=>MESHES(M%NEIGHBORING_MESH(J)))
             IF (ALL(XM>=(/MO%XS,MO%YS,MO%ZS/)-3._EB/RDC .AND. XM<=(/MO%XF,MO%YF,MO%ZF/)+3._EB/RDC) .AND. &
-                ANY(ABS((/MO%XF-MO%XS,MO%YF-MO%YS,MO%ZF-MO%ZS/)/(/MO%IBAR,MO%JBAR,MO%KBAR/)*RDC-1._EB)>1.E-6_EB)) THEN
+                ANY(ABS((/MO%XF-MO%XS,MO%YF-MO%YS,MO%ZF-MO%ZS/)/(/MO%IBAR,MO%JBAR,MO%KBAR/)*RDC-1._EB)> &
+                    ALIGNMENT_TOLERANCE)) THEN
                WRITE(LU_ERR,'(A,I0,A,3F10.4,A)') 'ERROR: CC_O3E_FLUX, mesh ',NM,': the body edge at',XM, &
                                                  ' is near a mesh of another cell size.'
                STOP_STATUS = SETUP_STOP; RETURN
             ENDIF
             END ASSOCIATE
          ENDDO
-         DO QA=1,2
-            CALL CORNER_WALL(XM,IG,TRI(QA),N3(:,QA),QA)
-         ENDDO
       ENDDO SEGMENT_LOOP
    ENDDO EDGE_LOOP
 ENDDO GEOMETRY_LOOP
 END SUBROUTINE CORNER_ARMS
 
-SUBROUTINE CORNER_WALL(XM,IG,IT,NQ,QA)
-! For a blowing or sucking wall: the normal velocity along NQ of triangle IT of GEOM IG at the segment of midpoint XM,
-! the area mean over that triangle's CFACEs in the cut cells that hold XM (on a grid plane, the cells on both sides), as
-! a wall value of arm QA of segment NSG (row 7+QA of its table; none if none of these CFACEs moves).
-REAL(EB), INTENT(IN) :: XM(3),NQ(3)
-INTEGER, INTENT(IN) :: IG,IT,QA
-INTEGER, PARAMETER :: CORNER_SLOT=40                       ! value codes of the corner term's wall values: 41, 42
-INTEGER :: A,IL,J,K,II,JJ,LL,IC,NW,IR,LO(3),HI(3)
-REAL(EB) :: AW,XL(2),XW(3)
-REAL(EB), ALLOCATABLE :: WV(:,:),WT(:,:)
-DO A=IAXIS,KAXIS
-   SELECT CASE(A)
-      CASE(IAXIS)
-         IL = MIN(MAX(FLOOR((XM(A)-M%XS)*M%RDXI)+1,1),M%IBAR); XL = (/M%X(IL-1),M%X(IL)/)
-      CASE(JAXIS)
-         IL = MIN(MAX(FLOOR((XM(A)-M%YS)*M%RDETA)+1,1),M%JBAR); XL = (/M%Y(IL-1),M%Y(IL)/)
-      CASE DEFAULT
-         IL = MIN(MAX(FLOOR((XM(A)-M%ZS)*M%RDZETA)+1,1),M%KBAR); XL = (/M%Z(IL-1),M%Z(IL)/)
-   END SELECT
-   LO(A) = IL-MERGE(1,0,XM(A)<=XL(1)); HI(A) = IL+MERGE(1,0,XM(A)>=XL(2))
-ENDDO
-ALLOCATE(WV(6,8)); NW = 0; AW = 0._EB
-DO K=LO(KAXIS),HI(KAXIS)
-   DO J=LO(JAXIS),HI(JAXIS)
-      DO IL=LO(IAXIS),HI(IAXIS)
-         IF (M%CCVAR(IL,J,K,CC_CGSC)/=CC_CUTCFE) CYCLE
-         ASSOCIATE (CC=>M%CUT_CELL(M%CCVAR(IL,J,K,CC_IDCC)))
-         DO II=1,CC%NCELL
-            DO JJ=2,CC%CCELEM(1,II)+1
-               LL = CC%CCELEM(JJ,II)
-               IF (CC%FACE_LIST(1,LL)/=CC_FTYPE_CFINB) CYCLE
-               ASSOCIATE (CF=>M%CUT_FACE(CC%FACE_LIST(4,LL)))
-               IC = CF%CFACE_INDEX(CC%FACE_LIST(5,LL))
-               IF (IC>=1) THEN
-                  IF (ALL(CF%BODTRI(:,CC%FACE_LIST(5,LL))==(/IG,IT/))) THEN
-                     AW = AW+M%CFACE(IC)%AREA
-                     IF (TST .OR. SLX(M%CFACE(IC)%B1_INDEX)>0) THEN
-                        NW = NW+1; CALL GROW(WV,NW); WV(:,NW) = 0._EB; WV(1,NW) = M%CFACE(IC)%AREA
-                        IF (TST) THEN
-                           XW = CF%XYZCEN(:,CC%FACE_LIST(5,LL))
-                           DO A=IAXIS,KAXIS
-                              WV(3+A,NW) = O3E_TEST_WALL_COMPONENT(XW(IAXIS),XW(JAXIS),XW(KAXIS),A)
-                           ENDDO
-                        ELSE
-                           WV(4,NW) = REAL(SLX(M%CFACE(IC)%B1_INDEX),EB)
-                        ENDIF
-                     ENDIF
-                  ENDIF
-               ENDIF
-               END ASSOCIATE
-            ENDDO
-         ENDDO
-         END ASSOCIATE
-      ENDDO
-   ENDDO
-ENDDO
-IF (NW==0 .OR. AW<=0._EB) RETURN
-ALLOCATE(WT(3,NW))
-DO II=1,NW
-   WT(:,II) = WV(1,II)/AW*NQ
-ENDDO
-CALL NEW_SLOT(LO,NW,WV,WT,CORNER_SLOT+QA,NSG,IR); SGT(7+QA,NSG) = REAL(IR,EB)
-END SUBROUTINE CORNER_WALL
+PURE REAL(EB) FUNCTION PLACE_IN(NP,XP,X0)
+! Place of X0 among the NP increasing points XP, the first one's place 0; beyond the ends by the end's distance.
+INTEGER, INTENT(IN) :: NP
+REAL(EB), INTENT(IN) :: XP(NP),X0
+INTEGER :: J
+J = MIN(MAX(COUNT(XP<=X0),1),NP-1)
+PLACE_IN = REAL(J-1,EB)+(X0-XP(J))/(XP(J+1)-XP(J))
+END FUNCTION PLACE_IN
 
-SUBROUTINE CORNER_PIECES(NF,K,QA,LAM,NK,VH,CK)
+FUNCTION MESH_PLACE(X0) RESULT(XI)
+! Place of X0 in the mesh, in cells between its own planes.
+REAL(EB), INTENT(IN) :: X0(3)
+REAL(EB) :: XI(3)
+XI = (/PLACE_IN(M%IBAR+1,M%X,X0(1)),PLACE_IN(M%JBAR+1,M%Y,X0(2)),PLACE_IN(M%KBAR+1,M%Z,X0(3))/)
+END FUNCTION MESH_PLACE
+
+REAL(EB) FUNCTION HALF_CELL(X0,EN)
+! The distance from X0 along the unit vector EN that is half a cell between the mesh's own planes.
+REAL(EB), INTENT(IN) :: X0(3),EN(3)
+REAL(EB) :: P0(3),P1(3)
+INTEGER :: IT
+HALF_CELL = 0.5_EB*HC; P0 = MESH_PLACE(X0)
+DO IT=1,30
+   P1 = X0+HALF_CELL*EN; P1 = MESH_PLACE(P1); HALF_CELL = 0.5_EB*HALF_CELL/NORM2(P1-P0)
+ENDDO
+END FUNCTION HALF_CELL
+
+PURE REAL(EB) FUNCTION WEDGE_WEIGHT(CT,ST)
+! The corner weight of a wedge alone, CT and ST the cosine and sine of the angle between its two normals: from the solid
+! fraction PHI of the ball in CORNER_ARMS (its centre half a cell beyond the edge, a quarter behind the other plane).
+! In radii of the ball: H the centre's heights over the two planes, S the distances from its foot points to the edge,
+! PH half the angle of a side's part of its disc. PHI sums the sides' solid angles and heights times areas; flat: 27/32.
+REAL(EB), INTENT(IN) :: CT,ST
+INTEGER :: I
+REAL(EB) :: H(2),S(2),A2,PH,PHI
+H = (/-0.5_EB*CT,ST-0.5_EB/); S = (/1._EB-0.5_EB*ST,-CT/)
+PHI = MERGE(4._EB*PI,0._EB,ALL(H<0._EB))
+DO I=1,2
+   A2 = 1._EB-H(I)**2; PH = ACOS(MIN(1._EB,MAX(-1._EB,S(I)/SQRT(A2))))
+   PHI = PHI+MERGE(-2._EB,2._EB,H(I)<0._EB)*(ATAN2(ABS(H(I))*SIN(PH),COS(PH))-ABS(H(I))*PH)
+   PHI = PHI-H(I)*A2*(PH-SIN(PH)*COS(PH))
+ENDDO
+WEDGE_WEIGHT = MIN(1._EB,MAX(0._EB,2._EB-2._EB*PHI/(4._EB*PI*5._EB/32._EB)))
+END FUNCTION WEDGE_WEIGHT
+
+SUBROUTINE CORNER_PIECES(NF,K,QA,LAM,NK)
 ! An entry of arm QA of segment NSG for each gas piece of the Cartesian face of axis K at NF, of trilinear weight LAM and
-! normal component NK, with the piece's mass fraction (at most one) and a whole face's mass VH over the piece's, which
-! is its area times the distance of its pressure gradient. Adds the weight times the mass fraction to CK.
+! normal component NK, with the piece's area, FACE row and mass, its area times the distance of its pressure gradient, and
+! the whole face's mass. The mass of a piece with a cell on another mesh comes in O3E_CORNER_LISTS.
 INTEGER, INTENT(IN) :: NF(3),K,QA
-REAL(EB), INTENT(IN) :: LAM,NK,VH
-REAL(EB), INTENT(INOUT) :: CK
+REAL(EB), INTENT(IN) :: LAM,NK
 INTEGER :: J,IR,IP,ICF,NP,NC(3)
-REAL(EB) :: MF,RDN,DC(3)
+REAL(EB) :: MF,AP,RDN,DC(3)
 ICF = 0; NP = 0
 SELECT CASE(M%FCVAR(NF(IAXIS),NF(JAXIS),NF(KAXIS),CC_FGSC,K))
    CASE(CC_GASPHASE)
@@ -8681,104 +8662,18 @@ DO J=1,NP
    ENDIF
    IF (IP==0) CYCLE                                            ! a piece without a row (a far guard face)
    IF (IP<0) THEN
-      MF = PRODUCT(DC)/DC(K)/RDN
+      AP = PRODUCT(DC)/DC(K); MF = AP/RDN
    ELSEIF (F%FTYPE(IP)==CC_FTYPE_RGGAS) THEN
-      MF = F%AREA(IP)/RDN
+      AP = F%AREA(IP); MF = AP/RDN
    ELSE
-      MF = F%AREA(IP)*(O3E_SIDE_CENTROID(M,IP,2)-O3E_SIDE_CENTROID(M,IP,1))
+      AP = F%AREA(IP); MF = AP*(O3E_SIDE_CENTROID(M,IP,2)-O3E_SIDE_CENTROID(M,IP,1))
    ENDIF
    IF (IP>0) OWN = OWN .OR. BAND(IP)
-   NOM = NOM .OR. MF<=0._EB
    CALL ADD_ROW(IP,K,NF,IR)
    NCB = NCB+1; CALL GROW(CB,NCB)
-   CB(:,NCB) = (/REAL(NSG,EB),REAL(QA,EB),REAL(IR,EB),REAL(K,EB),LAM,MIN(1._EB,MF/VH),VH/MAX(MF,TWO_EPSILON_EB*VH),NK/)
-   CK = CK+LAM*CB(6,NCB)
+   CB(:,NCB) = (/REAL((/NSG,QA,IR,K/),EB),LAM,MF,AP,NK,REAL((/NF,IP/),EB),0._EB,0._EB,PRODUCT(DC)/(DC(K)*RDN)/)
 ENDDO
 END SUBROUTINE CORNER_PIECES
-
-SUBROUTINE CORNER_LISTS
-! After the numbering: the sample list of each segment's arm (weight times mass fraction times the normal component),
-! and per face of the region that the segments reach its list of returns, the transpose (faces in memory order): the
-! sample's weight over the mass fraction, times a whole face's mass over the piece's, times the segment's coefficient
-! over HC. Returns to faces outside the region are not kept.
-INTEGER :: II,JA,PL,NT
-INTEGER, ALLOCATABLE :: CNT(:),FX(:)
-REAL(EB), ALLOCATABLE :: WR(:,:)
-O%NCS = NSG
-ALLOCATE(O%CSP(2*NSG+1),O%CSI(NCB),O%CSW(NCB),O%CSV(2,NSG),O%CRR(2*NSG),WR(2,NCB))
-O%CSP = 0; O%CSP(1) = 1; O%CSV = 0; O%CRR = 0._EB
-DO II=1,NSG
-   DO JA=1,2
-      IF (SGT(7+JA,II)>0.5_EB) O%CSV(JA,II) = RN(NINT(SGT(7+JA,II)))
-   ENDDO
-ENDDO
-DO II=1,NCB
-   WR(1,II) = CB(5,II)*CB(6,II)*CB(8,II)
-   WR(2,II) = WR(1,II)*CB(7,II)*SGT(1,NINT(CB(1,II)))/HC
-ENDDO
-IF (CC_O3E_CORNER_RATE/=0._EB) CALL CORNER_RATE(WR)
-DO II=1,NCB
-   JA = 2*NINT(CB(1,II))-2+NINT(CB(2,II)); O%CSP(JA+1) = O%CSP(JA+1)+1
-   O%CSI(II) = RN(NINT(CB(3,II))); O%CSW(II) = WR(1,II)
-ENDDO
-DO JA=1,2*NSG
-   O%CSP(JA+1) = O%CSP(JA+1)+O%CSP(JA)
-ENDDO
-ALLOCATE(CNT(O%NB),FX(O%NB)); CNT = 0
-DO II=1,NCB
-   PL = O%CSI(II)
-   IF (PL>O%NB .OR. WR(2,II)==0._EB) CYCLE
-   CNT(PL) = CNT(PL)+1
-ENDDO
-O%NCF = COUNT(CNT>0); ALLOCATE(O%CTP(O%NCF+1),O%CTI(O%NCF)); O%CTP(1) = 1; JA = 0
-DO PL=1,O%NB
-   IF (CNT(PL)==0) CYCLE
-   JA = JA+1; O%CTI(JA) = PL; FX(PL) = O%CTP(JA); O%CTP(JA+1) = O%CTP(JA)+CNT(PL)
-ENDDO
-NT = O%CTP(O%NCF+1)-1; ALLOCATE(O%CTJ(NT),O%CTW(NT),O%QC(O%NB)); O%QC = 0._EB
-DO II=1,NCB
-   PL = O%CSI(II)
-   IF (PL>O%NB .OR. WR(2,II)==0._EB) CYCLE
-   O%CTJ(FX(PL)) = 2*NINT(CB(1,II))-2+NINT(CB(2,II)); O%CTW(FX(PL)) = WR(2,II); FX(PL) = FX(PL)+1
-ENDDO
-DEALLOCATE(CB,SGT)
-END SUBROUTINE CORNER_LISTS
-
-SUBROUTINE CORNER_RATE(WR)
-! The developer tables (CC_O3E_CORNER_RATE=K, not 0), which keep the rule's rate on the nearest pieces off the grid
-! planes: each entry's share LAM times S, S = MIN(K,1/RHO) for K>0 and RHO**K for K<0, RHO the piece's rate under the
-! linear table along the arm's normal over a regular face's, summed over all the arms that reach it. The samples are
-! means with these weights per component; both arms return the smaller of their totals, so that the term does no work
-! and no piece takes more than a regular face's rate.
-REAL(EB), INTENT(INOUT) :: WR(:,:)
-INTEGER :: II,JS,JQ,JK,PL
-REAL(EB) :: NV(3),RHO,SS,GS
-REAL(EB), ALLOCATABLE :: QT(:,:),GW(:),GT(:,:),TS(:)
-ALLOCATE(QT(6,O%NV),GW(NCB),GT(3,2*NSG),TS(NSG)); QT = 0._EB; GT = 0._EB; TS = 0._EB
-DO II=1,NCB
-   JS = NINT(CB(1,II)); JQ = NINT(CB(2,II)); NV = SGT(3*JQ-1:3*JQ+1,JS); PL = RN(NINT(CB(3,II)))
-   GS = CB(6,II)*CB(7,II)*CB(5,II)*4._EB*SGT(1,JS)
-   QT(:,PL) = QT(:,PL)+GS*(/NV(1)**2,NV(2)**2,NV(3)**2,2._EB*NV(1)*NV(2),2._EB*NV(1)*NV(3),2._EB*NV(2)*NV(3)/)
-ENDDO
-DO II=1,NCB
-   JS = NINT(CB(1,II)); JQ = NINT(CB(2,II)); NV = SGT(3*JQ-1:3*JQ+1,JS); PL = RN(NINT(CB(3,II)))
-   RHO = QT(1,PL)*NV(1)**2+QT(2,PL)*NV(2)**2+QT(3,PL)*NV(3)**2+QT(4,PL)*NV(1)*NV(2)+QT(5,PL)*NV(1)*NV(3) &
-        +QT(6,PL)*NV(2)*NV(3)
-   SS = 0._EB
-   IF (RHO>0._EB) SS = MERGE(MIN(CC_O3E_CORNER_RATE,1._EB/RHO),RHO**CC_O3E_CORNER_RATE,CC_O3E_CORNER_RATE>0._EB)
-   GW(II) = CB(6,II)*CB(5,II)*SS; JK = NINT(CB(4,II))
-   GT(JK,2*JS-2+JQ) = GT(JK,2*JS-2+JQ)+GW(II)
-ENDDO
-DO JS=1,NSG
-   IF (ANY(GT(:,2*JS-1:2*JS)>0._EB)) TS(JS) = MINVAL(GT(:,2*JS-1:2*JS),MASK=GT(:,2*JS-1:2*JS)>0._EB)
-ENDDO
-DO II=1,NCB
-   JS = NINT(CB(1,II)); JQ = NINT(CB(2,II)); JK = NINT(CB(4,II)); WR(:,II) = 0._EB
-   IF (GT(JK,2*JS-2+JQ)<=0._EB) CYCLE
-   WR(1,II) = GW(II)*CB(8,II)/GT(JK,2*JS-2+JQ)
-   WR(2,II) = WR(1,II)*TS(JS)*CB(7,II)*SGT(1,JS)/HC
-ENDDO
-END SUBROUTINE CORNER_RATE
 
 INTEGER FUNCTION PLACE(XR)
 ! Place in the velocity list of entry XR (0: none).
@@ -8823,6 +8718,368 @@ CALL MOVE_ALLOC(UWX,UW); CALL MOVE_ALLOC(SQX,SQ)
 END SUBROUTINE GROW_ENTRIES
 
 END SUBROUTINE O3E_BUILD_ARMS
+
+
+SUBROUTINE O3E_SEND_RECORDS(NW,NS,SB,DEST,NR,RB)
+! Exchange of records at setup: SB(:,1:NS) go to the processes DEST. RB(:,1:NR) holds those received, then those for this
+! process.
+INTEGER, INTENT(IN) :: NW,NS,DEST(:)
+REAL(EB), INTENT(IN) :: SB(:,:)
+INTEGER, INTENT(OUT) :: NR
+REAL(EB), ALLOCATABLE, INTENT(OUT) :: RB(:,:)
+INTEGER :: I,NF,NH
+INTEGER, ALLOCATABLE :: DF(:)
+REAL(EB), ALLOCATABLE :: SF(:,:),RF(:,:)
+NF = COUNT(DEST(1:NS)/=MY_RANK); NH = 0
+ALLOCATE(SF(NW,NF),DF(NF))
+DO I=1,NS
+   IF (DEST(I)==MY_RANK) CYCLE
+   NH = NH+1; SF(:,NH) = SB(1:NW,I); DF(NH) = DEST(I)
+ENDDO
+CALL CC_GRID_SEAM_EXCHANGE(NW,NF,SF,DF,NR,RF)
+ALLOCATE(RB(NW,NR+NS-NF)); RB(:,1:NR) = RF(:,1:NR)
+DO I=1,NS
+   IF (DEST(I)/=MY_RANK) CYCLE
+   NR = NR+1; RB(:,NR) = SB(1:NW,I)
+ENDDO
+END SUBROUTINE O3E_SEND_RECORDS
+
+
+SUBROUTINE O3E_HOLDER(NM,NC,NO,NK,SH)
+! The mesh NO, mesh NM or one next to it, that holds cell NC of mesh NM (a guard cell too), the cell's index NK there, and
+! SH, the periods of the domain between the two places. A cell outside a side of the domain that is not periodic is a guard
+! cell of the mesh beside it. NO is 0 if no mesh holds it.
+INTEGER, INTENT(IN) :: NM,NC(IAXIS:KAXIS)
+INTEGER, INTENT(OUT) :: NO,NK(IAXIS:KAXIS)
+REAL(EB), INTENT(OUT) :: SH(IAXIS:KAXIS)
+INTEGER :: J,MN,NB(IAXIS:KAXIS),NG(IAXIS:KAXIS)
+REAL(EB) :: P(IAXIS:KAXIS),Q(IAXIS:KAXIS),D(IAXIS:KAXIS),LO(IAXIS:KAXIS),HI(IAXIS:KAXIS)
+LOGICAL :: PER(IAXIS:KAXIS)
+TYPE(MESH_TYPE), POINTER :: M
+M => MESHES(NM); NB = (/M%IBAR,M%JBAR,M%KBAR/); NO = NM; NK = NC; SH = 0._EB
+IF (ALL(NC>=1) .AND. ALL(NC<=NB)) RETURN
+NG = MIN(MAX(NC,0),NB+1)                            ! beyond the mesh's arrays, by the width of their last cell
+D = (/M%DX(NG(IAXIS)),M%DY(NG(JAXIS)),M%DZ(NG(KAXIS))/)
+P = (/M%XC(NG(IAXIS)),M%YC(NG(JAXIS)),M%ZC(NG(KAXIS))/)+REAL(NC-NG,EB)*D
+LO = (/XS_MIN,YS_MIN,ZS_MIN/); HI = (/XF_MAX,YF_MAX,ZF_MAX/); PER = (/PERIODIC_DOMAIN_X,PERIODIC_DOMAIN_Y,PERIODIC_DOMAIN_Z/)
+SH = MERGE(HI-LO,0._EB,PER .AND. P<LO)-MERGE(HI-LO,0._EB,PER .AND. P>HI); P = P+SH
+Q = P+MERGE(D,0._EB,.NOT.PER .AND. P<LO)-MERGE(D,0._EB,.NOT.PER .AND. P>HI)
+NO = 0
+DO J=0,M%N_NEIGHBORING_MESHES
+   MN = NM; IF (J>0) MN = M%NEIGHBORING_MESH(J)
+   ASSOCIATE (MO=>MESHES(MN))
+   IF (ALL(Q>=(/MO%XS,MO%YS,MO%ZS/)) .AND. ALL(Q<(/MO%XF,MO%YF,MO%ZF/))) NO = MN
+   END ASSOCIATE
+ENDDO
+IF (NO==0) RETURN
+ASSOCIATE (MO=>MESHES(NO))
+NK = (/COUNT(MO%X(0:MO%IBAR)<P(IAXIS)),COUNT(MO%Y(0:MO%JBAR)<P(JAXIS)),COUNT(MO%Z(0:MO%KBAR)<P(KAXIS))/)
+END ASSOCIATE
+END SUBROUTINE O3E_HOLDER
+
+
+SUBROUTINE O3E_CORNER_LISTS
+! Called by CC_O3E_SETUP after O3E_BUILD_ARMS: the lists of the corner term of each mesh (FV%O3) from its segments and samples
+! (O3E_CN). A sample needs the mass of its piece: the piece's area times the distance of the centroids of the cells on its two
+! sides. A segment needs the normal velocity of its two walls, the area mean over the CFACEs of its triangles in the cut cells
+! that hold its mid-point. The mesh that holds a cell answers for it: this one, or a mesh next to it to which a request goes.
+! The CFACEs of other meshes take rows after CFV's in the wall velocity lists, whose normal velocity comes per stage.
+INTEGER, PARAMETER :: NWQ=14,NWA=13,ASK_WALL=3
+INTEGER :: NM,NO,NS,NR,I,J,K,L,S,AX,IP,NC(3),NK(3)
+INTEGER, ALLOCATABLE :: DEST(:),SLX(:)
+REAL(EB) :: SH(3),PC(3),PL(3),RE(NWQ)
+REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
+LOGICAL :: TST,PER(3)
+TYPE(MESH_TYPE), POINTER :: M
+TYPE(CC_O3E_TYPE), POINTER :: O
+TYPE(O3E_CORNER_TYPE), POINTER :: CN
+TST = PERIODIC_TEST>=31 .AND. PERIODIC_TEST<=37              ! walls with the exact solution's velocity
+PER = (/PERIODIC_DOMAIN_X,PERIODIC_DOMAIN_Y,PERIODIC_DOMAIN_Z/); PL = (/XF_MAX-XS_MIN,YF_MAX-YS_MIN,ZF_MAX-ZS_MIN/)
+
+! The requests: mesh asked, this mesh, sample, side (1 low, 2 high) of its face whose cell another mesh holds, axis, cell there,
+! centroid of the piece; or mesh asked, this mesh, arm, ASK_WALL, GEOM, triangle, mid-point of the segment there, the periods
+! of the domain by which it is moved.
+ALLOCATE(SB(NWQ,1024),DEST(1024)); NS = 0
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM); CN => O3E_CN(NM)
+   DO L=1,CN%NCB
+      AX = NINT(CN%CB(4,L)); IP = NINT(CN%CB(12,L)); PC = 0._EB
+      IF (IP>0) PC = M%FV%FACE%XYZCEN(:,IP)
+      DO S=1,2
+         NC = NINT(CN%CB(9:11,L)); NC(AX) = NC(AX)+S-1
+         CALL O3E_HOLDER(NM,NC,NO,NK,SH)
+         IF (NO==0 .OR. (NO==NM .AND. ALL(NK==NC))) THEN
+            CN%CB(12+S,L) = SIDE_OFFSET(M,IP,AX,S,NC)
+         ELSE
+            RE(1:8) = REAL((/NO,NM,L,S,AX,NK/),EB); RE(9:11) = PC+SH; CALL ADD(RE(1:11),PROCESS(NO))
+         ENDIF
+      ENDDO
+   ENDDO
+   DO S=0,26                                                 ! the point itself (13) and its images across periodic sides
+      NC = (/MODULO(S,3),MODULO(S/3,3),S/9/)-1
+      IF (ANY(NC/=0 .AND. .NOT.PER)) CYCLE
+      SH = REAL(NC,EB)*PL
+      DO K=1,2*CN%NSG
+         I = (K+1)/2; PC = CN%SG(11:13,I)+SH
+         DO J=1,M%N_NEIGHBORING_MESHES                       ! this mesh is one of them
+            NO = M%NEIGHBORING_MESH(J)
+            ASSOCIATE (MO=>MESHES(NO))
+            IF (ANY(PC<(/MO%XS,MO%YS,MO%ZS/)-GEOMEPS) .OR. ANY(PC>(/MO%XF,MO%YF,MO%ZF/)+GEOMEPS)) CYCLE
+            END ASSOCIATE
+            RE = (/REAL((/NO,NM,K,ASK_WALL/),EB),CN%SG(8,I),CN%SG(10-MOD(K,2),I),0._EB,0._EB,PC,SH/)
+            CALL ADD(RE,PROCESS(NO))
+         ENDDO
+      ENDDO
+   ENDDO
+ENDDO
+CALL O3E_SEND_RECORDS(NWQ,NS,SB,DEST,NR,RB)
+
+! The answers: mesh, sample, side, the centroid's offset from the face along its axis, one (0: no gas at that face there); or
+! mesh, arm, ASK_WALL, and per CFACE its area, its place in CFV (0: at rest) and mesh, normal, jet and BT.
+DEALLOCATE(SB,DEST); ALLOCATE(SB(NWA,NR+1),DEST(NR+1)); NS = 0
+DO NO=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   IF (.NOT.ANY(NINT(RB(1,1:NR))==NO)) CYCLE
+   M => MESHES(NO); O => M%FV%O3
+   ALLOCATE(SLX(SIZE(M%BOUNDARY_PROP1))); SLX = 0; SLX(O%CFV) = (/(J,J=1,SIZE(O%CFV))/)
+   DO K=1,NR
+      IF (NINT(RB(1,K))/=NO) CYCLE
+      IF (NINT(RB(4,K))==ASK_WALL) THEN
+         CALL ANSWER_WALL(RB(:,K))
+      ELSE
+         CALL ANSWER_SIDE(RB(:,K))
+      ENDIF
+   ENDDO
+   DEALLOCATE(SLX)
+ENDDO
+CALL O3E_SEND_RECORDS(NWA,NS,SB,DEST,NR,RB)
+
+! The masses of the pieces with a cell on another mesh, then the lists of each mesh.
+DO K=1,NR
+   S = NINT(RB(3,K)); IF (S==ASK_WALL) CYCLE
+   L = NINT(RB(2,K)); CN => O3E_CN(NINT(RB(1,K)))
+   CN%CB(12+S,L) = RB(4,K); CN%CB(7,L) = CN%CB(7,L)*RB(5,K); CN%CB(6,L) = CN%CB(7,L)*(CN%CB(14,L)-CN%CB(13,L))
+ENDDO
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM); O => M%FV%O3; CN => O3E_CN(NM)
+   CALL WALL_LISTS
+   CALL SAMPLE_LISTS
+ENDDO
+DEALLOCATE(O3E_CN)
+
+CONTAINS
+
+SUBROUTINE ADD(REC,IPR)
+! Appends record REC, filled up with zeros, for process IPR.
+REAL(EB), INTENT(IN) :: REC(:)
+INTEGER, INTENT(IN) :: IPR
+INTEGER, ALLOCATABLE :: DX(:)
+REAL(EB), ALLOCATABLE :: SX(:,:)
+IF (NS==SIZE(DEST)) THEN
+   ALLOCATE(SX(SIZE(SB,1),2*NS),DX(2*NS)); SX(:,1:NS) = SB; DX(1:NS) = DEST
+   CALL MOVE_ALLOC(SX,SB); CALL MOVE_ALLOC(DX,DEST)
+ENDIF
+NS = NS+1; SB(:,NS) = 0._EB; SB(1:SIZE(REC),NS) = REC; DEST(NS) = IPR
+END SUBROUTINE ADD
+
+REAL(EB) FUNCTION SIDE_OFFSET(MS,P,A,IS,N)
+! The centroid of cell N of mesh MS, the cell on side IS (1 low, 2 high) of its face P (below 1: a regular face) of axis A:
+! its distance above the face along A.
+TYPE(MESH_TYPE), INTENT(IN) :: MS
+INTEGER, INTENT(IN) :: P,A,IS,N(3)
+INTEGER :: C(3)
+REAL(EB) :: D(3)
+C = MIN(MAX(N,0),(/MS%IBP1,MS%JBP1,MS%KBP1/)); D = (/MS%DX(C(IAXIS)),MS%DY(C(JAXIS)),MS%DZ(C(KAXIS))/)
+SIDE_OFFSET = (REAL(IS,EB)-1.5_EB)*D(A)
+IF (P<1) RETURN
+IF (MS%FV%FACE%FTYPE(P)/=CC_FTYPE_RGGAS) SIDE_OFFSET = O3E_SIDE_CENTROID(MS,P,IS)-MS%FV%FACE%XYZCEN(A,P)
+END FUNCTION SIDE_OFFSET
+
+SUBROUTINE ANSWER_SIDE(RQ)
+! For request RQ: the centroid of the cell on the side asked for, of a cut face at its piece of the nearest centroid.
+REAL(EB), INTENT(IN) :: RQ(:)
+INTEGER :: P,A,IS,N(3),NF(3)
+REAL(EB) :: AN(5)
+A = NINT(RQ(5)); IS = NINT(RQ(4)); N = NINT(RQ(6:8)); NF = N; NF(A) = N(A)+1-IS; P = O3E_ROW(M,A,NF)
+IF (P>0) THEN
+   IF (M%FV%FACE%FTYPE(P)==CC_FTYPE_CFGAS) THEN
+      ASSOCIATE (CF=>M%CUT_FACE(M%FV%FACE%SRC_ICF(P)))
+      P = CF%FC(MINLOC(SUM((CF%XYZCEN(IAXIS:KAXIS,1:CF%NFACE)-SPREAD(RQ(9:11),2,CF%NFACE))**2,DIM=1),DIM=1))
+      END ASSOCIATE
+   ENDIF
+ENDIF
+AN = (/RQ(2:4),SIDE_OFFSET(M,P,A,IS,N),MERGE(0._EB,1._EB,P==0)/); CALL ADD(AN,PROCESS(NINT(RQ(2))))
+END SUBROUTINE ANSWER_SIDE
+
+SUBROUTINE ANSWER_WALL(RQ)
+! For request RQ: the CFACEs of the triangle in the cut cells of mesh M that hold the point (on a grid plane, to the geometry's
+! resolution, the cells on both sides). In the verification cases the wall velocity takes the place of the normal.
+REAL(EB), INTENT(IN) :: RQ(:)
+INTEGER :: IL,JL,KL,II,JJ,LL,IC,JC,A,LO(3),HI(3),BQ(2)
+REAL(EB) :: UW(7),AN(NWA)
+IF (SIZE(O%CFV)==0 .AND. .NOT.TST) RETURN
+BQ = NINT(RQ(5:6))
+LO = (/COUNT(M%X(1:M%IBAR)<RQ(9)-GEOMEPS),COUNT(M%Y(1:M%JBAR)<RQ(10)-GEOMEPS),COUNT(M%Z(1:M%KBAR)<RQ(11)-GEOMEPS)/)+1
+HI = (/COUNT(M%X(0:M%IBAR-1)<=RQ(9)+GEOMEPS),COUNT(M%Y(0:M%JBAR-1)<=RQ(10)+GEOMEPS),COUNT(M%Z(0:M%KBAR-1)<=RQ(11)+GEOMEPS)/)
+DO KL=LO(KAXIS),HI(KAXIS)
+   DO JL=LO(JAXIS),HI(JAXIS)
+      DO IL=LO(IAXIS),HI(IAXIS)
+         IF (M%CCVAR(IL,JL,KL,CC_CGSC)/=CC_CUTCFE) CYCLE
+         ASSOCIATE (CC=>M%CUT_CELL(M%CCVAR(IL,JL,KL,CC_IDCC)))
+         DO II=1,CC%NCELL
+            DO JJ=2,CC%CCELEM(1,II)+1
+               LL = CC%CCELEM(JJ,II)
+               IF (CC%FACE_LIST(1,LL)/=CC_FTYPE_CFINB) CYCLE
+               ASSOCIATE (CF=>M%CUT_FACE(CC%FACE_LIST(4,LL)))
+               IC = CF%CFACE_INDEX(CC%FACE_LIST(5,LL))
+               IF (IC<1) CYCLE                                ! a cut face in an OBST has no CFACE
+               IF (M%CFACE(IC)%AREA<=0._EB) CYCLE
+               IF (.NOT.SAME_TRIANGLE(CF%BODTRI(:,CC%FACE_LIST(5,LL)),BQ,RQ(12:14))) CYCLE
+               JC = SLX(M%CFACE(IC)%B1_INDEX); UW = 0._EB
+               IF (JC>0) UW = (/O%NJ(JC,:),O%TJ(JC,:),O%BT(JC)/)
+               IF (TST) THEN
+                  ASSOCIATE (XW=>CF%XYZCEN(:,CC%FACE_LIST(5,LL)))
+                  UW(1:3) = (/(O3E_TEST_WALL_COMPONENT(XW(IAXIS),XW(JAXIS),XW(KAXIS),A),A=IAXIS,KAXIS)/)
+                  END ASSOCIATE
+               ENDIF
+               AN = (/RQ(2:4),M%CFACE(IC)%AREA,REAL(JC,EB),RQ(1),UW/); CALL ADD(AN,PROCESS(NINT(RQ(2))))
+               END ASSOCIATE
+            ENDDO
+         ENDDO
+         END ASSOCIATE
+      ENDDO
+   ENDDO
+ENDDO
+END SUBROUTINE ANSWER_WALL
+
+LOGICAL FUNCTION SAME_TRIANGLE(BT,BQ,SQ)
+! Whether triangle BT (GEOM, triangle) is triangle BQ or, across a periodic side, that of the body's copy: BQ moved by SQ.
+INTEGER, INTENT(IN) :: BT(2),BQ(2)
+REAL(EB), INTENT(IN) :: SQ(3)
+SAME_TRIANGLE = ALL(BT==BQ)
+IF (ANY(SQ/=0._EB)) SAME_TRIANGLE = ALL(ABS(CENTROID(BT)-CENTROID(BQ)-SQ)<=GEOMEPS)
+END FUNCTION SAME_TRIANGLE
+
+FUNCTION CENTROID(BT)
+! The centroid of triangle BT (GEOM, triangle).
+INTEGER, INTENT(IN) :: BT(2)
+INTEGER :: JV,IV
+REAL(EB) :: CENTROID(3)
+CENTROID = 0._EB
+DO JV=3*BT(2)-2,3*BT(2)
+   IV = 3*GEOMETRY(BT(1))%FACES(JV); CENTROID = CENTROID+GEOMETRY(BT(1))%VERTS(IV-2:IV)/3._EB
+ENDDO
+END FUNCTION CENTROID
+
+SUBROUTINE WALL_LISTS
+! The arms of mesh NM at walls that blow or suck: the rows of their CFACEs in the wall velocity lists, with their weights: their
+! share of the area times the arm's normal, over the arm's size. New rows for the CFACEs of other meshes without one. In the
+! verification cases the value itself.
+INTEGER :: N,NN,JA,I0
+INTEGER, ALLOCATABLE :: IR(:),RW(:),NX(:),XWS(:,:)
+REAL(EB) :: NQ(3)
+REAL(EB), ALLOCATABLE :: AW(:),NJX(:,:),TJX(:,:),BTX(:)
+IR = PACK((/(K,K=1,NR)/),NINT(RB(1,1:NR))==NM .AND. NINT(RB(3,1:NR))==ASK_WALL)
+ALLOCATE(AW(2*CN%NSG),NX(2*CN%NSG+1),O%CSV(2*CN%NSG),RW(SIZE(IR))); AW = 0._EB; NX = 0; O%CSV = 0._EB; RW = 0
+I0 = SIZE(O%CFV); NN = I0+O%NRW
+ALLOCATE(XWS(2,O%NRW+SIZE(IR)),NJX(NN+SIZE(IR),3),TJX(NN+SIZE(IR),3),BTX(NN+SIZE(IR)))
+XWS(:,1:O%NRW) = O%XWS; NJX(1:NN,:) = O%NJ; TJX(1:NN,:) = O%TJ; BTX(1:NN) = O%BT
+DO N=1,SIZE(IR)
+   K = IR(N); JA = NINT(RB(2,K)); AW(JA) = AW(JA)+RB(4,K); J = NINT(RB(5,K)); NO = NINT(RB(6,K))
+   IF (J==0) CYCLE
+   NX(JA+1) = NX(JA+1)+1; RW(N) = J
+   IF (NO==NM) CYCLE
+   DO I=1,NN-I0
+      IF (XWS(1,I)==NO .AND. XWS(2,I)==J) EXIT
+   ENDDO
+   RW(N) = I0+I
+   IF (I0+I<=NN) CYCLE
+   NN = NN+1; XWS(:,I) = (/NO,J/); NJX(NN,:) = RB(7:9,K); TJX(NN,:) = RB(10:12,K); BTX(NN) = RB(13,K)
+ENDDO
+IF (NN>I0+O%NRW) THEN
+   O%NRW = NN-I0; O%XWS = XWS(:,1:O%NRW); O%NJ = NJX(1:NN,:); O%TJ = TJX(1:NN,:); O%BT = BTX(1:NN)
+   DEALLOCATE(O%UWC); ALLOCATE(O%UWC(0:NN,3)); O%UWC = 0._EB
+ENDIF
+O%CWA = PACK((/(JA,JA=1,2*CN%NSG)/),NX(2:)>0); O%NCW = SIZE(O%CWA)
+ALLOCATE(O%CWP(O%NCW+1)); O%CWP(1) = 1
+DO I=1,O%NCW
+   O%CWP(I+1) = O%CWP(I)+NX(O%CWA(I)+1)
+ENDDO
+NX = 0; NX(O%CWA) = O%CWP(1:O%NCW); ALLOCATE(O%CWJ(O%CWP(O%NCW+1)-1),O%CWW(O%CWP(O%NCW+1)-1,3))
+DO N=1,SIZE(IR)
+   K = IR(N); JA = NINT(RB(2,K)); I = (JA+1)/2; J = 2-MOD(JA,2)
+   NQ = CN%SG(3*J-1:3*J+1,I)*RB(4,K)/AW(JA)/CN%SG(13+J,I)
+   IF (TST) O%CSV(JA) = O%CSV(JA)+DOT_PRODUCT(NQ,RB(7:9,K))
+   IF (RW(N)==0) CYCLE
+   O%CWJ(NX(JA)) = RW(N); O%CWW(NX(JA),:) = NQ; NX(JA) = NX(JA)+1
+ENDDO
+END SUBROUTINE WALL_LISTS
+
+SUBROUTINE SAMPLE_LISTS
+! The sample list of each segment's arm of mesh NM (weight times mass fraction times the normal component, over the arm's size),
+! and per face of the region that the segments reach its list of returns, the transpose (faces in memory order): the sample's
+! weight over the mass fraction, times a whole face's mass over the piece's, times the segment's coefficient over HC and the
+! other arm's size. Returns to faces outside the region are not kept.
+INTEGER :: II,JA,PL,NT,I1,I2
+INTEGER, ALLOCATABLE :: CNT(:),FX(:)
+REAL(EB) :: HC,CK
+REAL(EB), ALLOCATABLE :: WR(:,:)
+HC = (M%DXI*M%DETA*M%DZETA)**ONTH
+ASSOCIATE (NSG=>CN%NSG,NCB=>CN%NCB,SG=>CN%SG,CB=>CN%CB)
+! Each piece's mass fraction (at most one) and a whole face's mass over the piece's, in place of its mass and area. A face's
+! trilinear weight is the part of the arm's layer (one cell from the triangle, half a cell to each side of the other one) in
+! that face: exact for walls along the grid, to first order in the tilt otherwise. It is spread over the open part of the face,
+! which it cannot exceed; the weights of each component of an arm are divided by their sum.
+I1 = 1; I2 = 0; CK = 0._EB
+DO II=1,NCB
+   IF (ANY(CB((/1,2,4/),II)/=CB((/1,2,4/),I1))) THEN
+      IF (CK>0._EB) CB(5,I1:II-1) = CB(5,I1:II-1)/CK
+      I1 = II; CK = 0._EB
+   ENDIF
+   CB(7,II) = CB(15,II)/MAX(CB(6,II),TWO_EPSILON_EB*CB(15,II)); CB(6,II) = MIN(1._EB,MAX(0._EB,CB(6,II))/CB(15,II))
+   IF (II>I2) THEN                                                      ! the pieces II to I2 of the next face
+      DO I2=II,NCB-1
+         IF (ANY(CB((/1,2,4,9,10,11/),I2+1)/=CB((/1,2,4,9,10,11/),II))) EXIT
+      ENDDO
+      CB(5,II:I2) = CB(5,II)/MAX(CB(5,II),CB(6,II)+SUM(MIN(1._EB,MAX(0._EB,CB(6,II+1:I2))/CB(15,II+1:I2))))
+   ENDIF
+   CK = CK+CB(5,II)*CB(6,II)
+ENDDO
+IF (CK>0._EB) CB(5,I1:NCB) = CB(5,I1:NCB)/CK
+O%NCS = NSG
+ALLOCATE(O%CSP(2*NSG+1),O%CSI(NCB),O%CSW(NCB),O%CRR(2*NSG),WR(2,NCB))
+O%CSP = 0; O%CSP(1) = 1; O%CRR = 0._EB
+DO II=1,NCB
+   I1 = NINT(CB(1,II)); JA = NINT(CB(2,II)); WR(1,II) = CB(5,II)*CB(6,II)*CB(8,II)
+   WR(2,II) = WR(1,II)*CB(7,II)*SG(1,I1)/HC*SG(16-JA,I1); WR(1,II) = WR(1,II)/SG(13+JA,I1)
+ENDDO
+DO II=1,NCB
+   JA = 2*NINT(CB(1,II))-2+NINT(CB(2,II)); O%CSP(JA+1) = O%CSP(JA+1)+1
+   O%CSI(II) = NINT(CB(3,II)); O%CSW(II) = WR(1,II)
+ENDDO
+DO JA=1,2*NSG
+   O%CSP(JA+1) = O%CSP(JA+1)+O%CSP(JA)
+ENDDO
+ALLOCATE(CNT(O%NB),FX(O%NB)); CNT = 0
+DO II=1,NCB
+   PL = O%CSI(II)
+   IF (PL>O%NB .OR. WR(2,II)==0._EB) CYCLE
+   CNT(PL) = CNT(PL)+1
+ENDDO
+O%NCF = COUNT(CNT>0); ALLOCATE(O%CTP(O%NCF+1),O%CTI(O%NCF)); O%CTP(1) = 1; JA = 0
+DO PL=1,O%NB
+   IF (CNT(PL)==0) CYCLE
+   JA = JA+1; O%CTI(JA) = PL; FX(PL) = O%CTP(JA); O%CTP(JA+1) = O%CTP(JA)+CNT(PL)
+ENDDO
+NT = O%CTP(O%NCF+1)-1; ALLOCATE(O%CTJ(NT),O%CTW(NT),O%QC(O%NB)); O%QC = 0._EB
+DO II=1,NCB
+   PL = O%CSI(II)
+   IF (PL>O%NB .OR. WR(2,II)==0._EB) CYCLE
+   O%CTJ(FX(PL)) = 2*NINT(CB(1,II))-2+NINT(CB(2,II)); O%CTW(FX(PL)) = WR(2,II); FX(PL) = FX(PL)+1
+ENDDO
+END ASSOCIATE
+END SUBROUTINE SAMPLE_LISTS
+
+END SUBROUTINE O3E_CORNER_LISTS
 
 
 SUBROUTINE O3E_BUILD_ROT(NM)
@@ -13013,6 +13270,7 @@ R = FAC/O%FT; O%FT = FAC
 O%UP(O%KP(11)+1:O%KP(12)) = R*O%UP(O%KP(11)+1:O%KP(12))
 O%UP(O%KP(13)+1:) = R*O%UP(O%KP(13)+1:)
 O%WKU = R*O%WKU; O%KIN = R*O%KIN; O%BIN = R*R*O%BIN
+IF (CC_O3E_FLUX) O%CSV = R*O%CSV
 END SUBROUTINE O3E_TEST_WALL_RATE
 
 SUBROUTINE O3E_TEST_BAND_FORCE(NM)
@@ -21419,20 +21677,30 @@ IF (CC_O3E_FLUX) THEN
       ENDDO
       DR(I) = S
    ENDDO
-   ! The corner term at the bodies' sharp edges: per segment its two arms' samples along the walls' normals, each with
-   ! its wall's normal velocity, and the products; then per face that the segments reach the sum of their returns, kept
-   ! apart from QX (which the face loops scale by the inverse distance).
+   ! The corner term at the bodies' sharp edges: the velocity of the walls that blow or suck along their normals; each arm's
+   ! sample of the gas along its wall's normal; per segment the difference of its two arms relative to their walls times the
+   ! samples; then per face that the segments reach the sum of their returns, kept apart from QX (which the face loops scale
+   ! by the inverse distance).
    ASSOCIATE (CSP=>M%FV%O3%CSP,CSI=>M%FV%O3%CSI,CSW=>M%FV%O3%CSW,CSV=>M%FV%O3%CSV,CRR=>M%FV%O3%CRR,CTP=>M%FV%O3%CTP, &
-              CTI=>M%FV%O3%CTI,CTJ=>M%FV%O3%CTJ,CTW=>M%FV%O3%CTW,QC=>M%FV%O3%QC)
+              CTI=>M%FV%O3%CTI,CTJ=>M%FV%O3%CTJ,CTW=>M%FV%O3%CTW,QC=>M%FV%O3%QC,CWA=>M%FV%O3%CWA,CWP=>M%FV%O3%CWP, &
+              CWJ=>M%FV%O3%CWJ,CWW=>M%FV%O3%CWW)
+   DO I=1,M%FV%O3%NCW
+      S = 0._EB
+      DO J=CWP(I),CWP(I+1)-1
+         S = S+CWW(J,1)*UWC(CWJ(J),1)+CWW(J,2)*UWC(CWJ(J),2)+CWW(J,3)*UWC(CWJ(J),3)
+      ENDDO
+      CSV(CWA(I)) = S
+   ENDDO
+   DO I=1,2*M%FV%O3%NCS
+      S = 0._EB
+      DO J=CSP(I),CSP(I+1)-1
+         S = S+CSW(J)*UP(CSI(J))
+      ENDDO
+      CRR(I) = S
+   ENDDO
    DO I=1,M%FV%O3%NCS
-      G(1) = UP(CSV(1,I)); G(2) = UP(CSV(2,I))
-      DO J=CSP(2*I-1),CSP(2*I)-1
-         G(1) = G(1)+CSW(J)*UP(CSI(J))
-      ENDDO
-      DO J=CSP(2*I),CSP(2*I+1)-1
-         G(2) = G(2)+CSW(J)*UP(CSI(J))
-      ENDDO
-      CRR(2*I-1) = (G(1)-G(2))*G(2); CRR(2*I) = (G(2)-G(1))*G(1)
+      G(1) = CRR(2*I-1); G(2) = CRR(2*I); S = (G(1)-CSV(2*I-1))-(G(2)-CSV(2*I))
+      CRR(2*I-1) = S*G(2); CRR(2*I) = -S*G(1)
    ENDDO
    DO I=1,M%FV%O3%NCF
       S = 0._EB
