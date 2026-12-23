@@ -5,8 +5,6 @@
 # boundary, so each block is given with its image one period on, which the cells across x=0 see. Small cut
 # cells next to x=0 link and join cells across the periodic boundary, those next to x=0.4 and z=0.2 cells of the
 # meshes across. The six-mesh case must reproduce the one-mesh case.
-# CC_O3E_STAB=0: the state redistribution of the momentum, which treats the two copies of a face on a
-# periodic boundary differently on one mesh and on several, is off.
 
 &MESH IJK=4,16,4, XB=0.0,0.2,0.0,0.8,0.0,0.2, MPI_PROCESS=0 /
 &MESH IJK=4,16,4, XB=0.2,0.4,0.0,0.8,0.0,0.2, MPI_PROCESS=1 /
@@ -17,7 +15,7 @@
 
 &TIME T_END=1., DT=0.01, LOCK_TIME_STEP=.TRUE. /
 &DUMP DT_DEVC=0.05, DT_HRR=0.05, SIG_FIGS=16, SIG_FIGS_EXP=3 /
-&MISC SIMULATION_MODE='DNS', NOISE=.FALSE., STRATIFICATION=.FALSE., TMPA=20., CC_O3E=.TRUE., CC_O3E_STAB=0 /
+&MISC SIMULATION_MODE='DNS', NOISE=.FALSE., STRATIFICATION=.FALSE., TMPA=20., CC_O3E=.TRUE. /
 &PRES SOLVER='UGLMAT' /
 &RADI RADIATION=.FALSE. /
 

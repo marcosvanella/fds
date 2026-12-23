@@ -8488,7 +8488,7 @@ In the cases \ct{geom_turned_blocks_periodic_N16_1mesh} and \ct{geom_turned_bloc
 Block A crosses the periodic boundary $x=0$; block B, beside it in $y$, has one tip about a quarter of a cell inside $x=0$ and the other about a quarter of a cell below $x=0.4$~m.
 FDS does not copy a \ct{GEOM} across a periodic boundary, so each block is given with its image one period away in $x$, which the cells across $x=0$ see.
 The gas has the molecular weight of air and a viscosity of 0.004~kg/(m\,s), so the flow driven by the blocks is laminar.
-Both cases use the cut-cell momentum scheme of \ct{CC_O3E} without the state redistribution of the momentum, which treats the two copies of a face on a periodic boundary differently on one mesh and on several.
+Both cases use the cut-cell momentum scheme of \ct{CC_O3E}.
 The second case cuts the domain into six meshes at $x=0.2$~m, $x=0.4$~m and $z=0.2$~m, one per process, so that the two meshes between $x=0.2$~m and $x=0.4$~m do not touch the periodic boundary, and four meshes meet along the edges $x=0.2$~m and $x=0.4$~m at $z=0.2$~m.
 The $u$ and $w$ velocity components at five points near the periodic boundary and near these edges, the pressure and viscous forces on the blocks, and their convective heat flows are compared with those of the one-mesh case every 0.05~s from $t=0.1$~s, with a relative tolerance of $10^{-9}$; $u$ at one of the points and the vertical pressure force on block B are left out, as each comes within $10^{-3}$ of its largest value of zero at an output time, where a relative difference does not measure round-off.
 The observed differences are below $2 \times 10^{-11}$, and below $10^{-9}$ against the same blocks moved by four cells into the domain.

@@ -1754,25 +1754,35 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RIF     !< Their index in FVX, FVY, FVZ
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RNP     !< Start of each neighbourhood's list of members
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RNM     !< The members, as places in the redistributed list
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RNG     !< Weights of the members' velocities in the neighbourhood's plane
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RNG     !< Their weights in the plane at its small face, less that face's velocity
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RFP     !< Start of each face's list of neighbourhoods
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RFN     !< The neighbourhoods in those lists
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RFB     !< The face's share in each one, and the share times its offset (m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RFB     !< The face's move per unit move of the small face of each one
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: XR      !< Explicit velocity of the faces in the redistributed list (m/s)
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RC      !< Plane of each neighbourhood times its weight, and the weight, per stage
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RAL     !< Weight of each neighbourhood's redistribution, 0 to 1
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RC      !< Move of each neighbourhood's small face, per stage (m/s)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RVG     !< One over the gas volume of that face's two cells (1/m3)
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RSP     !< Place of that face in the redistributed list
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RSR     !< By place in the list, a small face's viscous rate over viscosity (1/m2)
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RGC     !< Index in RHO of the two cells of the listed faces outside the region
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RGP     !< Their place in GG
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RG0     !< Their background density (kg/m3)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: FBD     !< Body-force part of F of the faces of the region (m/s2)
    INTEGER :: NXR=0                                 !< Explicit velocities read from other meshes, after KR(4) in XR
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RXL     !< Their slots in the stage exchange, or local (<0)
-   INTEGER :: NCR=0                                 !< Cells whose rate this mesh computes
+   INTEGER :: NCR=0                                 !< Cells whose rates this mesh computes
+   INTEGER :: NCU=0                                 !< Those not cut, the first of them
+   INTEGER :: NCV=0                                 !< Those and the cut ones without a control volume of this mesh
    INTEGER :: NRT=0                                 !< Cell rates read from other meshes, after NCR in RT
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RTL     !< Their slots in the stage exchange, or local (<0)
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RLS     !< Places in RT of the two cells of each neighbourhood's small face
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RLF     !< Index in U, V, W of the six faces of each cell whose rate is computed
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RLC     !< Index of that cell in arrays shaped like MU and like RHO
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RLD     !< Its inverse sizes (1/m) and twice the sum of the inverse squares (1/m2)
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RT      !< Rate of each of those cells, then of those read, per stage (1/s)
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RXS     !< Explicit velocities sent to other meshes: place in XR, slot
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RTS     !< Cell rates sent to other meshes: place in RT, slot
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RLS     !< (:,2) places in RT of the two cells of each neighbourhood's small face
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RLF     !< (:,6) index in U, V, W of the faces of each cell whose rates are computed
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RLC     !< (:,2) index of that cell in arrays shaped like MU and like RHO
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RLG     !< (:,4) areas of its Cartesian faces (m2) and gas volume (m3), over CFL_MAX
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RIG     !< Its control volume
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RT      !< Convective rate of those cells, then of those read, over CFL_MAX (m3/s)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RQ      !< The larger of their kinematic viscosity and diffusivity (m2/s)
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RXS     !< (:,2) explicit velocities sent to other meshes: place in XR, slot
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RTS     !< (:,2) cell rates sent to other meshes: place in RT, slot
    INTEGER :: NSH=0                                 !< Number of faces on a mesh interface, from the halves of both meshes
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SHB     !< Their places in the face list
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: SHI     !< Side held here (1 low, 2 high), its cell in H, send and receive slot
