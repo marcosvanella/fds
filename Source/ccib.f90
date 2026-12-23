@@ -9388,6 +9388,23 @@ INTEGER, INTENT(IN) :: IC,IB,ID
 SIDE_END = 6*IC+2*IB+ID-8
 END FUNCTION SIDE_END
 
+SUBROUTINE KRES_LISTS
+! The cut cells with a kinetic-energy list, the guard ones too, and the control volumes of the mesh's own: CC_O3E_FORCE_A
+! writes that energy into their KRES.
+INTEGER :: C,N,L,ICC,NI(3),NCV
+NCV = 0; IF (M%N_CUTCELL_MESH>0) NCV = SUM(M%CUT_CELL(1:M%N_CUTCELL_MESH)%NCELL)
+ALLOCATE(O%KRC(COUNT(KC>0),2),O%KRV(NCV,2)); N = 0; L = 0
+DO C=1,NCT
+   NI = CN(:,C); IF (KC(C)==0) CYCLE
+   IF (M%CCVAR(NI(IAXIS),NI(JAXIS),NI(KAXIS),CC_CGSC)/=CC_CUTCFE) CYCLE
+   N = N+1; O%KRC(N,:) = (/O3E_FLAT(M,NI,0),KC(C)/)
+   ICC = M%CCVAR(NI(IAXIS),NI(JAXIS),NI(KAXIS),CC_IDCC); IF (ICC<1 .OR. ICC>M%N_CUTCELL_MESH) CYCLE
+   NCV = M%CUT_CELL(ICC)%NCELL
+   O%KRV(L+1:L+NCV,1) = M%CUT_CELL(ICC)%IG(1:NCV); O%KRV(L+1:L+NCV,2) = KC(C); L = L+NCV
+ENDDO
+O%KRC = O%KRC(1:N,:); O%KRV = O%KRV(1:L,:)
+END SUBROUTINE KRES_LISTS
+
 SUBROUTINE CONV_LISTS
 ! After the numbering: the links of the convective term in flux form by face of the cut-cell region, the kinetic-energy
 ! lists, the lists of the walls with a flux and of the wall parts, and those that give the moving walls' values per stage from
@@ -9477,6 +9494,7 @@ DO I=1,NTR
    K = PLACE(RB(2,I)); IF (K>O%NB) CYCLE
    J = NX(K); NX(K) = J+1; O%QRJ(J) = NINT(RB(1,I)); O%QRW(J) = RB(3,I)
 ENDDO
+CALL KRES_LISTS
 DEALLOCATE(CI,CM,CN,SGA,SWA,STA,PP,WP,WE,WT,KC,PB,WB,LB,KB,FB,FRB,DB,VB,RB,RL,TG,TQ,TC)
 END SUBROUTINE CONV_LISTS
 
@@ -14881,17 +14899,60 @@ IF (IBOD>=1 .AND. IWSEL>=1) NVEC(IAXIS:KAXIS) = GEOMETRY(IBOD)%FACES_NORMAL(IAXI
 
 END FUNCTION GET_CFACE_TRIANGLE_NVEC
 
+! ----------------------------------- CUTCELL_WALL_FLOW ---------------------------------
+
+SUBROUTINE CUTCELL_WALL_FLOW(NM,ICC,JCC,UVW,AW)
+
+! Of volume JCC of a cut cell: the mean velocity by the volume fluxes out of its faces, SUM(Q (X_FACE-X_CELL))/V, which is
+! parallel to a plane wall in a stream along it, and the vector area of its walls out of the gas, by its open faces.
+
+INTEGER, INTENT(IN) :: NM,ICC,JCC
+REAL(EB), INTENT(OUT) :: UVW(MAX_DIM),AW(MAX_DIM)
+INTEGER :: N(MAX_DIM),L,IFACE,AX,ICF,JCF
+REAL(EB) :: XF(MAX_DIM),AF,VN,SG
+
+UVW = 0._EB; AW = 0._EB
+ASSOCIATE (C=>CUT_CELL(ICC))
+DO L=2,C%CCELEM(1,JCC)+1
+   IFACE = C%CCELEM(L,JCC); SG = REAL(2*C%FACE_LIST(2,IFACE)-3,EB)
+   IF (C%FACE_LIST(1,IFACE)==CC_FTYPE_RCGAS) THEN
+      N = C%IJK(IAXIS:KAXIS); XF = (/XC(N(IAXIS)),YC(N(JAXIS)),ZC(N(KAXIS))/)
+      AX = C%FACE_LIST(3,IFACE); N(AX) = N(AX)+C%FACE_LIST(2,IFACE)-2
+      SELECT CASE(AX)
+         CASE(IAXIS); XF(AX) = X(N(AX)); AF = DY(N(JAXIS))*DZ(N(KAXIS)); VN = U(N(IAXIS),N(JAXIS),N(KAXIS))
+         CASE(JAXIS); XF(AX) = Y(N(AX)); AF = DX(N(IAXIS))*DZ(N(KAXIS)); VN = V(N(IAXIS),N(JAXIS),N(KAXIS))
+         CASE(KAXIS); XF(AX) = Z(N(AX)); AF = DX(N(IAXIS))*DY(N(JAXIS)); VN = W(N(IAXIS),N(JAXIS),N(KAXIS))
+      END SELECT
+      AW(AX) = AW(AX)+SG*AF
+   ELSE
+      ICF = C%FACE_LIST(4,IFACE); JCF = C%FACE_LIST(5,IFACE)
+      XF = CUT_FACE(ICF)%XYZCEN(IAXIS:KAXIS,JCF); AF = CUT_FACE(ICF)%AREA(JCF)
+      VN = MESHES(NM)%FV%FACE%VEL(CUT_FACE(ICF)%FC(JCF))
+      IF (C%FACE_LIST(1,IFACE)==CC_FTYPE_CFGAS) THEN
+         AX = CUT_FACE(ICF)%IJK(KAXIS+1); AW(AX) = AW(AX)+SG*AF
+      ELSE
+         SG = 1._EB                                          ! a wall's velocity is into the body
+      ENDIF
+   ENDIF
+   UVW = UVW+SG*AF*VN*(XF-C%XYZCEN(IAXIS:KAXIS,JCC))
+ENDDO
+UVW = UVW/C%VOLUME(JCC)
+END ASSOCIATE
+
+END SUBROUTINE CUTCELL_WALL_FLOW
+
 ! ----------------------------------- GET_PRES_CFACE ---------------------------------
 
-SUBROUTINE GET_PRES_CFACE(PRESS,IND1,IND2,CFA,G_VEC)
+SUBROUTINE GET_PRES_CFACE(NM,PRESS,IND1,IND2,CFA,G_VEC)
 
 TYPE(CFACE_TYPE), INTENT(IN) :: CFA
-INTEGER,  INTENT( IN) :: IND1, IND2
+INTEGER,  INTENT( IN) :: NM, IND1, IND2
 REAL(EB), INTENT(OUT) :: PRESS
 REAL(EB), INTENT(IN), OPTIONAL :: G_VEC(3)
 
 ! Local Variables:
 INTEGER :: ICC, JCC, IIG, JJG, KKG
+REAL(EB) :: KE,UVW(MAX_DIM),AW(MAX_DIM)
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 
@@ -14902,10 +14963,18 @@ JCC = CUT_FACE(IND1)%CELL_LIST(3,LOW_IND,IND2)
 IIG = CUT_CELL(ICC)%IJK(IAXIS)
 JJG = CUT_CELL(ICC)%IJK(JAXIS)
 KKG = CUT_CELL(ICC)%IJK(KAXIS)
+! With CC_O3E the momentum flux to the walls belongs to it, by the cell's velocity along the normal of its whole wall area.
+! The factor is 1 where the walls cover a side of the cell and goes to 0 with their area.
+KE = KRES(IIG,JJG,KKG)
+IF (CC_O3E) THEN
+   CALL CUTCELL_WALL_FLOW(NM,ICC,JCC,UVW,AW)
+   IF (ANY(ABS(AW)>0._EB)) KE = KE-(DOT_PRODUCT(UVW,AW)*NORM2(AW)/ &
+      DOT_PRODUCT(ABS(AW),(/DY(JJG)*DZ(KKG),DX(IIG)*DZ(KKG),DX(IIG)*DY(JJG)/)))**2
+ENDIF
 ! Step-mean pressure of the cut cell, as in the gas PRESSURE output. Given gravity, it is carried to the CFACE centroid
 ! with the hydrostatic gradient.
 PRESS = PBAR(KKG,PRESSURE_ZONE(IIG,JJG,KKG)) - P_0(KKG) + &
-        B1%RHO_G*(0.5_EB*(H(IIG,JJG,KKG)+HS(IIG,JJG,KKG))-KRES(IIG,JJG,KKG))
+        B1%RHO_G*(0.5_EB*(H(IIG,JJG,KKG)+HS(IIG,JJG,KKG))-KE)
 IF (PRESENT(G_VEC)) THEN
    BC => BOUNDARY_COORD(CFA%BC_INDEX)
    PRESS = PRESS + (B1%RHO_G-RHO_0(KKG))*DOT_PRODUCT(G_VEC,(/BC%X,BC%Y,BC%Z/)-CUT_CELL(ICC)%XYZCEN(IAXIS:KAXIS,JCC))
@@ -22393,7 +22462,8 @@ REAL(EB), POINTER, CONTIGUOUS :: WCA(:),WCN(:,:),SW(:,:),GV(:),SHV(:,:),H1(:),BE
 REAL(EB) :: DCB,DBC,MC,DC,G(3),H(3),U(3),S,RS,QF,RL,RU,GLO,GE,FE
 INTEGER, POINTER, CONTIGUOUS :: MJI(:,:),MFB(:)
 REAL(EB), POINTER, CONTIGUOUS :: MJR(:,:),MJS(:,:),MFS(:,:),MUD(:),DR(:),RDS(:)
-REAL(EB), POINTER, CONTIGUOUS :: TM1(:)
+REAL(EB), POINTER, CONTIGUOUS :: TM1(:),K1(:)
+INTEGER, POINTER, CONTIGUOUS :: KRC(:,:),KRV(:,:)
 REAL(EB) :: Y_PLUS,SF,UT
 M => MESHES(NM)
 ! Also for O3E_REDISTRIBUTE on a mesh without faces of the region: the time step, and the stage's gravity components and
@@ -22491,6 +22561,15 @@ DO I=1,M%FV%O3%NKC
       S = S+KWT(J)*UP(KS(J))**2
    ENDDO
    KEN(I) = S
+ENDDO
+! KRES of the cut cells is this energy, so that H less KRES, in the baroclinic force and the output, is the pressure that the
+! momentum of the cut cells takes.
+KRC => M%FV%O3%KRC; KRV => M%FV%O3%KRV; K1(1:SIZE(M%KRES)) => M%KRES
+DO I=1,SIZE(KRC,1)
+   K1(KRC(I,1)) = KEN(KRC(I,2))
+ENDDO
+DO I=1,SIZE(KRV,1)
+   M%FV%CV%KRES(KRV(I,1)) = KEN(KRV(I,2))
 ENDDO
 DO I=1,M%FV%O3%NB
    QF = 0._EB

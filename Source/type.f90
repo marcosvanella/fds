@@ -1658,6 +1658,8 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WVA     !< Their component
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WVW     !< Their weights
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: KEN     !< Kinetic energy of each cell with a list, per stage (m2/s2)
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: KRC     !< (:,2) cut cells with a list: place in KRES, and in KEN
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: KRV     !< (:,2) control volumes of the mesh's own ones: row in FV%CV, place in KEN
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: QX      !< Convective term in flux form of each face times its distance (m2/s2)
    INTEGER :: NWI=0                                 !< Number of walls of the faces' cells whose flux the links carry
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: WIU     !< (NWI,2) places in UP of each one's inflow and of its flux or normal velocity
