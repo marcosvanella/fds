@@ -6247,23 +6247,21 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_CFV(NM)
 ENDDO
 CALL O3E_CELL_WALLS
-IF (CC_O3E_FLUX) ALLOCATE(O3E_CN(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
+ALLOCATE(O3E_CN(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_EDGES(NM,C(NM)%NP,C(NM)%BAND)
    CALL O3E_BUILD_ARMS(NM,C(NM)%BAND)
-   CALL O3E_BUILD_ROT(NM)
+   CALL O3E_BUILD_EDGE_MU(NM)
 ENDDO
-IF (CC_O3E_FLUX) CALL O3E_CORNER_LISTS
+CALL O3E_CORNER_LISTS
 CALL O3E_SEAM_WALLS
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_BUILD_VISC(NM,C(NM)%NP,C(NM)%BAND)
-   IF (.NOT.CC_O3E_FLUX) CYCLE
-   MESHES(NM)%FV%O3%KIN = 0._EB; MESHES(NM)%FV%O3%BIN = 0._EB; MESHES(NM)%FV%O3%WQE = 0._EB   ! no inflow term: the links carry it
 ENDDO
 IF (CC_O3E_STAB==1) CALL O3E_BUILD_S
 CALL O3E_SEAM_SETUP
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
-   IF (CC_O3E_FLUX) CALL O3E_LIGHT_SETUP(NM)
+   CALL O3E_LIGHT_SETUP(NM)
 ENDDO
 CALL O3E_BUILD_EX
 DEALLOCATE(O3E_SW,O3E_CW)
@@ -7637,7 +7635,7 @@ DO IF_=1,F%N_INT
    ENDDO
 ENDDO
 O%NB = COUNT(BAND)
-ALLOCATE(EK(5,NE),EP(4,NE),EW(15,NE))
+ALLOCATE(EK(5,NE),EP(4,NE),EW(6,NE))
 NE = 0
 DO IF_=1,F%N_INT
    IF (.NOT.BAND(IF_)) CYCLE
@@ -7651,14 +7649,13 @@ DO IF_=1,F%N_INT
       ENDDO
    ENDDO
 ENDDO
-GAS = ALL(EP(:,1:NE)/=0,DIM=1) .AND. ALL(EW(5:8,1:NE)<=0._EB,DIM=1)   ! a face short of the edge makes a wall edge
+GAS = ALL(EP(:,1:NE)/=0,DIM=1) .AND. ALL(EW(1:4,1:NE)<=0._EB,DIM=1)   ! a face short of the edge makes a wall edge
 ED%N = NE; ED%N_GAS = COUNT(GAS)
 ALLOCATE(ORD(NE))
 ORD(1:ED%N_GAS) = PACK((/(Q,Q=1,NE)/),GAS)
 ORD(ED%N_GAS+1:NE) = PACK((/(Q,Q=1,NE)/),.NOT.GAS)
 ED%AXIS = EK(1,ORD); ED%IJK = EK(2:4,ORD); ED%REG = EK(5,ORD)==1
-ED%EP = TRANSPOSE(EP(:,ORD)); ED%FW = TRANSPOSE(EW(1:4,ORD)); ED%GAP = TRANSPOSE(EW(5:8,ORD))
-ED%SEG = TRANSPOSE(EW(10:11,ORD)); ED%CMF = TRANSPOSE(EW(12:15,ORD))
+ED%EP = TRANSPOSE(EP(:,ORD)); ED%SEG = TRANSPOSE(EW(5:6,ORD))
 DEALLOCATE(EK,EP,EW)
 
 CONTAINS
@@ -7691,7 +7688,7 @@ END SUBROUTINE O3E_BUILD_EDGES
 
 SUBROUTINE O3E_BUILD_ARMS(NM,BAND)
 ! Called by CC_O3E_SETUP: for each cell edge, the weights that take the velocities of its four surrounding faces to the
-! edge, with a wall velocity where a face is missing, and the cut cells whose CFACEs blow or suck. Then numbers the
+! edge, and the cut cells whose CFACEs blow or suck. Then numbers the
 ! velocity values that the momentum terms read, the faces of the cut-cell region first.
 INTEGER, INTENT(IN) :: NM
 LOGICAL, INTENT(IN) :: BAND(:)
@@ -7701,15 +7698,14 @@ TYPE(CC_O3E_TYPE), POINTER :: O
 TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
 TYPE(O3E_CELL_WALL_TYPE), POINTER :: CW
 INTEGER :: E,Q,T,AQ,RQ,P,NR,I,L,NJ,N(3),NQ(3),KEY(4),HJ(4),KE(4)
-REAL(EB) :: S(2),XE(3),TE,D,XF(3),X2(3),X(4),XP(4),AT,AS,PH(2),SA(4),SF(4),HW(4),SG
-LOGICAL :: HP(4)
+REAL(EB) :: S(2),XE(3),TE,D,XF(3),X2(3),X(4),AT,AS,HW(4)
 REAL(EB), ALLOCATABLE :: R(:,:),UW(:),CAT(:),CAS(:)
 INTEGER, ALLOCATABLE :: ORD(:),RN(:),WC(:),SQ(:),RE(:),RS(:)
 INTEGER :: NCT,NPB,NWB,NLK,NKB,NKL,NFB,NFR,NDR,NTM,NZR,NWT,NTV,NTR,NTL
 INTEGER, ALLOCATABLE :: CI(:,:,:),CM(:),CN(:,:),PP(:),WP(:),KC(:),WE(:,:,:),WT(:,:),TG(:),TQ(:)
 INTEGER :: NCB,NSG
 LOGICAL :: OWN,FAR
-REAL(EB) :: HC,WCR
+REAL(EB) :: HC
 REAL(EB), ALLOCATABLE :: CB(:,:),SGT(:,:)
 REAL(EB), ALLOCATABLE :: SGA(:,:,:),SWA(:,:,:),STA(:,:,:),PB(:,:),WB(:,:),LB(:,:),KB(:,:),FB(:,:),FRB(:,:),DB(:,:),TC(:), &
                          VB(:,:),RB(:,:),RL(:,:)
@@ -7721,8 +7717,8 @@ INTEGER, PARAMETER :: OWN_CELL=7,CUT_BESIDE=15
 INTEGER, PARAMETER :: CODE_SIDE=-2,CODE_WALL=13,CODE_REST=20
 
 M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3; ED => M%FV%EDGE
-ALLOCATE(R(4,O%NB+8*ED%N),UW(O%NB+8*ED%N),SQ(O%NB+8*ED%N),ED%ENB(ED%N,4),ED%WA(ED%N,4),ED%RD(ED%N,2),ED%RDP(ED%N,2))
-ED%ENB = 0; ED%WA = 0._EB; NR = 0
+ALLOCATE(R(4,O%NB+8*ED%N),UW(O%NB+8*ED%N),SQ(O%NB+8*ED%N),ED%ENB(ED%N,4),ED%WA(ED%N,4),ED%RD(ED%N,2))
+ED%ENB = 0; ED%WA = 0._EB; ED%RD = 0._EB; NR = 0
 ! The CFACE area of each cut cell, of the mesh and of its guard layer, and its free-slip part; the cut cells with CFACEs
 ! that blow or suck, with those CFACEs (O3E_CELL_WALLS).
 CW => O3E_CW(NM); L = SIZE(CW%CA,2)
@@ -7741,7 +7737,7 @@ DO E=1,ED%N_GAS
       CALL O3E_ARM(KE,Q,AQ,NQ); RQ = 6-T-AQ
       P = ED%EP(E,Q)
       XF = CENTROID(P,NQ)
-      X(Q) = XF(RQ); XP(Q) = X(Q)
+      X(Q) = XF(RQ)
       CALL ADD_ROW(P,AQ,NQ,ED%EP(E,Q))
       IF (P<1) CYCLE
       IF (F%FTYPE(P)/=CC_FTYPE_CFGAS) CYCLE
@@ -7760,51 +7756,18 @@ DO E=1,ED%N_GAS
       X(Q) = XF(RQ)+ED%WA(E,Q)*(X2(RQ)-XF(RQ))
    ENDDO
    ED%RD(E,:) = (/1._EB/(X(4)-X(3)),1._EB/(X(2)-X(1))/)
-   ED%RDP(E,:) = (/1._EB/(XP(4)-XP(3)),1._EB/(XP(2)-XP(1))/)
 ENDDO
-! Edges at a wall: a missing face takes the wall velocity at the edge, at a convex corner of a body between the edge and
-! the face's centre by the corner's weight; no strain is computed there.
+! Edges at a wall: only the places of their faces; no strain is computed there.
 DO E=ED%N_GAS+1,ED%N
-   T = ED%AXIS(E); KE = (/T,ED%IJK(:,E)/)
-   XE = (/M%X(ED%IJK(IAXIS,E)),M%Y(ED%IJK(JAXIS,E)),M%Z(ED%IJK(KAXIS,E))/); XE(T) = 0.5_EB*(ED%SEG(E,1)+ED%SEG(E,2))
-   SA = 0._EB; SF = 0._EB; HP = ED%EP(E,:)/=0; WCR = O3E_CORNER_WEIGHT(NM,E)
+   KE = (/ED%AXIS(E),ED%IJK(:,E)/)
    DO Q=1,4
-      CALL O3E_ARM(KE,Q,AQ,NQ); RQ = 6-T-AQ
-      P = ED%EP(E,Q)
-      IF (P/=0) THEN
-         XF = CENTROID(P,NQ); XP(Q) = XF(RQ)
-         CALL ADD_ROW(P,AQ,NQ,ED%EP(E,Q))
-         CYCLE
-      ENDIF
-      CALL WALL_ROW(E,Q); SA(Q) = AT; SF(Q) = AS
-      ! Read where the face across begins, and by the corner's weight at the face's centre.
-      XF = CENTROID(0,NQ); X2 = XE; X2(RQ) = (1._EB-WCR)*XE(RQ)+WCR*XF(RQ)
-      XP(Q) = (1._EB-WCR)*(XE(RQ)+REAL(2*MODULO(Q,2)-1,EB)*ED%GAP(E,Q-1+2*MODULO(Q,2)))+WCR*XF(RQ)
-      CALL WALL_VALUE(E,Q,AQ,X2,ED%EP(E,Q))
+      IF (ED%EP(E,Q)==0) CYCLE
+      CALL O3E_ARM(KE,Q,AQ,NQ); CALL ADD_ROW(ED%EP(E,Q),AQ,NQ,P); ED%EP(E,Q) = P
    ENDDO
-   ! A face on each side of the edge: each is taken where its gas begins, its distance from there and its value faded by
-   ! its weight towards the wall velocity of the face with the smaller weight (where the weights are equal it drops out).
-   DO Q=1,3,2
-      IF (.NOT.(HP(Q) .AND. HP(Q+1))) CYCLE
-      CALL O3E_ARM(KE,Q,AQ,NQ); RQ = 6-T-AQ
-      DO L=Q,Q+1
-         SG = REAL(1-2*MODULO(L,2),EB)                          ! -1 on the low side, 1 on the high side
-         D = SG*(XP(L)-XE(RQ))-ED%GAP(E,L)
-         XP(L) = XP(L)-SG*(ED%GAP(E,L)+(1._EB-ED%FW(E,L))*D)
-         ED%WA(E,L) = 1._EB-ED%FW(E,L)
-      ENDDO
-      L = MERGE(Q,Q+1,ED%FW(E,Q)<=ED%FW(E,Q+1))
-      CALL WALL_ROW(E,L); CALL WALL_VALUE(E,L,AQ,XE,ED%ENB(E,Q)); ED%ENB(E,Q+1) = ED%ENB(E,Q)
-   ENDDO
-   ED%RD(E,:) = 0._EB
-   PH = 0._EB                                                   ! free-slip walls: less gradient across a missing face
-   IF (SUM(SA(3:4))>0._EB) PH(1) = SUM(SF(3:4))/SUM(SA(3:4))
-   IF (SUM(SA(1:2))>0._EB) PH(2) = SUM(SF(1:2))/SUM(SA(1:2))
-   ED%RDP(E,:) = (/(1._EB-PH(1))/(XP(4)-XP(3)),(1._EB-PH(2))/(XP(2)-XP(1))/)
 ENDDO
 
-IF (CC_O3E_FLUX) CALL CONV_LINKS
-IF (CC_O3E_FLUX) CALL CORNER_ARMS
+CALL CONV_LINKS
+CALL CORNER_ARMS
 ! Number the velocity values: sort the entries by kind and index, one value per distinct entry.
 CALL KEY_SORT(R,4,NR,ORD)
 ALLOCATE(RN(NR)); O%NV = 0; O%KP = 0
@@ -7820,7 +7783,7 @@ ENDDO
 DO I=1,13
    O%KP(I) = MAX(O%KP(I),O%KP(I-1))
 ENDDO
-ALLOCATE(O%IX(O%NV),O%IXF(O%NB),O%UP(0:O%NV),O%OM(ED%N),O%ST(ED%N_GAS),O%XIJ(3,O%KP(11)-O%KP(8)))
+ALLOCATE(O%IX(O%NV),O%IXF(O%NB),O%UP(0:O%NV),O%ST(ED%N_GAS),O%F(O%NB),O%XIJ(3,O%KP(11)-O%KP(8)))
 O%IX = 0; O%UP = 0._EB
 DO I=1,NR
    IF (NINT(R(1,I))==12) O%UP(RN(I)) = UW(I)
@@ -7853,11 +7816,9 @@ DO I=1,L
    CALL WALL_ROW(RE(I),RS(I))
    O%WRJ(O%WRP(I):O%WRP(I+1)-1) = HJ(1:NJ); O%WRW(O%WRP(I):O%WRP(I+1)-1) = HW(1:NJ)
 ENDDO
-IF (CC_O3E_FLUX) THEN                                         ! kept for O3E_CORNER_LISTS, with the places of the values
-   O3E_CN(NM)%NSG = NSG; O3E_CN(NM)%NCB = NCB; CB(3,1:NCB) = REAL(RN(NINT(CB(3,1:NCB))),EB)
-   CALL MOVE_ALLOC(SGT,O3E_CN(NM)%SG); CALL MOVE_ALLOC(CB,O3E_CN(NM)%CB)
-   CALL CONV_LISTS
-ENDIF
+O3E_CN(NM)%NSG = NSG; O3E_CN(NM)%NCB = NCB; CB(3,1:NCB) = REAL(RN(NINT(CB(3,1:NCB))),EB)    ! kept for O3E_CORNER_LISTS
+CALL MOVE_ALLOC(SGT,O3E_CN(NM)%SG); CALL MOVE_ALLOC(CB,O3E_CN(NM)%CB)
+CALL CONV_LISTS
 DEALLOCATE(R,UW,ORD,RN)
 
 CONTAINS
@@ -8391,7 +8352,7 @@ SUBROUTINE CONV_LISTS
 ! the velocities of their CFACEs.
 INTEGER :: I,J,K
 INTEGER, ALLOCATABLE :: NX(:)
-ALLOCATE(O%LPTR(O%NB+1),O%LG(NLK),O%LQ(2,NLK),O%LC(2,NLK),O%KLH(2,O%NB))
+ALLOCATE(O%LPTR(O%NB+1),O%LG(NLK),O%LQ(NLK,2),O%LC(NLK,2),O%KLH(O%NB,2))
 ALLOCATE(O%KPTR(NKL+1),O%KS(NKB),O%KWT(NKB),O%KEN(NKL),O%QX(O%NB))
 O%LPTR = 0; O%KPTR = 0; O%NKC = NKL
 DO I=1,NLK
@@ -8410,10 +8371,10 @@ ENDDO
 ALLOCATE(NX(O%NB+1)); NX = O%LPTR
 DO I=1,NLK
    K = RN(NINT(LB(1,I))); J = NX(K); NX(K) = J+1
-   O%LG(J) = PLACE(LB(2,I)); O%LQ(:,J) = (/PLACE(LB(3,I)),PLACE(LB(4,I))/); O%LC(:,J) = LB(5:6,I)
+   O%LG(J) = PLACE(LB(2,I)); O%LQ(J,:) = (/PLACE(LB(3,I)),PLACE(LB(4,I))/); O%LC(J,:) = LB(5:6,I)
 ENDDO
 DO I=1,NFR
-   K = RN(NINT(FRB(1,I))); O%KLH(:,K) = NINT(FRB(2:3,I))
+   K = RN(NINT(FRB(1,I))); O%KLH(K,:) = NINT(FRB(2:3,I))
 ENDDO
 ! Outside the verification cases the places of kind 12 hold only these walls' values.
 O%NWV = MERGE(O%KP(12)-O%KP(11),0,NFB>0)
@@ -8583,7 +8544,7 @@ GEOMETRY_LOOP: DO IG=1,N_GEOMETRY
             IF (ALL(XM>=(/MO%XS,MO%YS,MO%ZS/)-3._EB/RDC .AND. XM<=(/MO%XF,MO%YF,MO%ZF/)+3._EB/RDC) .AND. &
                 ANY(ABS((/MO%XF-MO%XS,MO%YF-MO%YS,MO%ZF-MO%ZS/)/(/MO%IBAR,MO%JBAR,MO%KBAR/)*RDC-1._EB)> &
                     ALIGNMENT_TOLERANCE)) THEN
-               WRITE(LU_ERR,'(A,I0,A,3F10.4,A)') 'ERROR: CC_O3E_FLUX, mesh ',NM,': the body edge at',XM, &
+               WRITE(LU_ERR,'(A,I0,A,3F10.4,A)') 'ERROR: CC_O3E, mesh ',NM,': the body edge at',XM, &
                                                  ' is near a mesh of another cell size.'
                STOP_STATUS = SETUP_STOP; RETURN
             ENDIF
@@ -9085,171 +9046,50 @@ END SUBROUTINE SAMPLE_LISTS
 END SUBROUTINE O3E_CORNER_LISTS
 
 
-SUBROUTINE O3E_BUILD_ROT(NM)
-! Called by CC_O3E_SETUP: the weights of the rotational term (vorticity times velocity) at each cell edge, made from
-! the volumes the four faces share in the four cells around the edge so that the term does no work, and the weights
-! that interpolate the viscosity to the edge. On a regular edge both reduce to FDS's averages.
+SUBROUTINE O3E_BUILD_EDGE_MU(NM)
+! Called by CC_O3E_SETUP: for each cell edge with gas all around, the four cells around it and the weights that
+! interpolate their viscosities to it: across one direction, then across the other; a quarter each at a regular edge.
 INTEGER, INTENT(IN) :: NM
 TYPE(MESH_TYPE), POINTER :: M
-TYPE(CC_O3E_TYPE), POINTER :: O
 TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
-INTEGER :: E,Q,AX,B,C,P,N(3),NL(3),NH(3),KE(4)
-INTEGER, ALLOCATABLE :: NX(:)
-REAL(EB) :: A,AW,XF,DL,DH,D(2),XL(4),XH(4),SH(2,4),V(2,4),MF(4),S(4),AL(4),XC(3,4),X0(4),WL,WU,WZ,WCR
-REAL(EB), ALLOCATABLE :: DW(:,:)
+INTEGER :: E,Q,AX,B,C,N(3),NH(3),KE(4)
+REAL(EB) :: XC(3,4),X0(3),WL,WU,WZ
 
-M => MESHES(NM); O => M%FV%O3; ED => M%FV%EDGE
-ALLOCATE(ED%TW(ED%N,4),DW(ED%N,4),O%PPTR(O%NB+1),O%Q(2*ED%N),O%F(O%NB),ED%ECL(ED%N,4),ED%EMW(ED%N,4))
-O%PPTR = 0; O%Q = 0._EB
-DO E=1,ED%N
-   KE = (/ED%AXIS(E),ED%IJK(:,E)/); WCR = O3E_CORNER_WEIGHT(NM,E)
-   DO Q=1,4
+M => MESHES(NM); ED => M%FV%EDGE
+ALLOCATE(ED%ECL(ED%N_GAS,4),ED%EMW(ED%N_GAS,4))
+DO E=1,ED%N_GAS
+   KE = (/ED%AXIS(E),ED%IJK(:,E)/)
+   DO Q=1,3
       CALL O3E_ARM(KE,Q,AX,N)
       SELECT CASE(AX)
-         CASE(IAXIS); XF = M%X(N(IAXIS)); AW = M%DY(N(JAXIS))*M%DZ(N(KAXIS)); D = M%DX(N(IAXIS):N(IAXIS)+1)
-         CASE(JAXIS); XF = M%Y(N(JAXIS)); AW = M%DX(N(IAXIS))*M%DZ(N(KAXIS)); D = M%DY(N(JAXIS):N(JAXIS)+1)
-         CASE(KAXIS); XF = M%Z(N(KAXIS)); AW = M%DX(N(IAXIS))*M%DY(N(JAXIS)); D = M%DZ(N(KAXIS):N(KAXIS)+1)
+         CASE(IAXIS); X0(Q) = M%X(N(IAXIS))
+         CASE(JAXIS); X0(Q) = M%Y(N(JAXIS))
+         CASE(KAXIS); X0(Q) = M%Z(N(KAXIS))
       END SELECT
-      A = AW
-      IF (M%FCVAR(N(IAXIS),N(JAXIS),N(KAXIS),CC_FGSC,AX)==CC_CUTCFE .AND. ED%FW(E,Q)>0._EB) &
-         A = M%FV%FACE%AREA(O%IX(ED%EP(E,Q)))
-      NL = N; NL(AX) = N(AX)-1; NH = N; NH(AX) = N(AX)+1
-      XL = CELL(N); XH = CELL(NH); DL = XF-XL(AX); DH = XH(AX)-XF
-      ! The face's shares of its two cells' volumes, scaled down where a cell's shares would exceed its volume.
-      SH(:,Q) = 0._EB
-      IF (ED%FW(E,Q)>0._EB) THEN
-         SH(:,Q) = ED%FW(E,Q)*A*(/DL*MIN(1._EB,XL(4)/(GAS_AREA(NL)*(D(1)-DL)+GAS_AREA(N)*DL)), &
-                                  DH*MIN(1._EB,XH(4)/(GAS_AREA(N)*DH+GAS_AREA(NH)*(D(2)-DH)))/)
-      ELSEIF (WCR>0._EB) THEN                         ! a missing face at a convex corner: on its gas side a gas face of
-         IF (M%CCVAR(N(IAXIS),N(JAXIS),N(KAXIS),CC_CGSC)==CC_SOLID) THEN   ! the corner's weight times its area
-            SH(2,Q) = CORNER_SHARE(WCR*AW*DH,GAS_AREA(NH)*(D(2)-DH),GAS_AREA(N)*DH,XH(4),DH/D(2))
-         ELSE
-            SH(1,Q) = CORNER_SHARE(WCR*AW*DL,GAS_AREA(NL)*(D(1)-DL),GAS_AREA(N)*DL,XL(4),DL/D(1))
-         ENDIF
-      ENDIF
-      V(:,Q) = (/XL(4),XH(4)/); MF(Q) = A*(DL+DH); X0(Q) = XF
       IF (Q>2) CYCLE                                 ! the first two faces give the four cells around the edge
-      XC(:,2*Q-1) = XL(1:3); XC(:,2*Q) = XH(1:3); ED%ECL(E,2*Q-1:2*Q) = (/O3E_FLAT(M,N,0),O3E_FLAT(M,NH,0)/)
+      NH = N; NH(AX) = N(AX)+1
+      XC(:,2*Q-1) = CELL(N); XC(:,2*Q) = CELL(NH); ED%ECL(E,2*Q-1:2*Q) = (/O3E_FLAT(M,N,0),O3E_FLAT(M,NH,0)/)
    ENDDO
-   ! Viscosity at the edge: interpolate the four cells across one direction, then across the other.
    B = MODULO(ED%AXIS(E),3)+1; C = 6-ED%AXIS(E)-B
    WL = (XC(B,2)-X0(1))/(XC(B,2)-XC(B,1)); WU = (XC(B,4)-X0(1))/(XC(B,4)-XC(B,3))
    WZ = (WU*XC(C,3)+(1._EB-WU)*XC(C,4)-X0(3))/(WU*XC(C,3)+(1._EB-WU)*XC(C,4)-WL*XC(C,1)-(1._EB-WL)*XC(C,2))
    ED%EMW(E,:) = MERGE(0.25_EB,(/WL*WZ,(1._EB-WL)*WZ,WU*(1._EB-WZ),(1._EB-WU)*(1._EB-WZ)/),ED%REG(E))
-   ! The corner masses of the four cells (a pair in several rows of the edge has its share) give the transport and
-   ! distribution weights.
-   S = (/SH(1,1)*SH(1,3)/V(1,1),SH(2,1)*SH(1,4)/V(2,1),SH(1,2)*SH(2,3)/V(1,2),SH(2,2)*SH(2,4)/V(2,2)/)*ED%CMF(E,:)
-   AL = (/S(1)+S(2),S(3)+S(4),S(1)+S(3),S(2)+S(4)/)
-   ED%TW(E,:) = MERGE(0.5_EB,AL/SUM(S),ED%REG(E))
-   DW(E,:) = MERGE(0.5_EB,AL/MF,ED%REG(E))
-ENDDO
-! Per face of the cut-cell region, the rotational terms of its edges with their weights, in the order of its positions.
-DO Q=1,4
-   DO E=1,ED%N
-      P = ED%EP(E,Q)
-      IF (P>=1 .AND. P<=O%NB) O%PPTR(P+1) = O%PPTR(P+1)+1
-   ENDDO
-ENDDO
-O%PPTR(1) = 1
-DO P=1,O%NB
-   O%PPTR(P+1) = O%PPTR(P+1)+O%PPTR(P)
-ENDDO
-ALLOCATE(O%PS(O%PPTR(O%NB+1)-1),O%PW(O%PPTR(O%NB+1)-1),NX(O%NB)); NX = O%PPTR(1:O%NB)
-DO Q=1,4
-   DO E=1,ED%N
-      P = ED%EP(E,Q)
-      IF (P<1 .OR. P>O%NB) CYCLE
-      O%PS(NX(P)) = E+ED%N*((Q-1)/2); O%PW(NX(P)) = DW(E,Q); NX(P) = NX(P)+1
-   ENDDO
 ENDDO
 
 CONTAINS
 
 FUNCTION CELL(NC) RESULT(XV)
-! Centroid and volume of the gas cell NC: its cut cell, or the Cartesian cell.
+! Centroid of the gas cell NC: its cut cell, or the Cartesian cell.
 INTEGER, INTENT(IN) :: NC(3)
-REAL(EB) :: XV(4)
+REAL(EB) :: XV(3)
 IF (M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_CGSC)==CC_CUTCFE) THEN
-   ASSOCIATE (CC=>M%CUT_CELL(M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_IDCC)))
-   XV = (/CC%XYZCEN(IAXIS:KAXIS,1),CC%VOLUME(1)/)
-   END ASSOCIATE
+   XV = M%CUT_CELL(M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_IDCC))%XYZCEN(IAXIS:KAXIS,1)
 ELSE
-   XV = (/M%XC(NC(IAXIS)),M%YC(NC(JAXIS)),M%ZC(NC(KAXIS)),M%DX(NC(IAXIS))*M%DY(NC(JAXIS))*M%DZ(NC(KAXIS))/)
+   XV = (/M%XC(NC(IAXIS)),M%YC(NC(JAXIS)),M%ZC(NC(KAXIS))/)
 ENDIF
 END FUNCTION CELL
 
-REAL(EB) FUNCTION GAS_AREA(NF)
-! Gas area of the Cartesian face of axis AX at cell NF: the whole face, the sum of its gas parts if cut, 0 if solid.
-INTEGER, INTENT(IN) :: NF(3)
-GAS_AREA = 0._EB
-SELECT CASE(M%FCVAR(NF(IAXIS),NF(JAXIS),NF(KAXIS),CC_FGSC,AX))
-   CASE(CC_GASPHASE); GAS_AREA = AW
-   CASE(CC_CUTCFE)
-      ASSOCIATE (CF=>M%CUT_FACE(M%FCVAR(NF(IAXIS),NF(JAXIS),NF(KAXIS),CC_IDCF,AX)))
-      GAS_AREA = SUM(CF%AREA(1:CF%NFACE))
-      END ASSOCIATE
-END SELECT
-END FUNCTION GAS_AREA
-
-REAL(EB) FUNCTION CORNER_SHARE(XW,YO,XG,VC,RD)
-! Share of the volume VC of its gas cell of a missing face at a convex corner that enters with XW, its weighted area
-! times its distance from the cell's centroid. It is not more than the face's part RD of the volume, as two whole faces
-! would divide it, nor than what the opposite face's share leaves: YO is that face's gas area times its distance, scaled
-! down with XG, the missing face's own gas area times its distance. So a cell's shares stay within its volume.
-REAL(EB), INTENT(IN) :: XW,YO,XG,VC,RD
-CORNER_SHARE = MIN(XW,VC*RD)
-IF (YO>0._EB) CORNER_SHARE = MIN(CORNER_SHARE,VC-YO*MIN(1._EB,VC/(XG+YO)))
-END FUNCTION CORNER_SHARE
-
-END SUBROUTINE O3E_BUILD_ROT
-
-
-REAL(EB) FUNCTION O3E_CORNER_WEIGHT(NM,E)
-! Weight of the convex-corner row at wall edge E of mesh NM. It is zero unless one face of each pair is there and the cell
-! the two missing faces share is solid. There it is 1-NA.NB times the weights of the two faces, at most 1, where NA and NB
-! are the unit normals of the walls that the two missing faces see: for each the sum of area times BC%NVEC over the CFACEs
-! of its two cells, filled up to the area of the Cartesian face with the mean over the four cells around the edge, as its
-! wall velocity is taken (WALL_ROW). The weight of a face is 1 where its gas reaches the edge and falls to 0 as the gap
-! grows to half a cell (O3E_SLOT), so the corner weight changes with the gap without a step. It is 1 at a right-angled or
-! sharper corner of a body whose faces reach the edge, 0 between walls of one normal, and small beside a CFACE made from a
-! blocked cut cell on an oblique wall. By this weight a missing face is read between the edge and its centre, and shares
-! its gas cell's volume as a gas face of that part of its area (O3E_BUILD_ARMS, O3E_BUILD_ROT).
-INTEGER, INTENT(IN) :: NM,E
-TYPE(MESH_TYPE), POINTER :: M
-TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
-INTEGER :: J,LL,T,A,RA,ICC,QM(2),NC(3),NL(3),KE(4)
-REAL(EB) :: AO,AA,AT,DXC(3),V4(3),VN(3,2)
-LOGICAL :: HP(4)
-O3E_CORNER_WEIGHT = 0._EB
-M => MESHES(NM); ED => M%FV%EDGE; T = ED%AXIS(E); KE = (/T,ED%IJK(:,E)/)
-HP = ED%FW(E,:)>0._EB
-IF (COUNT(HP)/=2 .OR. (HP(1).EQV.HP(2))) RETURN
-QM = (/MERGE(2,1,HP(1)),MERGE(4,3,HP(3))/)                  ! the missing faces
-CALL O3E_ARM(KE,QM(1),A,NC)
-NC(A) = NC(A)+QM(2)-3                                       ! their common cell: the first one's low cell if QM(2) = 3
-IF (M%CCVAR(NC(IAXIS),NC(JAXIS),NC(KAXIS),CC_CGSC)/=CC_SOLID) RETURN
-DO J=1,2
-   CALL O3E_ARM(KE,QM(J),A,NC); RA = 6-T-A
-   AO = 0._EB; AA = 0._EB; V4 = 0._EB; VN(:,J) = 0._EB
-   DO LL=1,4
-      NL = NC
-      IF (MOD(LL,2)==0) NL(A) = NC(A)+1                     ! the face's high cell
-      IF (LL>2) NL(RA) = 2*ED%IJK(RA,E)+1-NC(RA)            ! the other side of the edge
-      IF (M%CCVAR(NL(IAXIS),NL(JAXIS),NL(KAXIS),CC_CGSC)/=CC_CUTCFE) CYCLE
-      ICC = M%CCVAR(NL(IAXIS),NL(JAXIS),NL(KAXIS),CC_IDCC)
-      AA = AA+O3E_CW(NM)%CA(1,ICC); V4 = V4+O3E_CW(NM)%CA(3:5,ICC)
-      IF (LL>2) CYCLE
-      AO = AO+O3E_CW(NM)%CA(1,ICC); VN(:,J) = VN(:,J)+O3E_CW(NM)%CA(3:5,ICC)
-   ENDDO
-   DXC = (/M%DX(NC(IAXIS)),M%DY(NC(JAXIS)),M%DZ(NC(KAXIS))/)
-   AT = MAX(DXC(T)*DXC(RA),AO)
-   IF (AA>0._EB) VN(:,J) = VN(:,J)+(AT-AO)*V4/AA
-   IF (NORM2(VN(:,J))<=0._EB) RETURN                        ! no CFACE around the edge
-   VN(:,J) = VN(:,J)/NORM2(VN(:,J))
-ENDDO
-O3E_CORNER_WEIGHT = MIN(1._EB,0.5_EB*SUM((VN(:,1)-VN(:,2))**2))   ! 1-NA.NB in a form that is zero for equal normals
-O3E_CORNER_WEIGHT = O3E_CORNER_WEIGHT*PRODUCT(ED%FW(E,:),MASK=HP)
-END FUNCTION O3E_CORNER_WEIGHT
+END SUBROUTINE O3E_BUILD_EDGE_MU
 
 
 SUBROUTINE O3E_BUILD_VISC(NM,NP,BAND)
@@ -9321,7 +9161,7 @@ DO I=1,O%NB
    IF (F%PARTNER_NM(FR(I))>0) SHK(I) = 1
 ENDDO
 O%NSH = COUNT(SHK>0)
-ALLOCATE(O%SHB(O%NSH),O%SHI(4,O%NSH),O%SHRD(O%NSH),O%SHV(11,O%NSH),O%SHR(10,O%NSH),O%SHP(O%NSH))
+ALLOCATE(O%SHB(O%NSH),O%SHI(4,O%NSH),O%SHRD(O%NSH),O%SHV(9,O%NSH),O%SHR(8,O%NSH),O%SHP(O%NSH))
 O%SHB = PACK((/(I,I=1,O%NB)/),SHK>0)
 O%SHI = 0; O%SHV = 0._EB; O%SHR = 0._EB
 DO K=1,O%NSH
@@ -9430,7 +9270,7 @@ DO I=1,O%NB
    FQ = BA(I)/AS(Q,A,0); MQ = FQ*MERGE(0.5_EB,1._EB,TWO(Q,A))*VR(Q)
    DM = MP+MQ
    IF (L>0) THEN                  ! the halves of both meshes are divided by their summed mass per stage
-      O%SHV(5,L) = MERGE(MP,MQ,O%SHI(1,L)==1); DM = 1._EB
+      O%SHV(8,L) = MERGE(MP,MQ,O%SHI(1,L)==1); DM = 1._EB
    ENDIF
    SM(I,:) = (/MP/VR(P),MQ/VR(Q)/)/DM; O%EX(I,:) = (/MP,MQ/)/DM
    QS(I,:) = BA(I)*(/MERGE(0.5_EB,1._EB,TWO(P,A))/AS(P,A,1),MERGE(0.5_EB,1._EB,TWO(Q,A))/AS(Q,A,0)/)
@@ -9553,20 +9393,19 @@ TYPE(CC_FACE_TYPE), POINTER :: F
 TYPE(CC_O3E_TYPE), POINTER :: O
 INTEGER :: I,J,K,L,Q,R,S,A,IF_,NJ,NW,NP,L0,NX,KM,N(3),NH(3)
 INTEGER, ALLOCATABLE :: CP(:),CR(:),SL(:),JR(:),JS(:),JF(:),PB(:),PA(:),PP(:),EC(:),ES(:),SHK(:)
-REAL(EB) :: RDW,W,X(3),UW(3),XW(3),WE
-REAL(EB), ALLOCATABLE :: NV(:,:),EK(:),EQ(:),XQ(:,:),WQ(:),DQ(:,:),VV(:,:),RJ(:),AJ(:),CJ(:,:)
+REAL(EB) :: RDW,W,X(3),XW(3),WE
+REAL(EB), ALLOCATABLE :: NV(:,:),EK(:),XQ(:,:),WQ(:),DQ(:,:),VV(:,:),RJ(:),AJ(:),CJ(:,:)
 LOGICAL, ALLOCATABLE :: SJ(:)
 LOGICAL :: TST,LWM
 INTEGER :: NE,KJ
 INTEGER, ALLOCATABLE :: JM(:),KV(:),EJ(:),EN(:),FC(:),FP(:),NQ(:)
 REAL(EB), ALLOCATABLE :: ER(:,:),CW(:,:)
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
-TYPE(CC_FV_EDGE_TYPE), POINTER :: ED
 
 M => MESHES(NM); F => M%FV%FACE; O => M%FV%O3
 TST = PERIODIC_TEST>=31 .AND. PERIODIC_TEST<=37
-ALLOCATE(O%WK(O%NB,2),O%WKU(O%NB,2),O%KIN(O%NB),O%BIN(O%NB),O%KW(O%NB),O%UH(O%NB),O%UB(O%NB),O%FNE(O%NB),O%MUC(0:3*O%NC))
-O%WK = 0._EB; O%WKU = 0._EB; O%KIN = 0._EB; O%BIN = 0._EB; O%KW = 0._EB; O%UH = 0._EB; O%UB = 0._EB; O%FNE = 0._EB
+ALLOCATE(O%WK(O%NB,2),O%WKU(O%NB,2),O%KW(O%NB),O%UH(O%NB),O%UB(O%NB),O%FNE(O%NB),O%MUC(0:3*O%NC))
+O%WK = 0._EB; O%WKU = 0._EB; O%KW = 0._EB; O%UH = 0._EB; O%UB = 0._EB; O%FNE = 0._EB
 O%MUC = 0._EB
 
 ! Which CFACEs move, and the CFACEs of each control volume; those without area have no plane and are left out.
@@ -9643,7 +9482,7 @@ IF (SIZE(O%UWC,1)>1 .AND. .NOT.TST) THEN
    ENDDO
 ENDIF
 L = MAXVAL((/0,O3E_SW(NM)%PTR(2:)-O3E_SW(NM)%PTR(:SIZE(O3E_SW(NM)%PTR)-1)/))   ! the most CFACEs across a mesh interface
-ALLOCATE(JR(NJ),JS(NJ),JF(NJ),NV(3,NJ+L),PB(O%NB),PA(O%NB),PP(O%NB+1),EC(NW),ES(NW),EK(NW),EQ(NW),SHK(O%NB), &
+ALLOCATE(JR(NJ),JS(NJ),JF(NJ),NV(3,NJ+L),PB(O%NB),PA(O%NB),PP(O%NB+1),EC(NW),ES(NW),EK(NW),SHK(O%NB), &
          AJ(NJ),CJ(3,NJ),SJ(NJ),O%SH(O%NB,2),O%RDS(O%NB))
 NW = 0; NP = 0; SHK = 0; SHK(O%SHB) = (/(K,K=1,O%NSH)/)
 ! The two cells of each face in H, and the inverse distance between their centroids.
@@ -9689,7 +9528,7 @@ DO I=1,O%NB
    RJ = CC_WALL_RDW(NV(:,1:NJ+NX),DQ,WQ)
    L0 = NW
    DO J=1,NJ
-      RDW = MERGE(0._EB,RJ(J),SJ(J))               ! free slip: no wall shear; the inflow term as any wall
+      RDW = MERGE(0._EB,RJ(J),SJ(J))               ! free slip: no wall shear
       S = JS(J); W = SM(I,S)*AJ(J)
       O%WK(I,S) = O%WK(I,S)+2._EB*W*RDW
       KJ = 0
@@ -9703,15 +9542,10 @@ DO I=1,O%NB
          O%MJR(KJ,MJR_FAR) = MAX(O%MJR(KJ,MJR_FAR),1._EB/RDW)
          CW(KJ,:) = CW(KJ,:)+QS(I,S)*(/WE,1._EB/)
       ENDIF
-      IF (TST) THEN
-         UW = O3E_TEST_WALL_VELOCITY(CJ(IAXIS,J),CJ(JAXIS,J),CJ(KAXIS,J))
-         W = W*MAX(DOT_PRODUCT(NV(:,J),UW),0._EB)
-         O%KIN(I) = O%KIN(I)+W; O%BIN(I) = O%BIN(I)+W*UW(A)
-      ELSE
-         KM = SL(M%CFACE(JF(J))%B1_INDEX)
-         IF (KM>0) THEN
-            NW = NW+1; EC(NW) = KM; ES(NW) = S; EK(NW) = 2._EB*W*RDW; EQ(NW) = W
-         ENDIF
+      IF (TST) CYCLE
+      KM = SL(M%CFACE(JF(J))%B1_INDEX)
+      IF (KM>0) THEN
+         NW = NW+1; EC(NW) = KM; ES(NW) = S; EK(NW) = 2._EB*W*RDW
       ENDIF
    ENDDO
    IF (TST) O%WKU(I,:) = O%WK(I,:)*O3E_TEST_WALL_COMPONENT(X(IAXIS),X(JAXIS),X(KAXIS),A)
@@ -9722,13 +9556,12 @@ ENDDO
 O%SHRD = O%RDS(O%SHB)                             ! on a mesh interface: as this mesh has it, until O3E_SEAM_SETUP
 PP(NP+1) = NW+1
 O%WPB = PB(1:NP); O%WPA = PA(1:NP); O%WPTR = PP(1:NP+1); O%WCF = EC(1:NW); O%WS = ES(1:NW); O%WKE = EK(1:NW)
-O%WQE = EQ(1:NW); ALLOCATE(O%RIM(O%NB)); O%RIM = 1._EB
-ALLOCATE(O%WIN(SIZE(O%UWC,1)-1))
+ALLOCATE(O%RIM(O%NB)); O%RIM = 1._EB
 IF (.NOT.LWM) RETURN
 
 ! In LES: each face's wall-model entries, faces on a mesh interface last; one less each CFACE's corner weight, the mean
-! of its entries' by their faces' sample weights QS, for its wall value in the normal stresses; each wall edge's corner
-! weight (O3E_CORNER_WEIGHT). The no-slip law's sums of the faces go: the entries replace them.
+! of its entries' by their faces' sample weights QS, for its wall value in the normal stresses. The no-slip law's sums of
+! the faces go: the entries replace them.
 O%NMF = COUNT(FC>0); O%NMH = COUNT(FC>0 .AND. SHK>0)
 ALLOCATE(O%MFB(O%NMF),O%MFA(O%NMF),O%MFP(O%NMF+1),O%MFS(O%NMF,2),O%MEJ(NE),O%MEN(NE),O%MER(NE,MER_NCOL),FP(O%NB+1))
 FP(1) = 1
@@ -9746,10 +9579,7 @@ DO Q=0,1
 ENDDO
 O%MFP(O%NMF+1) = K+1
 O%MJR(1:O%NMJ,MJR_SLIP) = 1._EB-CW(:,1)/MAX(CW(:,2),TINY_EB)
-ED => M%FV%EDGE; ALLOCATE(O%MEW(ED%N_GAS+1:ED%N),O%MJS(MJS_NCOL,O%NMJ))
-DO L=ED%N_GAS+1,ED%N
-   O%MEW(L) = O3E_CORNER_WEIGHT(NM,L)
-ENDDO
+ALLOCATE(O%MJS(MJS_NCOL,O%NMJ))
 O%WK = 0._EB; O%WKU = 0._EB; O%WKE = 0._EB
 
 CONTAINS
@@ -9828,7 +9658,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ! Viscosities of the cells around the edges, each once.
    ALLOCATE(MK(SIZE(M%MU))); MK = .FALSE.
    DO K=1,4
-      DO I=1,ED%N
+      DO I=1,ED%N_GAS
          LF = ED%ECL(I,K)
          IF (MK(LF)) CYCLE
          MK(LF) = .TRUE.; IJK = O3E_UNFLAT(M,LF,0)
@@ -10212,7 +10042,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL MESH_LISTS
    DO K=1,O%NSH
       CALL ROW(O%SHB(K))
-      HS(1:3+NTM*NL,O%SHI(3,K)) = (/REAL(NL,EB),O%SHV(5,K),REGULAR_SUM(O%SHB(K)),RESHAPE(EL(:,1:NL),(/NTM*NL/))/)
+      HS(1:3+NTM*NL,O%SHI(3,K)) = (/REAL(NL,EB),O%SHV(8,K),REGULAR_SUM(O%SHB(K)),RESHAPE(EL(:,1:NL),(/NTM*NL/))/)
    ENDDO
 ENDDO
 CALL CC_GRID_SEAM_EXCHANGE(3+NTM*LH,O3H_NREM,HS,O3H_SDEST,NR,HR,PATTERN=O3H_PAT)
@@ -10442,19 +10272,20 @@ END SUBROUTINE O3E_GUARD_FILL
 SUBROUTINE O3E_SEAM_SUMS
 ! Called by GET_LINKED_FV with CC_O3E once per stage, for the first mesh of this process: the half of each interface
 ! face goes to the mesh across (O3E_SEAM_SETUP), and the halves of both meshes complete the face.
+INTEGER, PARAMETER :: NHV=8                       ! numbers sent of a half
 INTEGER :: NM,K,NR,I
-REAL(EB) :: DT,GDT,DM,RS,RM,GL,GE,FE,HL(10),HH(10)
+REAL(EB) :: DT,GDT,DM,RS,RM,GL,GE,FE,HL(NHV),HH(NHV)
 REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
 TYPE(CC_O3E_TYPE), POINTER :: O
 IF (.NOT.ALLOCATED(O3H_PAT%PEER)) RETURN          ! called before CC_O3E_SETUP
-ALLOCATE(SB(10,MAX(1,O3H_NS)))
+ALLOCATE(SB(NHV,MAX(1,O3H_NS)))
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    O => MESHES(NM)%FV%O3
    DO K=1,O%NSH
-      SB(:,O%SHI(3,K)) = O%SHV(1:10,K)
+      SB(:,O%SHI(3,K)) = O%SHV(1:NHV,K)
    ENDDO
 ENDDO
-CALL CC_GRID_SEAM_EXCHANGE(10,O3H_NREM,SB,O3H_SDEST,NR,RB,PATTERN=O3H_PAT)
+CALL CC_GRID_SEAM_EXCHANGE(NHV,O3H_NREM,SB,O3H_SDEST,NR,RB,PATTERN=O3H_PAT)
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    O => MESHES(NM)%FV%O3
    DO K=1,O%NSH
@@ -10472,26 +10303,26 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    DO K=1,O%NSH
       I = O%SHB(K)
       IF (O%SHI(1,K)==1) THEN
-         HL = O%SHV(1:10,K); HH = O%SHR(:,K)
+         HL = O%SHV(1:NHV,K); HH = O%SHR(:,K)
       ELSE
-         HL = O%SHR(:,K); HH = O%SHV(1:10,K)
+         HL = O%SHR(:,K); HH = O%SHV(1:NHV,K)
       ENDIF
-      DM = HL(5)+HH(5); RS = HL(7)+HH(7)
-      O%KW(I) = (HL(2)+HH(2))/DM/RS+(HL(3)+HH(3))/DM
+      DM = HL(8)+HH(8); RS = HL(4)+HH(4)
+      O%KW(I) = (HL(2)+HH(2))/DM/RS
       GL = O%GG(1,O%BG(I,1))*O%GL(I,1)+O%GG(1,O%BG(I,2))*O%GL(I,2)+O%GG(1,O%BG(I,3))*O%GL(I,3)
       GE = O%GG(1,O%BG(I,1))+O%GG(1,O%BG(I,2))*O%BE(I,1)+O%GG(1,O%BG(I,3))*O%BE(I,2)-GL
       FE = O%GG(2,O%BG(I,1))+O%GG(2,O%BG(I,2))*O%BE(I,1)+O%GG(2,O%BG(I,3))*O%BE(I,2)
-      O%F(I) = O%SHV(11,K)-(HL(1)+HH(1))/DM/RS+O%KW(I)*O%UP(I)-(HL(4)+HH(4))/DM &
-               +2._EB*(GL*(O%RC0(I,1)-HL(7))+GE*(O%RC0(I,2)-HH(7))-FE)/RS
-      O%F(I) = O%F(I)+O%SHRD(K)*(HL(9)+HH(9))+(HL(10)+HH(10))  ! returns of the wall parts of both cells, light faces' fluxes
+      O%F(I) = O%SHV(9,K)-(HL(1)+HH(1))/DM/RS+O%KW(I)*O%UP(I) &
+               +2._EB*(GL*(O%RC0(I,1)-HL(4))+GE*(O%RC0(I,2)-HH(4))-FE)/RS
+      O%F(I) = O%F(I)+O%SHRD(K)*(HL(6)+HH(6))+(HL(7)+HH(7))  ! returns of the wall parts of both cells, light faces' fluxes
       IF (PERIODIC_TEST==37) O%F(I) = O%F(I)-O3E_TEST_ACCEL(NM,I)
-      RM = 1._EB/(1._EB+GDT*MAX(O%KW(I)+O%DR(I)*O%SHRD(K)+(HL(6)+HH(6))/DM/RS,0._EB))
+      RM = 1._EB/(1._EB+GDT*MAX(O%KW(I)+O%DR(I)*O%SHRD(K)+(HL(3)+HH(3))/DM/RS,0._EB))
       IF (PREDICTOR) THEN
          O%UH(I) = O%UP(I)-DT*O%F(I)*RM
       ELSE
          O%UH(I) = 0.5_EB*(O%UB(I)+O%UP(I)-DT*O%F(I))+(RM-1._EB)*(-0.5_EB*DT*O%F(I)-(O%UP(I)-O%UB(I)))
       ENDIF
-      O%SHP(K) = (RM-1._EB)*O%SHRD(K)*(HH(8)-HL(8)); O%RIM(I) = 1._EB   ! CC_O3E_FORCE_B adds SHP in its place
+      O%SHP(K) = (RM-1._EB)*O%SHRD(K)*(HH(5)-HL(5)); O%RIM(I) = 1._EB   ! CC_O3E_FORCE_B adds SHP in its place
    ENDDO
 ENDDO
 END SUBROUTINE O3E_SEAM_SUMS
@@ -10530,7 +10361,7 @@ ALLOCATE(IT(2,L+O%NB),CQ(L+O%NB),CO(L)); N = 0; NL = 0; NT = 0; LT%FP(1) = 1
 DO I=1,O%NB
    CT = 0._EB; SA = 0._EB
    DO L=O%LPTR(I),O%LPTR(I+1)-1
-      CO(L) = SUM(O%LC(:,L),MASK=O%LQ(:,L)==I); K = O%LG(L)
+      CO(L) = SUM(O%LC(L,:),MASK=O%LQ(L,:)==I); K = O%LG(L)
       IF (K>=1 .AND. K<=O%KP(11)) CT = CT+ABS(CO(L))
    ENDDO
    DO L=O%LPTR(I),O%LPTR(I+1)-1
@@ -10853,8 +10684,7 @@ END FUNCTION O3E_SLIP
 SUBROUTINE O3E_EDGE(M,IF_,Q,P4,EK,EW)
 ! The cell edge at which face IF_ is the surrounding face in position Q: its direction and cell (EK), and its rows, one
 ! per stretch along the edge that a face covers in the position with most (one row if no position has two). Per row its
-! four surrounding faces (P4), and in EW per face a weight and its gap to the edge, the row's segment and mid-point, and
-! the factors on its four corner masses: a pair of faces in several rows shares its mass among them by their lengths.
+! four surrounding faces (P4), and in EW per face its gap to the edge, then the row's segment.
 ! No rows: no such edge, or IF_ is a cut face in position Q of none of them.
 TYPE(MESH_TYPE), INTENT(IN) :: M
 INTEGER, INTENT(IN) :: IF_,Q
@@ -10866,9 +10696,8 @@ TYPE O3E_STRETCH_TYPE
    REAL(EB), ALLOCATABLE :: S(:,:)
 END TYPE O3E_STRETCH_TYPE
 TYPE(O3E_STRETCH_TYPE) :: SL(4)
-INTEGER :: AX,T,B,C,QQ,QB,QC,R,J,NR,K(4),N(4)
+INTEGER :: AX,T,B,C,QQ,QB,R,J,NR,K(4),N(4)
 REAL(EB) :: WG(2,4),S(2,4)
-LOGICAL, ALLOCATABLE :: PAIR(:)
 AX = M%FV%FACE%X1AXIS(IF_)
 T = MERGE(MODULO(AX+1,3),MODULO(AX,3),Q<3)+1; B = MODULO(T,3)+1; C = 6-T-B
 EK(1) = T; EK(2:4) = M%FV%FACE%IJK_FACE(:,IF_)
@@ -10876,7 +10705,7 @@ IF (M%FV%FACE%FTYPE(IF_)==CC_FTYPE_CFGAS) EK(2:4) = M%CUT_FACE(M%FV%FACE%SRC_ICF
 IF (Q==2) EK(1+C) = EK(1+C)-1
 IF (Q==4) EK(1+B) = EK(1+B)-1
 IF (TWO_D .AND. T/=JAXIS) THEN                       ! in 2D only the edges normal to the plane
-   ALLOCATE(P4(4,0),EW(15,0)); RETURN
+   ALLOCATE(P4(4,0),EW(6,0)); RETURN
 ENDIF
 DO QQ=1,4
    CALL O3E_SLOT(M,EK,QQ,SL(QQ)%P,K(QQ),WG(1,QQ),WG(2,QQ),SL(QQ)%S)
@@ -10885,30 +10714,20 @@ N = (/(SIZE(SL(QQ)%P),QQ=1,4)/)
 ! A row needs a face in both pairs: the two faces of one pair then share gas through a face of the other pair.
 IF (ALL(N(1:2)==0) .OR. ALL(N(3:4)==0) .OR. N(Q)==0) N = 0
 QB = MAXLOC(N,DIM=1); NR = N(QB)
-ALLOCATE(P4(4,NR),EW(15,NR)); P4 = 0; S = 0._EB
+ALLOCATE(P4(4,NR),EW(6,NR)); P4 = 0; S = 0._EB
 DO R=1,NR
    DO QQ=1,4                                          ! each position gives the row its stretch most in common with it
       IF (K(QQ)==0) CYCLE
       J = MAXLOC(MIN(SL(QQ)%S(2,:),SL(QB)%S(2,R))-MAX(SL(QQ)%S(1,:),SL(QB)%S(1,R)),DIM=1)
       P4(QQ,R) = SL(QQ)%P(J); S(:,QQ) = SL(QQ)%S(:,J)
    ENDDO
-   EW(1:8,R) = (/WG(1,:),WG(2,:)/)
+   EW(1:4,R) = WG(2,:)
    IF (ANY(K==1)) THEN
-      EW(10:11,R) = (/MAXVAL(S(1,:),MASK=K==1),MINVAL(S(2,:),MASK=K==1)/)
-      IF (EW(11,R)<=EW(10,R)) EW(10:11,R) = (/MINVAL(S(1,:),MASK=K==1),MAXVAL(S(2,:),MASK=K==1)/)
+      EW(5:6,R) = (/MAXVAL(S(1,:),MASK=K==1),MINVAL(S(2,:),MASK=K==1)/)
+      IF (EW(6,R)<=EW(5,R)) EW(5:6,R) = (/MINVAL(S(1,:),MASK=K==1),MAXVAL(S(2,:),MASK=K==1)/)
    ELSE
-      EW(10:11,R) = (/MINVAL(S(1,:),MASK=K==2),MAXVAL(S(2,:),MASK=K==2)/)
+      EW(5:6,R) = (/MINVAL(S(1,:),MASK=K==2),MAXVAL(S(2,:),MASK=K==2)/)
    ENDIF
-   EW(9,R) = 0.5_EB*(EW(10,R)+EW(11,R))
-ENDDO
-EW(12:15,:) = 1._EB
-DO R=1,NR
-   DO J=1,4                                           ! the corners of the pairs of positions (1,3), (1,4), (2,3), (2,4)
-      QB = (J+1)/2; QC = 4-MOD(J,2)
-      IF (P4(QB,R)==0 .OR. P4(QC,R)==0) CYCLE
-      PAIR = P4(QB,:)==P4(QB,R) .AND. P4(QC,:)==P4(QC,R)
-      IF (COUNT(PAIR)>1) EW(11+J,R) = (EW(11,R)-EW(10,R))/SUM(EW(11,:)-EW(10,:),MASK=PAIR)
-   ENDDO
 ENDDO
 IF (M%FV%FACE%FTYPE(IF_)==CC_FTYPE_CFGAS .AND. ALL(P4(Q,:)/=IF_)) THEN   ! IF_ is in position Q of none of the rows
    P4 = P4(:,1:0); EW = EW(:,1:0)
@@ -13355,8 +13174,7 @@ FAC = 1._EB+0.3_EB*SIN(8._EB*PI*O3E_TEST_TIME/T_END)
 R = FAC/O%FT; O%FT = FAC
 O%UP(O%KP(11)+1:O%KP(12)) = R*O%UP(O%KP(11)+1:O%KP(12))
 O%UP(O%KP(13)+1:) = R*O%UP(O%KP(13)+1:)
-O%WKU = R*O%WKU; O%KIN = R*O%KIN; O%BIN = R*R*O%BIN
-IF (CC_O3E_FLUX) O%CSV = R*O%CSV
+O%WKU = R*O%WKU; O%CSV = R*O%CSV
 END SUBROUTINE O3E_TEST_WALL_RATE
 
 SUBROUTINE O3E_TEST_BAND_FORCE(NM)
@@ -21628,18 +21446,17 @@ USE TURBULENCE, ONLY: WALL_MODEL
 INTEGER, INTENT(IN) :: NM
 TYPE(MESH_TYPE), POINTER :: M
 REAL(EB), INTENT(IN) :: DT,GX(0:IBAR_MAX),GY(0:IBAR_MAX),GZ(0:IBAR_MAX),FB(3)
-INTEGER :: I,J,K,L,A,NE,NG,NC,N1
-INTEGER, POINTER, CONTIGUOUS :: IX(:),EP(:,:),ENB(:,:),PS(:),PPTR(:),ECL(:,:),MIX(:),GPTR(:),GIX(:),NIX(:,:), &
-                                VPTR(:),VED(:),LH(:,:),WPB(:),WPA(:),WPTR(:),WCF(:),WS(:),WRP(:),WRA(:),WRJ(:)
-REAL(EB), POINTER, CONTIGUOUS :: UP(:),VC(:),U1(:),V1(:),W1(:),WA(:,:),RD(:,:),RDP(:,:),OM(:),ST(:),TW(:,:),Q(:),PW(:),F(:), &
-                                 EMW(:,:),MU1(:),DP1(:),RH1(:),GW(:),TN(:),NW(:,:),VW(:),MUC(:),WK(:,:), &
-                                 WKU(:,:),KIN(:),BIN(:),KW(:),WKE(:),WQE(:),UWC(:,:),NJ(:,:),UH(:),UB(:),RIM(:),WIN(:),WRW(:)
+INTEGER :: I,J,K,L,A,NG,NC,N1
+INTEGER, POINTER, CONTIGUOUS :: IX(:),EP(:,:),ENB(:,:),ECL(:,:),MIX(:),GPTR(:),GIX(:),NIX(:,:),VPTR(:),VED(:),LH(:,:), &
+            WPB(:),WPA(:),WPTR(:),WCF(:),WS(:),WRP(:),WRA(:),WRJ(:)
+REAL(EB), POINTER, CONTIGUOUS :: UP(:),VC(:),U1(:),V1(:),W1(:),WA(:,:),RD(:,:),ST(:),F(:),EMW(:,:),MU1(:),DP1(:),RH1(:), &
+            GW(:),TN(:),NW(:,:),VW(:),MUC(:),WK(:,:),WKU(:,:),KW(:),WKE(:),UWC(:,:),UH(:),UB(:),RIM(:),WRW(:)
 INTEGER, POINTER, CONTIGUOUS :: WCP(:),WCJ(:),GT(:),SHB(:),SHI(:,:),BG(:,:),GFI(:),GFB(:),GFC(:,:)
 REAL(EB), POINTER, CONTIGUOUS :: WCA(:),WCN(:,:),SW(:,:),GV(:),SHV(:,:),H1(:),BE(:,:),GG(:,:),GL(:,:),RC0(:,:),EX(:,:),BL(:), &
                                  GFD(:),GFO(:,:),GFR(:,:),FA(:)
-REAL(EB) :: DCB,DBC,MC,DC,G(3),H(3),U(3),S,OME,RS,WQ,QF,RL,RU,GDT,GLO,GE,FE
+REAL(EB) :: DCB,DBC,MC,DC,G(3),H(3),U(3),S,RS,QF,RL,RU,GDT,GLO,GE,FE
 INTEGER, POINTER, CONTIGUOUS :: MVR(:),MVP(:),MVI(:),MVJ(:),MJI(:,:),MFB(:),MFA(:),MFP(:),MEJ(:),MEN(:)
-REAL(EB), POINTER, CONTIGUOUS :: MVQ(:),MJR(:,:),MJS(:,:),MFS(:,:),MER(:,:),MEW(:),MUD(:),DR(:),RDS(:)
+REAL(EB), POINTER, CONTIGUOUS :: MVQ(:),MJR(:,:),MJS(:,:),MFS(:,:),MER(:,:),MUD(:),DR(:),RDS(:)
 REAL(EB) :: V(3),T2(3),UN,U2,QD,YJ,UT,RJ,MJ,SFJ,U_TAU,Y_PLUS,CN,CT,DW,XW
 M => MESHES(NM)
 M%FV%O3%DT = DT                                  ! also for O3E_REDISTRIBUTE on a mesh without faces of the region
@@ -21699,125 +21516,111 @@ ENDDO
 ! The convective term in flux form: the moving walls' values it reads, from their CFACEs' velocities; each listed
 ! cell's kinetic energy from its parts; then per face the volume flux of each link times the velocity difference across
 ! it, less the gradient of the kinetic energy; the face loops take the inverse distance of the face's pressure gradient.
-! It takes the place of the rotational term on every face. A wall that lets gas in brings its own velocity: its links carry
+! A wall that lets gas in brings its own velocity: its links carry
 ! twice the inflow, and half the magnitude of its flux, in or out, is in the face's implicit rate DR. The wall parts that
 ! follow their cell's velocity have terms as the faces have, which go back to the cell's faces (QR).
 DR => M%FV%O3%DR; RDS => M%FV%O3%RDS
-IF (CC_O3E_FLUX) THEN
-   ASSOCIATE (WVP=>M%FV%O3%WVP,WVJ=>M%FV%O3%WVJ,WVA=>M%FV%O3%WVA,WVW=>M%FV%O3%WVW,KPT=>M%FV%O3%KPTR,KS=>M%FV%O3%KS, &
-              KWT=>M%FV%O3%KWT,KEN=>M%FV%O3%KEN,LPT=>M%FV%O3%LPTR,LG=>M%FV%O3%LG,LQ=>M%FV%O3%LQ,LC=>M%FV%O3%LC, &
-              KLH=>M%FV%O3%KLH,QX=>M%FV%O3%QX,WIU=>M%FV%O3%WIU,WIC=>M%FV%O3%WIC,WTU=>M%FV%O3%WTU,WTP=>M%FV%O3%WTP, &
-              WTJ=>M%FV%O3%WTJ,WTW=>M%FV%O3%WTW,WLP=>M%FV%O3%WLP,WLG=>M%FV%O3%WLG,WLQ=>M%FV%O3%WLQ,WLC=>M%FV%O3%WLC, &
-              WTR=>M%FV%O3%WTR,QRP=>M%FV%O3%QRP,QRJ=>M%FV%O3%QRJ,QRW=>M%FV%O3%QRW,QR=>M%FV%O3%QR,DRP=>M%FV%O3%DRP, &
-              DRJ=>M%FV%O3%DRJ,DRC=>M%FV%O3%DRC)
-   K = M%FV%O3%KP(11)
-   DO I=1,M%FV%O3%NWV
-      S = 0._EB
-      DO J=WVP(I),WVP(I+1)-1
-         S = S+WVW(J)*UWC(WVJ(J),WVA(J))
-      ENDDO
-      UP(K+I) = S
+ASSOCIATE (WVP=>M%FV%O3%WVP,WVJ=>M%FV%O3%WVJ,WVA=>M%FV%O3%WVA,WVW=>M%FV%O3%WVW,KPT=>M%FV%O3%KPTR,KS=>M%FV%O3%KS, &
+           KWT=>M%FV%O3%KWT,KEN=>M%FV%O3%KEN,LPT=>M%FV%O3%LPTR,LG=>M%FV%O3%LG,LQ=>M%FV%O3%LQ,LC=>M%FV%O3%LC, &
+           KLH=>M%FV%O3%KLH,QX=>M%FV%O3%QX,WIU=>M%FV%O3%WIU,WIC=>M%FV%O3%WIC,WTU=>M%FV%O3%WTU,WTP=>M%FV%O3%WTP, &
+           WTJ=>M%FV%O3%WTJ,WTW=>M%FV%O3%WTW,WLP=>M%FV%O3%WLP,WLG=>M%FV%O3%WLG,WLQ=>M%FV%O3%WLQ,WLC=>M%FV%O3%WLC, &
+           WTR=>M%FV%O3%WTR,QRP=>M%FV%O3%QRP,QRJ=>M%FV%O3%QRJ,QRW=>M%FV%O3%QRW,QR=>M%FV%O3%QR,DRP=>M%FV%O3%DRP, &
+           DRJ=>M%FV%O3%DRJ,DRC=>M%FV%O3%DRC)
+K = M%FV%O3%KP(11)
+DO I=1,M%FV%O3%NWV
+   S = 0._EB
+   DO J=WVP(I),WVP(I+1)-1
+      S = S+WVW(J)*UWC(WVJ(J),WVA(J))
    ENDDO
-   DO I=1,M%FV%O3%NWI
-      UP(WIU(I,1)) = MIN(0._EB,WIC(I)*UP(WIU(I,2)))
+   UP(K+I) = S
+ENDDO
+DO I=1,M%FV%O3%NWI
+   UP(WIU(I,1)) = MIN(0._EB,WIC(I)*UP(WIU(I,2)))
+ENDDO
+DO I=1,M%FV%O3%NWT
+   S = 0._EB
+   DO J=WTP(I),WTP(I+1)-1
+      S = S+WTW(J)*UP(WTJ(J))
    ENDDO
-   DO I=1,M%FV%O3%NWT
-      S = 0._EB
-      DO J=WTP(I),WTP(I+1)-1
-         S = S+WTW(J)*UP(WTJ(J))
-      ENDDO
-      UP(WTU(I)) = S
+   UP(WTU(I)) = S
+ENDDO
+DO I=1,M%FV%O3%NKC
+   S = 0._EB
+   DO J=KPT(I),KPT(I+1)-1
+      S = S+KWT(J)*UP(KS(J))**2
    ENDDO
-   DO I=1,M%FV%O3%NKC
-      S = 0._EB
-      DO J=KPT(I),KPT(I+1)-1
-         S = S+KWT(J)*UP(KS(J))**2
-      ENDDO
-      KEN(I) = S
+   KEN(I) = S
+ENDDO
+DO I=1,M%FV%O3%NB
+   QF = 0._EB
+   DO L=LPT(I),LPT(I+1)-1
+      QF = QF+(LC(L,1)*UP(LQ(L,1))+LC(L,2)*UP(LQ(L,2)))*(UP(LG(L))-UP(I))
    ENDDO
-   DO I=1,M%FV%O3%NB
-      QF = 0._EB
-      DO L=LPT(I),LPT(I+1)-1
-         QF = QF+(LC(1,L)*UP(LQ(1,L))+LC(2,L)*UP(LQ(2,L)))*(UP(LG(L))-UP(I))
-      ENDDO
-      QX(I) = QF-(KEN(KLH(2,I))-KEN(KLH(1,I)))
+   QX(I) = QF-(KEN(KLH(I,2))-KEN(KLH(I,1)))
+ENDDO
+DO I=1,M%FV%O3%NWT
+   QF = 0._EB
+   DO L=WLP(I),WLP(I+1)-1
+      QF = QF+(WLC(L,1)*UP(WLQ(L,1))+WLC(L,2)*UP(WLQ(L,2)))*(UP(WLG(L))-UP(WTU(I)))
    ENDDO
-   DO I=1,M%FV%O3%NWT
-      QF = 0._EB
-      DO L=WLP(I),WLP(I+1)-1
-         QF = QF+(WLC(L,1)*UP(WLQ(L,1))+WLC(L,2)*UP(WLQ(L,2)))*(UP(WLG(L))-UP(WTU(I)))
-      ENDDO
-      WTR(I) = QF
+   WTR(I) = QF
+ENDDO
+DO I=1,M%FV%O3%NB
+   QF = 0._EB
+   DO L=QRP(I),QRP(I+1)-1
+      QF = QF+QRW(L)*WTR(QRJ(L))
    ENDDO
-   DO I=1,M%FV%O3%NB
-      QF = 0._EB
-      DO L=QRP(I),QRP(I+1)-1
-         QF = QF+QRW(L)*WTR(QRJ(L))
-      ENDDO
-      QR(I) = QF
+   QR(I) = QF
+ENDDO
+DO I=1,M%FV%O3%NB
+   S = 0._EB
+   DO L=DRP(I),DRP(I+1)-1
+      S = S+DRC(L)*ABS(UP(DRJ(L)))
    ENDDO
-   DO I=1,M%FV%O3%NB
-      S = 0._EB
-      DO L=DRP(I),DRP(I+1)-1
-         S = S+DRC(L)*ABS(UP(DRJ(L)))
-      ENDDO
-      DR(I) = S
+   DR(I) = S
+ENDDO
+! The corner term at the bodies' sharp edges: the velocity of the walls that blow or suck along their normals; each arm's
+! sample of the gas along its wall's normal; per segment the difference of its two arms relative to their walls times the
+! samples; then per face that the segments reach the sum of their returns, kept apart from QX (which the face loops scale
+! by the inverse distance).
+ASSOCIATE (CSP=>M%FV%O3%CSP,CSI=>M%FV%O3%CSI,CSW=>M%FV%O3%CSW,CSV=>M%FV%O3%CSV,CRR=>M%FV%O3%CRR,CTP=>M%FV%O3%CTP, &
+           CTI=>M%FV%O3%CTI,CTJ=>M%FV%O3%CTJ,CTW=>M%FV%O3%CTW,QC=>M%FV%O3%QC,CWA=>M%FV%O3%CWA,CWP=>M%FV%O3%CWP, &
+           CWJ=>M%FV%O3%CWJ,CWW=>M%FV%O3%CWW)
+DO I=1,M%FV%O3%NCW
+   S = 0._EB
+   DO J=CWP(I),CWP(I+1)-1
+      S = S+CWW(J,1)*UWC(CWJ(J),1)+CWW(J,2)*UWC(CWJ(J),2)+CWW(J,3)*UWC(CWJ(J),3)
    ENDDO
-   ! The corner term at the bodies' sharp edges: the velocity of the walls that blow or suck along their normals; each arm's
-   ! sample of the gas along its wall's normal; per segment the difference of its two arms relative to their walls times the
-   ! samples; then per face that the segments reach the sum of their returns, kept apart from QX (which the face loops scale
-   ! by the inverse distance).
-   ASSOCIATE (CSP=>M%FV%O3%CSP,CSI=>M%FV%O3%CSI,CSW=>M%FV%O3%CSW,CSV=>M%FV%O3%CSV,CRR=>M%FV%O3%CRR,CTP=>M%FV%O3%CTP, &
-              CTI=>M%FV%O3%CTI,CTJ=>M%FV%O3%CTJ,CTW=>M%FV%O3%CTW,QC=>M%FV%O3%QC,CWA=>M%FV%O3%CWA,CWP=>M%FV%O3%CWP, &
-              CWJ=>M%FV%O3%CWJ,CWW=>M%FV%O3%CWW)
-   DO I=1,M%FV%O3%NCW
-      S = 0._EB
-      DO J=CWP(I),CWP(I+1)-1
-         S = S+CWW(J,1)*UWC(CWJ(J),1)+CWW(J,2)*UWC(CWJ(J),2)+CWW(J,3)*UWC(CWJ(J),3)
-      ENDDO
-      CSV(CWA(I)) = S
+   CSV(CWA(I)) = S
+ENDDO
+DO I=1,2*M%FV%O3%NCS
+   S = 0._EB
+   DO J=CSP(I),CSP(I+1)-1
+      S = S+CSW(J)*UP(CSI(J))
    ENDDO
-   DO I=1,2*M%FV%O3%NCS
-      S = 0._EB
-      DO J=CSP(I),CSP(I+1)-1
-         S = S+CSW(J)*UP(CSI(J))
-      ENDDO
-      CRR(I) = S
+   CRR(I) = S
+ENDDO
+DO I=1,M%FV%O3%NCS
+   G(1) = CRR(2*I-1); G(2) = CRR(2*I); S = (G(1)-CSV(2*I-1))-(G(2)-CSV(2*I))
+   CRR(2*I-1) = S*G(2); CRR(2*I) = -S*G(1)
+ENDDO
+DO I=1,M%FV%O3%NCF
+   S = 0._EB
+   DO J=CTP(I),CTP(I+1)-1
+      S = S+CTW(J)*CRR(CTJ(J))
    ENDDO
-   DO I=1,M%FV%O3%NCS
-      G(1) = CRR(2*I-1); G(2) = CRR(2*I); S = (G(1)-CSV(2*I-1))-(G(2)-CSV(2*I))
-      CRR(2*I-1) = S*G(2); CRR(2*I) = -S*G(1)
-   ENDDO
-   DO I=1,M%FV%O3%NCF
-      S = 0._EB
-      DO J=CTP(I),CTP(I+1)-1
-         S = S+CTW(J)*CRR(CTJ(J))
-      ENDDO
-      QC(CTI(I)) = S
-   ENDDO
-   END ASSOCIATE
-   END ASSOCIATE
-ENDIF
-! At each edge the vorticity and its products with the velocities; at the edges with gas all around, the shear stress.
-EP => M%FV%EDGE%EP; ENB => M%FV%EDGE%ENB; WA => M%FV%EDGE%WA; RD => M%FV%EDGE%RD; OM => M%FV%O3%OM; ST => M%FV%O3%ST
-RDP => M%FV%EDGE%RDP; TW => M%FV%EDGE%TW; Q => M%FV%O3%Q; NE = M%FV%EDGE%N; ECL => M%FV%EDGE%ECL; EMW => M%FV%EDGE%EMW
+   QC(CTI(I)) = S
+ENDDO
+END ASSOCIATE
+END ASSOCIATE
+! The shear stress at the edges with gas all around.
+EP => M%FV%EDGE%EP; ENB => M%FV%EDGE%ENB; WA => M%FV%EDGE%WA; RD => M%FV%EDGE%RD; ST => M%FV%O3%ST
+ECL => M%FV%EDGE%ECL; EMW => M%FV%EDGE%EMW
 NG = M%FV%EDGE%N_GAS
 DO I=1,NG
    DCB = (UP(EP(I,4))+WA(I,4)*(UP(ENB(I,4))-UP(EP(I,4)))-UP(EP(I,3))-WA(I,3)*(UP(ENB(I,3))-UP(EP(I,3))))*RD(I,1)
    DBC = (UP(EP(I,2))+WA(I,2)*(UP(ENB(I,2))-UP(EP(I,2)))-UP(EP(I,1))-WA(I,1)*(UP(ENB(I,1))-UP(EP(I,1))))*RD(I,2)
-   OME = (UP(EP(I,4))-UP(EP(I,3)))*RDP(I,1)-(UP(EP(I,2))-UP(EP(I,1)))*RDP(I,2)
-   Q(I) = -OME*(TW(I,3)*UP(EP(I,3))+TW(I,4)*UP(EP(I,4)))
-   Q(NE+I) = OME*(TW(I,1)*UP(EP(I,1))+TW(I,2)*UP(EP(I,2)))
-   OM(I) = OME
    ST(I) = (EMW(I,1)*MU1(ECL(I,1))+EMW(I,2)*MU1(ECL(I,2))+EMW(I,3)*MU1(ECL(I,3))+EMW(I,4)*MU1(ECL(I,4)))*(DCB+DBC)
-ENDDO
-! At a wall edge a face short of the edge fades towards the wall velocity.
-DO I=NG+1,NE
-   OME = (UP(EP(I,4))+WA(I,4)*(UP(ENB(I,4))-UP(EP(I,4)))-UP(EP(I,3))-WA(I,3)*(UP(ENB(I,3))-UP(EP(I,3))))*RDP(I,1) &
-        -(UP(EP(I,2))+WA(I,2)*(UP(ENB(I,2))-UP(EP(I,2)))-UP(EP(I,1))-WA(I,1)*(UP(ENB(I,1))-UP(EP(I,1))))*RDP(I,2)
-   Q(I) = -OME*(TW(I,3)*UP(EP(I,3))+TW(I,4)*UP(EP(I,4)))
-   Q(NE+I) = OME*(TW(I,1)*UP(EP(I,1))+TW(I,2)*UP(EP(I,2)))
-   OM(I) = OME
 ENDDO
 ! Per control volume: viscosity, divergence, velocity derivative along each axis, and normal viscous stresses.
 MIX => M%FV%O3%MIX; GPTR => M%FV%O3%GPTR; GIX => M%FV%O3%GIX; GW => M%FV%O3%GW
@@ -21837,10 +21640,10 @@ ENDDO
 ! In LES the wall model, once per CFACE that does not slip freely: the mean velocity of its control volume less the
 ! wall's, its part along the wall, at the mean distance of the volume's faces along that direction, and the coefficient
 ! RHO U_TAU**2 over its speed for the wall entries; its part along the wall is the wall face's value in the volume's normal
-! stresses. The rotational products at wall edges carry the edge's corner weight.
+! stresses.
 IF (SIM_MODE/=DNS_MODE) THEN
    MVR => M%FV%O3%MVR; MVP => M%FV%O3%MVP; MVI => M%FV%O3%MVI; MVQ => M%FV%O3%MVQ; MVJ => M%FV%O3%MVJ
-   MJI => M%FV%O3%MJI; MJR => M%FV%O3%MJR; MJS => M%FV%O3%MJS; MEW => M%FV%O3%MEW; MUD(1:SIZE(M%MU_DNS)) => M%MU_DNS
+   MJI => M%FV%O3%MJI; MJR => M%FV%O3%MJR; MJS => M%FV%O3%MJS; MUD(1:SIZE(M%MU_DNS)) => M%MU_DNS
    DO K=1,M%FV%O3%NMV
       DO A=IAXIS,KAXIS
          U(A) = 0._EB
@@ -21865,28 +21668,21 @@ IF (SIM_MODE/=DNS_MODE) THEN
       I = MVR(K); MC = 2._EB*MUC(I)
       TN(I) = TN(I)-MC*(G(2)+G(3)); TN(NC+I) = TN(NC+I)-MC*(G(1)+G(3)); TN(2*NC+I) = TN(2*NC+I)-MC*(G(1)+G(2))
    ENDDO
-   DO I=NG+1,NE
-      Q(I) = MEW(I)*Q(I); Q(NE+I) = MEW(I)*Q(NE+I)
-   ENDDO
 ENDIF
-PS => M%FV%O3%PS; PW => M%FV%O3%PW; F => M%FV%O3%F; NIX => M%FV%O3%NIX; NW => M%FV%O3%NW; VPTR => M%FV%O3%VPTR
-VED => M%FV%O3%VED; VW => M%FV%O3%VW; LH => M%FV%O3%LH; PPTR => M%FV%O3%PPTR
-WK => M%FV%O3%WK; WKU => M%FV%O3%WKU; KIN => M%FV%O3%KIN; BIN => M%FV%O3%BIN; KW => M%FV%O3%KW
+F => M%FV%O3%F; NIX => M%FV%O3%NIX; NW => M%FV%O3%NW; VPTR => M%FV%O3%VPTR
+VED => M%FV%O3%VED; VW => M%FV%O3%VW; LH => M%FV%O3%LH
+WK => M%FV%O3%WK; WKU => M%FV%O3%WKU; KW => M%FV%O3%KW
 WPB => M%FV%O3%WPB; WPA => M%FV%O3%WPA; WPTR => M%FV%O3%WPTR; WCF => M%FV%O3%WCF; WS => M%FV%O3%WS
-WKE => M%FV%O3%WKE; WQE => M%FV%O3%WQE; NJ => M%FV%O3%NJ; WIN => M%FV%O3%WIN
-! Moving walls: the inflow speed, and the wall terms that depend on the wall velocity.
-DO J=1,SIZE(WIN)
-   WIN(J) = MAX(NJ(J,IAXIS)*UWC(J,IAXIS)+NJ(J,JAXIS)*UWC(J,JAXIS)+NJ(J,KAXIS)*UWC(J,KAXIS),0._EB)
-ENDDO
+WKE => M%FV%O3%WKE
+! Moving walls: the wall terms that depend on the wall velocity.
 DO L=1,SIZE(WPB)
    I = WPB(L); A = WPA(L)
-   WKU(I,:) = 0._EB; KIN(I) = 0._EB; BIN(I) = 0._EB
+   WKU(I,:) = 0._EB
    DO K=WPTR(L),WPTR(L+1)-1
-      J = WCF(K); WQ = WQE(K)*WIN(J)
-      WKU(I,WS(K)) = WKU(I,WS(K))+WKE(K)*UWC(J,A); KIN(I) = KIN(I)+WQ; BIN(I) = BIN(I)+WQ*UWC(J,A)
+      WKU(I,WS(K)) = WKU(I,WS(K))+WKE(K)*UWC(WCF(K),A)
    ENDDO
 ENDDO
-! The force on each face: rotational term, minus the viscous stresses over the density, plus the wall term, plus the
+! The force on each face: convective term, minus the viscous stresses over the density, plus the wall term, plus the
 ! body force along the line between its two cells' centroids (O3E_BUILD_BODY): gravity times the background less the
 ! local density, GLO on the low cell's part of the line and GE on the high cell's, minus the direct force FE, over the
 ! mean density of the two cells. The implicit step's factor
@@ -21919,17 +21715,13 @@ DO I=1,M%FV%O3%NB
    DO K=VPTR(I),VPTR(I+1)-1
       S = S+VW(K)*ST(VED(K))
    ENDDO
-   QF = 0._EB
-   DO K=PPTR(I),PPTR(I+1)-1
-      QF = QF+PW(K)*Q(PS(K))
-   ENDDO
-   IF (CC_O3E_FLUX) QF = (M%FV%O3%QX(I)+M%FV%O3%QR(I))*RDS(I)+M%FV%O3%QC(I)
+   QF = (M%FV%O3%QX(I)+M%FV%O3%QR(I))*RDS(I)+M%FV%O3%QC(I)
    RL = RH1(LH(I,1)); RU = RH1(LH(I,2)); RS = RL+RU
-   KW(I) = (MUC(NIX(I,1))*WK(I,1)+MUC(NIX(I,2))*WK(I,2))/RS+KIN(I)
+   KW(I) = (MUC(NIX(I,1))*WK(I,1)+MUC(NIX(I,2))*WK(I,2))/RS
    GLO = GG(1,BG(I,1))*GL(I,1)+GG(1,BG(I,2))*GL(I,2)+GG(1,BG(I,3))*GL(I,3)
    GE = GG(1,BG(I,1))+GG(1,BG(I,2))*BE(I,1)+GG(1,BG(I,3))*BE(I,2)-GLO
    FE = GG(2,BG(I,1))+GG(2,BG(I,2))*BE(I,1)+GG(2,BG(I,3))*BE(I,2)
-   F(I) = QF-(S+MUC(NIX(I,1))*WKU(I,1)+MUC(NIX(I,2))*WKU(I,2))/RS+KW(I)*UP(I)-BIN(I) &
+   F(I) = QF-(S+MUC(NIX(I,1))*WKU(I,1)+MUC(NIX(I,2))*WKU(I,2))/RS+KW(I)*UP(I) &
           +2._EB*(GLO*(RC0(I,1)-RL)+GE*(RC0(I,2)-RU)-FE)/RS
    RIM(I) = RS/(RS+GDT*MAX((KW(I)+DR(I)*RDS(I))*RS+MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2),0._EB))
 ENDDO
@@ -21940,7 +21732,7 @@ IF (.NOT.(PREDICTOR .AND. M%FV%O3%BLK)) CALL O3E_LAST_BAROCLINIC(NM)
 M%FV%O3%BLK = PREDICTOR .AND. .NOT.O3E_STARTUP
 ! Faces on a mesh interface: the half held here (its side's terms over its side's mass), the density at its cell, H there
 ! with half of the baroclinic term, so that the difference of the two H has the mean of both meshes' terms, the returns of
-! its cell's wall parts, and the rotational or convective term; CC_O3E_FORCE_B adds the half of the mesh across.
+! its cell's wall parts, and the convective term; CC_O3E_FORCE_B adds the half of the mesh across.
 ! The light faces' fluxes come last.
 SHB => M%FV%O3%SHB; SHI => M%FV%O3%SHI; SHV => M%FV%O3%SHV; BL => M%FV%O3%BL
 DO K=1,M%FV%O3%NSH
@@ -21949,18 +21741,11 @@ DO K=1,M%FV%O3%NSH
    DO J=VPTR(I),VPTR(I+1)-1
       S = S+VW(J)*ST(VED(J))
    ENDDO
-   QF = 0._EB
-   DO J=PPTR(I),PPTR(I+1)-1
-      QF = QF+PW(J)*Q(PS(J))
-   ENDDO
-   IF (CC_O3E_FLUX) THEN
-      QF = M%FV%O3%QX(I)*M%FV%O3%SHRD(K)+M%FV%O3%QC(I); SHV(9,K) = M%FV%O3%QR(I)
-   ENDIF
    SHV(1,K) = S+MUC(NIX(I,1))*WKU(I,1)+MUC(NIX(I,2))*WKU(I,2)
    SHV(2,K) = MUC(NIX(I,1))*WK(I,1)+MUC(NIX(I,2))*WK(I,2)
-   SHV(6,K) = MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2)
-   SHV(3,K) = KIN(I); SHV(4,K) = BIN(I); SHV(7,K) = RH1(LH(I,SHI(1,K))); SHV(11,K) = QF
-   SHV(8,K) = H1(SHI(2,K))+REAL(2*SHI(1,K)-3,EB)*0.5_EB*BL(I)/M%FV%O3%SHRD(K)
+   SHV(3,K) = MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2)
+   SHV(4,K) = RH1(LH(I,SHI(1,K))); SHV(6,K) = M%FV%O3%QR(I); SHV(9,K) = M%FV%O3%QX(I)*M%FV%O3%SHRD(K)+M%FV%O3%QC(I)
+   SHV(5,K) = H1(SHI(2,K))+REAL(2*SHI(1,K)-3,EB)*0.5_EB*BL(I)/M%FV%O3%SHRD(K)
 ENDDO
 ! In LES each face's wall entries: the wall model's coefficient on the face's own velocity less the wall's; on a mesh
 ! interface they go into the half held here.
@@ -21986,16 +21771,12 @@ IF (SIM_MODE/=DNS_MODE) THEN
    ENDDO
 ENDIF
 ! The light faces' fluxes: for each face that takes some their sum, on a mesh interface that of the half held here.
-IF (CC_O3E_FLUX) THEN
-   ASSOCIATE (LT=>M%FV%O3%LT)
-   CALL O3E_LIGHT_ROWS(LT%NF,LT%FI,LT%FP,LT%FJ,LT%LB,LT%LR,UP,LT%RN)
-   CALL O3E_LIGHT_SUMS(1,LT%NX,LT%XI,LT%XP,LT%XJ,LT%XC,LT%RN,F)
-   LT%XH = 0._EB; CALL O3E_LIGHT_SUMS(LT%NX+1,LT%NX2,LT%XI,LT%XP,LT%XJ,LT%XC,LT%RN,LT%XH)
-   SHV(10,:) = LT%XH
-   END ASSOCIATE
-ELSE
-   SHV(10,:) = 0._EB
-ENDIF
+ASSOCIATE (LT=>M%FV%O3%LT)
+CALL O3E_LIGHT_ROWS(LT%NF,LT%FI,LT%FP,LT%FJ,LT%LB,LT%LR,UP,LT%RN)
+CALL O3E_LIGHT_SUMS(1,LT%NX,LT%XI,LT%XP,LT%XJ,LT%XC,LT%RN,F)
+LT%XH = 0._EB; CALL O3E_LIGHT_SUMS(LT%NX+1,LT%NX2,LT%XI,LT%XP,LT%XJ,LT%XC,LT%RN,LT%XH)
+SHV(7,:) = LT%XH
+END ASSOCIATE
 ! The velocity without the pressure term, by the implicit step (the explicit one where RIM is 1).
 UH => M%FV%O3%UH; UB => M%FV%O3%UB
 IF (PREDICTOR) THEN

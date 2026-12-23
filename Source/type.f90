@@ -1549,14 +1549,9 @@ TYPE CC_FV_EDGE_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: ENB     !< (1:N,1:4) the face or wall velocity each is interpolated with (0: none).
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WA      !< (1:N,1:4) interpolation weights towards that value.
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RD      !< (1:N,1:2) inverse spacings across the edge for the strain (1/m).
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RDP     !< (1:N,1:2) inverse spacings across the edge for the vorticity (1/m).
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: TW      !< (1:N,1:4) weights of the face velocities in the rotational term.
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: ECL     !< (1:N,1:4) the four cells around the edge, as indices in MU.
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: EMW     !< (1:N,1:4) weights of the four cells' viscosity at the edge.
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: FW      !< (1:N,1:4) face weight: 1 if it reaches the edge, less for a near face.
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: GAP     !< (1:N,1:4) gap between a near face and the edge (m).
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: ECL     !< (1:N_GAS,1:4) the four cells around the edge, as indices in MU.
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: EMW     !< (1:N_GAS,1:4) weights of the four cells' viscosity at the edge.
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SEG     !< (1:N,1:2) ends of the row's stretch along the edge (m).
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CMF     !< (1:N,1:4) factors on the row's four corner masses.
    INTEGER :: N_GUARD = 0                           !< Number of values read on other meshes at the start of a stage.
    INTEGER :: N_GUARD_ROW = 0                       !< Guard values 1:N_GUARD_ROW are velocities of the edges' faces.
    INTEGER :: N_GUARD_MU = 0                        !< Then viscosities to N_GUARD_MU, then velocities of moving CFACEs.
@@ -1620,17 +1615,13 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: IX      !< Where each velocity value is read: cut-face row, or index in U, V, W
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: XIJ     !< (3,:) cell of the faces beyond the mesh's arrays (kinds 9 to 11)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: UP      !< Velocity values of the stage (m/s)
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: OM      !< Vorticity at the edges of FV%EDGE (1/s)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: ST      !< Shear stress at the gas edges
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: PW      !< Weights of the edge rotational terms in the faces' lists
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PS      !< The edge rotational terms in the faces' lists
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: Q       !< Rotational terms at the edges
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: F       !< Momentum force on each face of the cut-cell region (m/s2)
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: LPTR    !< Start of each face's list of links of the convective term in flux form
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: LG      !< Velocity value across each link: a face, a wall's component, or 0
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: LQ      !< (2,:) the values whose fluxes make the link's volume flux, or 0
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: LC      !< (2,:) their coefficients over twice the face's area (1/m2 of a wall's flux)
-   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: KLH     !< (2,1:NB) kinetic-energy lists of the low and the high cell of each face
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: LQ      !< (:,2) the values whose fluxes make the link's volume flux, or 0
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: LC      !< (:,2) their coefficients over twice the face's area (1/m2 of a wall's flux)
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: KLH     !< (NB,2) kinetic-energy lists of the low and the high cell of each face
    INTEGER :: NKC=0                                 !< Number of cells with a kinetic-energy list
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: KPTR    !< Start of each one's list
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: KS      !< The velocity values in those lists
@@ -1703,16 +1694,12 @@ TYPE CC_O3E_TYPE
    REAL(EB) :: DT=0._EB                             !< Time step of the stage (s)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WK      !< Wall-law coefficient of each face, by side
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WKU     !< Its part that multiplies the wall velocity
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: KIN     !< Inflow coefficient of each face (1/s)
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: BIN     !< Inflow term from the velocity of blowing walls
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WPB     !< Faces next to walls that blow or suck
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WPA     !< Their velocity component
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WPTR    !< Start of each such face's list of moving CFACEs
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WCF     !< The moving CFACEs in those lists
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WS      !< The side of the face each one is on
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WKE     !< Their wall-law weights
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WQE     !< Their inflow weights
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WIN     !< Inflow speed of each moving CFACE, per stage (m/s)
    INTEGER :: NRW=0                                 !< Moving CFACEs of other meshes read here: rows after CFV's
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: XWS     !< (2,1:NRW) their mesh and place in its CFV
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XWG     !< (1:NRW) the guard value of their normal velocity
@@ -1736,7 +1723,6 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WRW     !< Weights in the wall-velocity lists
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WCN     !< Area vectors of the moving CFACEs (m2)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SW      !< Sums of area times wall velocity in each cut cell, per stage
-   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: PPTR    !< Start of each face's list of edge rotational terms
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: IXF     !< Where each face's force is written: cut-face row, or index in FVX, FVY, FVZ
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: FR      !< Row in FV%FACE of each face of the cut-cell region
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: BG      !< (NB,3) places of gravity in GG: along each face's axis, then the next two
@@ -1785,7 +1771,7 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: SHB     !< Their places in the face list
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: SHI     !< Side held here (1 low, 2 high), its cell in H, send and receive slot
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: SHRD    !< Inverse distance between their two cells' centroids (1/m)
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SHV     !< The half held here, per stage, then the rotational or convective term
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SHV     !< The half held here, per stage, then the convective term
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: SHR     !< The half of the mesh across, per stage
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: SHP     !< Their pressure term of the implicit step, per stage (m/s2)
    REAL(EB) :: FT=1._EB                             !< Wall speed factor of PERIODIC_TEST=37 at the last stage
@@ -1810,7 +1796,6 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MEJ     !< The CFACE of each entry
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: MEN     !< The viscosity of its control volume, as a place in MUC
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MER     !< Its weights: wall model, corner part, no-slip law
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MEW     !< Corner weight of the rotational products of each wall edge
 END TYPE CC_O3E_TYPE
 
 !> \brief Mesh-owned finite-volume container for the unstructured active region.
