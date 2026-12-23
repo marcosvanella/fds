@@ -1599,6 +1599,9 @@ TYPE CC_O3E_LIGHT_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: LB      !< Coefficient of the link in the growth rate of the face's velocity (1/m2)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: LR      !< Share of the partner's velocity in the range of the face's
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RN      !< Growth rate times excess velocity of each light face, per stage
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RS      !< Factor of that in the light face's own force (1/m)
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: TF      !< Light faces in the redistribution's list
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: TP      !< Their places in it
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XI      !< Faces that take a flux; on mesh interfaces their number there
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XP      !< Start of each one's list of light faces
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XJ      !< Those light faces
@@ -1661,8 +1664,8 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WIC     !< Factor from the latter to the flux out of the gas
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: DRP     !< Start of each face's list of those walls in its cells
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: DRJ     !< Places in UP of their fluxes
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: DRC     !< The coefficients of their magnitude in the face's implicit rate
-   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: DR      !< The walls' flux part of each face's implicit rate times its distance (m/s)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: DRC     !< The coefficients of their magnitude in the face's wall rate (1/m3)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: DR      !< The walls' flux part of each face's wall rates, per stage (1/s)
    INTEGER :: NWT=0                                 !< Number of wall parts whose velocity follows the mean velocity of their cell
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WTU     !< Their places in UP
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: WTP     !< Start of each one's list of velocity values
@@ -1736,6 +1739,15 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: SH      !< The two cells of each face, as indices in H, for the implicit step
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RDS     !< Inverse distance between those two cells' centroids (1/m)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: XF      !< Part of each face's wall rates that its step takes implicitly
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: EX      !< (NB,2) by side, the walls' part of its normal stresses' rate over viscosity
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WIR     !< Rate that each face's own terms give its implicit step, per stage (1/s)
+   INTEGER :: NAC=0                                 !< Number of cut cells with two or more faces of the region
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: ACP     !< Start of each one's list of faces
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: ACF     !< The faces in those lists
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: ACW     !< One over each one's part of its cell's sum of area over distance
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: ACR     !< (0:) rate that the cell asks of each one, then those that the meshes
+                                                    !< across ask of the faces on mesh interfaces, per stage (1/s)
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: AFE     !< (NB,2) places in ACR of what the two cells of each face ask, 0 for none
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RIM     !< One over the denominator of each face's implicit step, per stage
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: MUC     !< (0:NC) viscosity of each control volume (kg/m/s)
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: KW      !< Wall coefficient of each face, per stage (1/s)
@@ -1787,6 +1799,8 @@ TYPE CC_O3E_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RVG     !< One over the gas volume of that face's two cells (1/m3)
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RSP     !< Place of that face in the redistributed list
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RSR     !< By place in the list, a small face's viscous rate over viscosity (1/m2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RSV     !< The same over the damping of its implicit step, per stage (1/m2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RSW     !< Its other rates left explicit, over the same, per stage (1/s)
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: RGC     !< Index in RHO of the two cells of the listed faces outside the region
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: RGP     !< Their place in GG
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RG0     !< Their background density (kg/m3)
