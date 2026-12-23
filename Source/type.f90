@@ -1606,6 +1606,29 @@ TYPE CC_O3E_LIGHT_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: XH      !< The half held here of the fluxes to each interface face, per stage (m/s2)
 END TYPE CC_O3E_LIGHT_TYPE
 
+!> \brief Cross part of the mass of the cut pieces: the acceleration of the faces of one axis in the equations of the others
+
+TYPE CC_O3E_CROSS_TYPE
+   INTEGER :: NP=0                                  !< Number of pieces: cut, with walls, and a centroid off a face's axis
+   INTEGER :: NE=0                                  !< Number of sides of faces they have
+   INTEGER :: NF=0,NF2=0                            !< Number of those faces: off mesh interfaces, then all
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: EP      !< Start of each piece's list of sides
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: EF      !< The face of each side, as its number among these faces
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: EW      !< (0:NE,4) weights of its acceleration by tangent: mean, own mass (m3)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: AC      !< The piece's copy of its acceleration (m/s2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: PC      !< (NP,5) coefficients of each piece's sums of them (1/m3)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: PR      !< Share of the change of the accelerations that its copies take
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: PS      !< (0:NP,4) factors of the weights in the forces, per stage (m/s2)
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: FI      !< The faces, in memory order, those on mesh interfaces last
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: FH      !< The same; on mesh interfaces their number there
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: FE      !< (NF2,2) their sides, 0 for none
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: FP      !< (NF2,2) the pieces of those sides, 0 for none
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: FC      !< One over their area times distance (1/m3)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: AF      !< Their acceleration over the stage before (m/s2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: US      !< Sum of their velocities at the two stages of the last step (m/s)
+   REAL(EB) :: DT=0._EB                             !< Its time step (s); 0 before the first corrector stage
+END TYPE CC_O3E_CROSS_TYPE
+
 !> \brief Lists and work arrays of the cut-cell momentum (CC_O3E) of a mesh, built once by CC_O3E_SETUP.
 
 TYPE CC_O3E_TYPE
@@ -1672,6 +1695,7 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CTJ     !< Arms of the returns
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: CTW     !< Their weights (1/m)
    TYPE(CC_O3E_LIGHT_TYPE) :: LT                     !< Flux of the light faces to the heavier faces in line with them
+   TYPE(CC_O3E_CROSS_TYPE) :: CM                     !< Cross part of the mass of the cut pieces
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: QC      !< Corner term of each face of the region, per stage (m/s2)
    INTEGER :: NC=0                                  !< Number of control volumes on the two sides of the faces: gas cells
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: LH      !< The two cells of each face

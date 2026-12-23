@@ -6282,6 +6282,7 @@ CALL O3E_SEAM_SETUP
 IF (CC_O3E_STAB==1) CALL O3E_ROW_SUMS
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL O3E_LIGHT_SETUP(NM)
+   CALL O3E_CROSS_SETUP(NM)
 ENDDO
 DEALLOCATE(O3E_SW,O3E_CW)
 
@@ -10717,7 +10718,8 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       FE = O%GG(2,O%BG(I,1))+O%GG(2,O%BG(I,2))*O%BE(I,1)+O%GG(2,O%BG(I,3))*O%BE(I,2)
       O%FBD(I) = 2._EB*(GL*(O%RC0(I,1)-HL(3))+GE*(O%RC0(I,2)-HH(3))-FE)/RS
       O%F(I) = O%SHV(8,K)-(HL(1)+HH(1))/DM/RS+O%KW(I)*O%UP(I)+O%FBD(I)
-      O%F(I) = O%F(I)+O%SHRD(K)*(HL(5)+HH(5))+(HL(6)+HH(6))  ! returns of the wall parts of both cells, light faces' fluxes
+      ! The returns of the wall parts of both cells; the light faces' fluxes and the cross part of the mass.
+      O%F(I) = O%F(I)+O%SHRD(K)*(HL(5)+HH(5))+(HL(6)+HH(6))
       IF (PERIODIC_TEST==37) O%F(I) = O%F(I)-O3E_TEST_ACCEL(NM,I)
       RM = 1._EB/(1._EB+GDT*O%XF(I)*(O%KW(I)+O%DR(I)*O%SHRD(K)))
       IF (PREDICTOR) THEN
@@ -10813,6 +10815,164 @@ DO L=1,NT
 ENDDO
 END ASSOCIATE
 END SUBROUTINE O3E_LIGHT_SETUP
+
+
+SUBROUTINE O3E_CROSS_SETUP(NM)
+! Called by CC_O3E_SETUP after O3E_SEAM_SETUP: the tables of the cross part of the mass (FV%O3%CM). The pressure difference of
+! a face accelerates the gas along the line between the centroids of its two cells. Its own acceleration covers only the part
+! of that line along its axis. In a cut piece whose centroid lies off that axis the rest is the gas's acceleration along the
+! other axes, which the other faces of the piece carry. With the offsets x of the piece's faces from its centroid and the
+! tangents t of its walls, B = A x.t gives the mean acceleration sum(B a)/V along t, exact by Gauss where the gas does not
+! cross the walls, and W = A |x_a| t_a the one that the faces' own masses hold. The mass of the piece along t is then
+! (B B - B W - W B + B B sum(t_a W)/V)/V in place of the faces' own, symmetric, and zero for a cell that is not cut. A piece
+! with one wall direction has two tangents, one with several has them by weight: the eigenvectors of sum(A n n) of its walls,
+! each by one less the ratio of its eigenvalue to the largest. The accelerations are those of the stage before
+! (O3E_CROSS_MASS): each piece keeps its own, which take the share PR of the change, one over one plus twice the largest
+! eigenvalue of its cross part over its faces' masses, so that its response stays within the change.
+INTEGER, INTENT(IN) :: NM
+INTEGER :: I,J,K,L,R,S,E,P,A
+INTEGER, ALLOCATABLE :: KV(:),VK(:),SK(:),NX(:),LF(:)
+REAL(EB) :: V,W1,W2,G(2,2),P4(4),AN(3,3),TN(3,3),EV3(3),H4(4,4),S4(4,4),T4(4,4),EV4(4)
+REAL(EB), ALLOCATABLE :: XO(:,:,:),VP(:),XE(:,:)
+LOGICAL :: AXF(3)
+ASSOCIATE (M=>MESHES(NM),F=>MESHES(NM)%FV%FACE,O=>MESHES(NM)%FV%O3,CM=>MESHES(NM)%FV%O3%CM)
+! The offsets of the faces from the centroids of the pieces with walls, and the pieces that have one off a face's axis.
+ALLOCATE(KV(0:O%NC),VK(O%NMV),XO(3,2,O%NB),SK(O%NB),LF(O%NB)); KV = 0; KV(O%MVR) = -1; SK = 0; LF = 0
+SK(O%SHB) = (/(K,K=1,O%NSH)/)
+DO I=1,O%NB
+   A = F%X1AXIS(O%FR(I))
+   DO S=1,2
+      IF (KV(O%NIX(I,S))==0) CYCLE
+      DO J=IAXIS,KAXIS
+         XO(J,S,I) = REAL(2*S-3,EB)*(O3E_SIDE_CENTROID(M,O%FR(I),S,J)-F%XYZCEN(J,O%FR(I)))
+         IF (J/=A .AND. ABS(XO(J,S,I))>TWENTY_EPSILON_EB) KV(O%NIX(I,S)) = -2
+      ENDDO
+   ENDDO
+ENDDO
+DO J=1,O%NMV
+   R = O%MVR(J); K = 0
+   IF (KV(R)==-2) THEN
+      CM%NP = CM%NP+1; K = CM%NP; VK(K) = J
+   ENDIF
+   KV(R) = K
+ENDDO
+! Their faces, those on a mesh interface last, and the sides of these by piece.
+DO I=1,O%NB
+   IF (ALL(KV(O%NIX(I,:))==0)) CYCLE
+   LF(I) = 1; CM%NF2 = CM%NF2+1; IF (SK(I)==0) CM%NF = CM%NF+1
+ENDDO
+ALLOCATE(CM%FI(CM%NF2),CM%FH(CM%NF2),CM%FE(CM%NF2,2),CM%FP(CM%NF2,2),CM%FC(CM%NF2),CM%AF(CM%NF2),CM%US(CM%NF2), &
+         CM%EP(CM%NP+1),NX(CM%NP),VP(CM%NP)); CM%FE = 0; CM%FP = 0; CM%AF = 0._EB; CM%US = 0._EB; NX = 0
+K = 0; L = CM%NF
+DO I=1,O%NB
+   IF (LF(I)==0) CYCLE
+   IF (SK(I)==0) THEN
+      K = K+1; J = K; CM%FH(J) = I; CM%FC(J) = O%RDS(I)/F%AREA(O%FR(I))
+   ELSE
+      L = L+1; J = L; CM%FH(J) = SK(I); CM%FC(J) = O%SHRD(SK(I))/F%AREA(O%FR(I))
+   ENDIF
+   LF(I) = J; CM%FI(J) = I; CM%FP(J,:) = KV(O%NIX(I,:))
+   DO S=1,2
+      IF (CM%FP(J,S)>0) NX(CM%FP(J,S)) = NX(CM%FP(J,S))+1
+   ENDDO
+ENDDO
+CM%EP(1) = 1
+DO K=1,CM%NP
+   CM%EP(K+1) = CM%EP(K)+NX(K); NX(K) = CM%EP(K)
+ENDDO
+CM%NE = CM%EP(CM%NP+1)-1
+ALLOCATE(CM%EF(CM%NE),CM%EW(0:CM%NE,4),CM%AC(CM%NE),CM%PC(CM%NP,5),CM%PR(CM%NP),CM%PS(0:CM%NP,4),XE(3,CM%NE))
+CM%EW = 0._EB; CM%AC = 0._EB; CM%PC = 0._EB; CM%PR = 1._EB; CM%PS = 0._EB
+DO I=1,O%NB
+   J = LF(I); IF (J==0) CYCLE
+   L = O%FR(I)
+   DO S=1,2
+      K = CM%FP(J,S); IF (K==0) CYCLE
+      E = NX(K); NX(K) = E+1; CM%EF(E) = J; CM%FE(J,S) = E; XE(:,E) = F%AREA(L)*XO(:,S,I)
+      P = F%NBR_GCELL(L); IF ((S==1).EQV.(F%NVEC(F%X1AXIS(L),L)>0._EB)) P = F%OWNER_GCELL(L)
+      VP(K) = M%FV%GCELL%VOLUME(P)
+   ENDDO
+ENDDO
+PIECE_LOOP: DO K=1,CM%NP
+   AN = 0._EB; AXF = .FALSE.; V = VP(K)
+   DO J=O%MVJ(VK(K)),O%MVJ(VK(K)+1)-1
+      AN = AN+SPREAD(O%MJR(J,MJR_AREA:MJR_AREA+2),2,3)*SPREAD(O%MJR(J,MJR_AREA:MJR_AREA+2),1,3)/O%MJR(J,MJR_A)
+   ENDDO
+   DO E=CM%EP(K),CM%EP(K+1)-1
+      AXF(F%X1AXIS(O%FR(CM%FI(CM%EF(E))))) = .TRUE.
+   ENDDO
+   DO A=IAXIS,KAXIS                                        ! an axis without faces takes no part
+      IF (AXF(A)) CYCLE
+      AN(A,:) = 0._EB; AN(:,A) = 0._EB; XE(A,CM%EP(K):CM%EP(K+1)-1) = 0._EB
+   ENDDO
+   CALL O3E_EIGEN(3,AN,EV3,TN)
+   IF (EV3(1)<=0._EB) CYCLE PIECE_LOOP
+   W1 = 1._EB-EV3(3)/EV3(1); W2 = 1._EB-EV3(2)/EV3(1); G = 0._EB
+   DO E=CM%EP(K),CM%EP(K+1)-1
+      A = F%X1AXIS(O%FR(CM%FI(CM%EF(E))))
+      CM%EW(E,1:2) = (/DOT_PRODUCT(XE(:,E),TN(:,3)),DOT_PRODUCT(XE(:,E),TN(:,2))/)
+      CM%EW(E,3:4) = ABS(XE(A,E))*(/TN(A,3),TN(A,2)/)
+      G(1,:) = G(1,:)+TN(A,3)*CM%EW(E,3:4); G(2,2) = G(2,2)+TN(A,2)*CM%EW(E,4)
+   ENDDO
+   CM%PC(K,:) = (/W1*(1._EB+G(1,1)/V),W2*G(1,2)/V,W2*(1._EB+G(2,2)/V),-W1,-W2/)/V
+   ! The share: the cross part over the faces' masses has the eigenvalues of S H, S the sum of the products of the faces'
+   ! weights over their masses.
+   S4 = 0._EB; P4 = 0._EB
+   SIDE_LOOP: DO E=CM%EP(K),CM%EP(K+1)-1
+      P4 = P4+CM%EW(E,:)
+      IF (E<CM%EP(K+1)-1) THEN
+         IF (CM%EF(E+1)==CM%EF(E)) CYCLE SIDE_LOOP         ! a face with the piece on both sides
+      ENDIF
+      S4 = S4+CM%FC(CM%EF(E))*SPREAD(P4,2,4)*SPREAD(P4,1,4); P4 = 0._EB
+   ENDDO SIDE_LOOP
+   H4 = 0._EB; H4(1,1) = CM%PC(K,1); H4(1,2) = CM%PC(K,2); H4(2,1) = CM%PC(K,2); H4(2,2) = CM%PC(K,3)
+   H4(1,3) = CM%PC(K,4); H4(3,1) = CM%PC(K,4); H4(2,4) = CM%PC(K,5); H4(4,2) = CM%PC(K,5)
+   CALL O3E_EIGEN(4,S4,EV4,T4)
+   DO J=1,4
+      T4(:,J) = SQRT(MAX(0._EB,EV4(J)))*T4(:,J)
+   ENDDO
+   S4 = MATMUL(TRANSPOSE(T4),MATMUL(H4,T4))
+   CALL O3E_EIGEN(4,S4,EV4,T4)
+   CM%PR(K) = 1._EB/(1._EB+2._EB*MAX(ABS(EV4(1)),ABS(EV4(4))))
+ENDDO PIECE_LOOP
+END ASSOCIATE
+END SUBROUTINE O3E_CROSS_SETUP
+
+
+PURE SUBROUTINE O3E_EIGEN(N,A,EV,V)
+! The eigenvalues EV of the small symmetric matrix A, the largest first, and its eigenvectors, the columns of V, by cyclic
+! Jacobi rotations. A is overwritten.
+INTEGER, INTENT(IN) :: N
+REAL(EB), INTENT(INOUT) :: A(N,N)
+REAL(EB), INTENT(OUT) :: EV(N),V(N,N)
+INTEGER, PARAMETER :: N_SWEEP=12                           ! enough for N=4 to round-off
+INTEGER :: I,K,P,Q
+REAL(EB) :: D,T,CS,SN,X(N)
+V = 0._EB
+DO I=1,N
+   V(I,I) = 1._EB
+ENDDO
+DO I=1,N_SWEEP
+   DO Q=2,N
+      DO P=1,Q-1
+         IF (ABS(A(P,Q))<=TINY_EB) CYCLE
+         D = A(Q,Q)-A(P,P); T = SIGN(1._EB,D)*2._EB*A(P,Q)/(ABS(D)+HYPOT(D,2._EB*A(P,Q)))
+         CS = 1._EB/SQRT(1._EB+T**2); SN = T*CS
+         X = A(:,P); A(:,P) = CS*X-SN*A(:,Q); A(:,Q) = SN*X+CS*A(:,Q)
+         X = A(P,:); A(P,:) = CS*X-SN*A(Q,:); A(Q,:) = SN*X+CS*A(Q,:)
+         X = V(:,P); V(:,P) = CS*X-SN*V(:,Q); V(:,Q) = SN*X+CS*V(:,Q)
+         A(P,Q) = 0._EB; A(Q,P) = 0._EB
+      ENDDO
+   ENDDO
+ENDDO
+DO I=1,N
+   EV(I) = A(I,I)
+ENDDO
+DO I=1,N-1
+   K = I-1+MAXLOC(EV(I:N),1); D = EV(I); EV(I) = EV(K); EV(K) = D
+   X = V(:,I); V(:,I) = V(:,K); V(:,K) = X
+ENDDO
+END SUBROUTINE O3E_EIGEN
 
 
 SUBROUTINE O3E_FACE_POINTS(M,IF_,A,N,XQ,WQ)
@@ -13593,7 +13753,8 @@ ENDDO
 END SUBROUTINE O3E_TEST_BAND_FORCE
 
 REAL(EB) FUNCTION O3E_TEST_ACCEL(NM,I)
-! Case 37 with CC_O3E: the acceleration of O3E_TEST_FORCE at the centroid of face I of the cut-cell region of mesh NM.
+! Case 37 with CC_O3E: the acceleration of O3E_TEST_FORCE at the centroid of face I of the cut-cell region of mesh NM, along
+! the line between the centroids of its two cells, as gravity.
 INTEGER, INTENT(IN) :: NM,I
 INTEGER :: IF_
 REAL(EB) :: OMD,AXV(IAXIS:KAXIS),XP(IAXIS:KAXIS),AC(IAXIS:KAXIS)
@@ -13603,7 +13764,8 @@ OMD = O3E_OMEGA*0.3_EB*8._EB*PI/T_END*COS(8._EB*PI*O3E_TEST_TIME/T_END)
 IF_ = MESHES(NM)%FV%O3%FR(I)
 CALL O3E_TEST_FRAME(F%XYZCEN(IAXIS,IF_),F%XYZCEN(JAXIS,IF_),F%XYZCEN(KAXIS,IF_),AXV,XP)
 AC = O3E_TEST_RIGID(AXV,XP,OMD)
-O3E_TEST_ACCEL = AC(F%X1AXIS(IF_))
+AC = CSHIFT(AC,F%X1AXIS(IF_)-1)
+O3E_TEST_ACCEL = AC(1)+DOT_PRODUCT(MESHES(NM)%FV%O3%BE(I,:),AC(2:3))
 END FUNCTION O3E_TEST_ACCEL
 
 SUBROUTINE O3E_TEST_DUMP(NM,NSTEP,T)
@@ -15796,6 +15958,9 @@ IF (ALLOCATED(MESHES(NM)%FV%O3%BL)) THEN              ! the baroclinic term for 
    WRITE(LU) MESHES(NM)%FV%O3%BL
 ENDIF
 IF (ALLOCATED(MESHES(NM)%FV%O3%RT)) WRITE(LU) MESHES(NM)%FV%O3%RT,MESHES(NM)%FV%O3%RQ   ! O3E_REDISTRIBUTE's cell rates
+ASSOCIATE (CM=>MESHES(NM)%FV%O3%CM)
+IF (ALLOCATED(CM%AC)) WRITE(LU) CM%DT,CM%US,CM%AC        ! the last accelerations for O3E_CROSS_MASS
+END ASSOCIATE
 
 END SUBROUTINE CC_O3E_DUMP_RESTART
 
@@ -15817,6 +15982,9 @@ IF (ALLOCATED(MESHES(NM)%FV%O3%BL)) THEN
    MESHES(NM)%FV%O3%BLK = .TRUE.
 ENDIF
 IF (ALLOCATED(MESHES(NM)%FV%O3%RT)) READ(LU) MESHES(NM)%FV%O3%RT,MESHES(NM)%FV%O3%RQ
+ASSOCIATE (CM=>MESHES(NM)%FV%O3%CM)
+IF (ALLOCATED(CM%AC)) READ(LU) CM%DT,CM%US,CM%AC
+END ASSOCIATE
 
 END SUBROUTINE CC_O3E_READ_RESTART
 
@@ -22147,7 +22315,7 @@ M%FV%O3%BLK = PREDICTOR .AND. .NOT.O3E_STARTUP
 ! Faces on a mesh interface: the half held here (its side's terms over its side's mass), the density at its cell, H there
 ! with half of the baroclinic term, so that the difference of the two H has the mean of both meshes' terms, the returns of
 ! its cell's wall parts, and the convective term; CC_O3E_FORCE_B adds the half of the mesh across.
-! The light faces' fluxes come last.
+! The light faces' fluxes come last, and O3E_CROSS_MASS adds the cross part of the mass to them.
 SHB => M%FV%O3%SHB; SHI => M%FV%O3%SHI; SHV => M%FV%O3%SHV; BL => M%FV%O3%BL
 DO K=1,M%FV%O3%NSH
    I = SHB(K)
@@ -22175,6 +22343,7 @@ END ASSOCIATE
 ! The velocity without the pressure term, by the implicit step (the explicit one where RIM is 1).
 UH => M%FV%O3%UH; UB => M%FV%O3%UB
 IF (PREDICTOR) THEN
+   CALL O3E_CROSS_MASS(NM,DT)
    DO I=1,M%FV%O3%NB
       UH(I) = UP(I)-DT*F(I)*RIM(I)
    ENDDO
@@ -22193,6 +22362,7 @@ ELSE
    DO I=M%FV%O3%KP(3)+1,M%FV%O3%KP(4)
       UB(I) = W1(IX(I))
    ENDDO
+   CALL O3E_CROSS_MASS(NM,DT)
    DO I=1,M%FV%O3%NB
       UH(I) = 0.5_EB*(UB(I)+UP(I)-DT*F(I))+(RIM(I)-1._EB)*(-0.5_EB*DT*F(I)-(UP(I)-UB(I)))
    ENDDO
@@ -22393,6 +22563,75 @@ DO J=N1,N2
    Y(XI(J)) = Y(XI(J))+S
 ENDDO
 END SUBROUTINE O3E_LIGHT_SUMS
+
+
+SUBROUTINE O3E_CROSS_MASS(NM,DT)
+! Called per stage by CC_O3E_FORCE_A before the explicit velocity: adds the cross part of the mass (O3E_CROSS_SETUP) to the
+! force of the faces of the listed pieces. It takes the faces' accelerations over the stage before: in the corrector those of
+! the predictor, in the predictor those of the last corrector stage, (2 u^n+1 - u^n - u*)/dt. The first stage of a run has
+! none. On a mesh interface each mesh gives the part of its own piece.
+INTEGER, INTENT(IN) :: NM
+REAL(EB), INTENT(IN) :: DT
+INTEGER :: I,L
+REAL(EB) :: RDT
+REAL(EB) :: XH(MESHES(NM)%FV%O3%NSH)
+ASSOCIATE (O=>MESHES(NM)%FV%O3,CM=>MESHES(NM)%FV%O3%CM)
+IF (CM%NF2==0 .OR. (PREDICTOR .AND. CM%DT<=0._EB)) RETURN
+IF (PREDICTOR) THEN
+   RDT = 1._EB/CM%DT
+   DO L=1,CM%NF2
+      CM%AF(L) = (2._EB*O%UP(CM%FI(L))-CM%US(L))*RDT
+   ENDDO
+ELSE
+   RDT = 1._EB/DT; CM%DT = DT
+   DO L=1,CM%NF2
+      I = CM%FI(L); CM%AF(L) = (O%UP(I)-O%UB(I))*RDT; CM%US(L) = O%UB(I)+O%UP(I)
+   ENDDO
+ENDIF
+CALL O3E_CROSS_PIECES(CM%NP,CM%NE,CM%EP,CM%EF,CM%PR,CM%EW,CM%PC,CM%AF,CM%AC,CM%PS)
+CALL O3E_CROSS_FACES(1,CM%NF,CM%NF2,CM%NE,CM%NP,CM%FH,CM%FE,CM%FP,CM%FC,CM%EW,CM%PS,O%F)
+IF (O%NSH>0) THEN
+   XH = 0._EB
+   CALL O3E_CROSS_FACES(CM%NF+1,CM%NF2,CM%NF2,CM%NE,CM%NP,CM%FH,CM%FE,CM%FP,CM%FC,CM%EW,CM%PS,XH)
+   O%SHV(6,:) = O%SHV(6,:)+XH
+ENDIF
+END ASSOCIATE
+END SUBROUTINE O3E_CROSS_MASS
+
+
+PURE SUBROUTINE O3E_CROSS_PIECES(NP,NE,EP,EF,PR,EW,PC,AF,AC,PS)
+! Called by O3E_CROSS_MASS. Per piece: its copies AC of its faces' accelerations AF take its share of the change; from their
+! sums with the weights EW the factors PS of the same weights in the forces.
+INTEGER, INTENT(IN) :: NP,NE,EP(NP+1),EF(NE)
+REAL(EB), INTENT(IN) :: PR(NP),EW(0:NE,4),PC(NP,5),AF(*)
+REAL(EB), INTENT(INOUT) :: AC(NE),PS(0:NP,4)
+INTEGER :: K,E
+REAL(EB) :: B1,B2,W1,W2
+DO K=1,NP
+   B1 = 0._EB; B2 = 0._EB; W1 = 0._EB; W2 = 0._EB
+   DO E=EP(K),EP(K+1)-1
+      AC(E) = AC(E)+PR(K)*(AF(EF(E))-AC(E))
+      B1 = B1+EW(E,1)*AC(E); B2 = B2+EW(E,2)*AC(E); W1 = W1+EW(E,3)*AC(E); W2 = W2+EW(E,4)*AC(E)
+   ENDDO
+   PS(K,1) = PC(K,1)*B1+PC(K,2)*B2+PC(K,4)*W1; PS(K,2) = PC(K,2)*B1+PC(K,3)*B2+PC(K,5)*W2
+   PS(K,3) = PC(K,4)*B1; PS(K,4) = PC(K,5)*B2
+ENDDO
+END SUBROUTINE O3E_CROSS_PIECES
+
+
+PURE SUBROUTINE O3E_CROSS_FACES(N1,N2,NF2,NE,NP,FH,FE,FP,FC,EW,PS,Y)
+! Called by O3E_CROSS_MASS. Adds to Y the cross part of faces N1 to N2 over their mass, from the pieces on their two sides
+! (side and piece 0: none).
+INTEGER, INTENT(IN) :: N1,N2,NF2,NE,NP,FH(NF2),FE(NF2,2),FP(NF2,2)
+REAL(EB), INTENT(IN) :: FC(NF2),EW(0:NE,4),PS(0:NP,4)
+REAL(EB), INTENT(INOUT) :: Y(*)
+INTEGER :: L,E1,E2,K1,K2
+DO L=N1,N2
+   E1 = FE(L,1); E2 = FE(L,2); K1 = FP(L,1); K2 = FP(L,2)
+   Y(FH(L)) = Y(FH(L))+FC(L)*(EW(E1,1)*PS(K1,1)+EW(E1,2)*PS(K1,2)+EW(E1,3)*PS(K1,3)+EW(E1,4)*PS(K1,4) &
+                             +EW(E2,1)*PS(K2,1)+EW(E2,2)*PS(K2,2)+EW(E2,3)*PS(K2,3)+EW(E2,4)*PS(K2,4))
+ENDDO
+END SUBROUTINE O3E_CROSS_FACES
 
 
 SUBROUTINE GET_LINKED_FV(NM,DO_BAROCLINIC)
