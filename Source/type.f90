@@ -1593,6 +1593,24 @@ TYPE CC_SKEW_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:,:)   :: C    !< (0:N_TOTAL_SCALARS,0:N) t.g_f on the positive axis; column 0 is 0.
 END TYPE CC_SKEW_TYPE
 
+!> \brief Flux of the light faces of the cut-cell momentum to the heavier faces in line with them (O3E_LIGHT_SETUP)
+
+TYPE CC_O3E_LIGHT_TYPE
+   INTEGER :: NF=0                                  !< Number of light faces: a partner in line has a larger open part
+   INTEGER :: NX=0,NX2=0                            !< Number of faces that take a flux: off mesh interfaces, then all
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: FI      !< Light faces, in memory order
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: FP      !< Start of each one's list of links in line
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: FJ      !< Velocity value across each link
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: LB      !< Coefficient of the link in the growth rate of the face's velocity (1/m2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: LR      !< Share of the partner's velocity in the range of the face's
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RN      !< Growth rate times excess velocity of each light face, per stage
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XI      !< Faces that take a flux; on mesh interfaces their number there
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XP      !< Start of each one's list of light faces
+   INTEGER,  ALLOCATABLE, DIMENSION(:)   :: XJ      !< Those light faces
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: XC      !< Factor of each one's flux
+   REAL(EB), ALLOCATABLE, DIMENSION(:)   :: XH      !< The half held here of the fluxes to each interface face, per stage (m/s2)
+END TYPE CC_O3E_LIGHT_TYPE
+
 !> \brief Lists and work arrays of the cut-cell momentum (CC_O3E) of a mesh, built once by CC_O3E_SETUP.
 
 TYPE CC_O3E_TYPE
@@ -1662,6 +1680,7 @@ TYPE CC_O3E_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CTI     !< Those faces, in memory order
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CTJ     !< Arms of the returns
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: CTW     !< Their weights (1/m)
+   TYPE(CC_O3E_LIGHT_TYPE) :: LT                     !< Flux of the light faces to the heavier faces in line with them
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: QC      !< Corner term of each face of the region, per stage (m/s2)
    INTEGER :: NC=0                                  !< Number of control volumes on the two sides of the faces: gas cells
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: LH      !< The two cells of each face

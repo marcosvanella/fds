@@ -6262,6 +6262,9 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
 ENDDO
 IF (CC_O3E_STAB==1) CALL O3E_BUILD_S
 CALL O3E_SEAM_SETUP
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   IF (CC_O3E_FLUX) CALL O3E_LIGHT_SETUP(NM)
+ENDDO
 CALL O3E_BUILD_EX
 DEALLOCATE(O3E_SW,O3E_CW)
 
@@ -9318,7 +9321,7 @@ DO I=1,O%NB
    IF (F%PARTNER_NM(FR(I))>0) SHK(I) = 1
 ENDDO
 O%NSH = COUNT(SHK>0)
-ALLOCATE(O%SHB(O%NSH),O%SHI(4,O%NSH),O%SHRD(O%NSH),O%SHV(10,O%NSH),O%SHR(9,O%NSH),O%SHP(O%NSH))
+ALLOCATE(O%SHB(O%NSH),O%SHI(4,O%NSH),O%SHRD(O%NSH),O%SHV(11,O%NSH),O%SHR(10,O%NSH),O%SHP(O%NSH))
 O%SHB = PACK((/(I,I=1,O%NB)/),SHK>0)
 O%SHI = 0; O%SHV = 0._EB; O%SHR = 0._EB
 DO K=1,O%NSH
@@ -10440,18 +10443,18 @@ SUBROUTINE O3E_SEAM_SUMS
 ! Called by GET_LINKED_FV with CC_O3E once per stage, for the first mesh of this process: the half of each interface
 ! face goes to the mesh across (O3E_SEAM_SETUP), and the halves of both meshes complete the face.
 INTEGER :: NM,K,NR,I
-REAL(EB) :: DT,GDT,DM,RS,RM,GL,GE,FE,HL(9),HH(9)
+REAL(EB) :: DT,GDT,DM,RS,RM,GL,GE,FE,HL(10),HH(10)
 REAL(EB), ALLOCATABLE :: SB(:,:),RB(:,:)
 TYPE(CC_O3E_TYPE), POINTER :: O
 IF (.NOT.ALLOCATED(O3H_PAT%PEER)) RETURN          ! called before CC_O3E_SETUP
-ALLOCATE(SB(9,MAX(1,O3H_NS)))
+ALLOCATE(SB(10,MAX(1,O3H_NS)))
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    O => MESHES(NM)%FV%O3
    DO K=1,O%NSH
-      SB(:,O%SHI(3,K)) = O%SHV(1:9,K)
+      SB(:,O%SHI(3,K)) = O%SHV(1:10,K)
    ENDDO
 ENDDO
-CALL CC_GRID_SEAM_EXCHANGE(9,O3H_NREM,SB,O3H_SDEST,NR,RB,PATTERN=O3H_PAT)
+CALL CC_GRID_SEAM_EXCHANGE(10,O3H_NREM,SB,O3H_SDEST,NR,RB,PATTERN=O3H_PAT)
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    O => MESHES(NM)%FV%O3
    DO K=1,O%NSH
@@ -10469,18 +10472,18 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    DO K=1,O%NSH
       I = O%SHB(K)
       IF (O%SHI(1,K)==1) THEN
-         HL = O%SHV(1:9,K); HH = O%SHR(:,K)
+         HL = O%SHV(1:10,K); HH = O%SHR(:,K)
       ELSE
-         HL = O%SHR(:,K); HH = O%SHV(1:9,K)
+         HL = O%SHR(:,K); HH = O%SHV(1:10,K)
       ENDIF
       DM = HL(5)+HH(5); RS = HL(7)+HH(7)
       O%KW(I) = (HL(2)+HH(2))/DM/RS+(HL(3)+HH(3))/DM
       GL = O%GG(1,O%BG(I,1))*O%GL(I,1)+O%GG(1,O%BG(I,2))*O%GL(I,2)+O%GG(1,O%BG(I,3))*O%GL(I,3)
       GE = O%GG(1,O%BG(I,1))+O%GG(1,O%BG(I,2))*O%BE(I,1)+O%GG(1,O%BG(I,3))*O%BE(I,2)-GL
       FE = O%GG(2,O%BG(I,1))+O%GG(2,O%BG(I,2))*O%BE(I,1)+O%GG(2,O%BG(I,3))*O%BE(I,2)
-      O%F(I) = O%SHV(10,K)-(HL(1)+HH(1))/DM/RS+O%KW(I)*O%UP(I)-(HL(4)+HH(4))/DM &
+      O%F(I) = O%SHV(11,K)-(HL(1)+HH(1))/DM/RS+O%KW(I)*O%UP(I)-(HL(4)+HH(4))/DM &
                +2._EB*(GL*(O%RC0(I,1)-HL(7))+GE*(O%RC0(I,2)-HH(7))-FE)/RS
-      O%F(I) = O%F(I)+O%SHRD(K)*(HL(9)+HH(9))                ! the returns of the wall parts of both cells
+      O%F(I) = O%F(I)+O%SHRD(K)*(HL(9)+HH(9))+(HL(10)+HH(10))  ! returns of the wall parts of both cells, light faces' fluxes
       IF (PERIODIC_TEST==37) O%F(I) = O%F(I)-O3E_TEST_ACCEL(NM,I)
       RM = 1._EB/(1._EB+GDT*MAX(O%KW(I)+O%DR(I)*O%SHRD(K)+(HL(6)+HH(6))/DM/RS,0._EB))
       IF (PREDICTOR) THEN
@@ -10492,6 +10495,89 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ENDDO
 ENDDO
 END SUBROUTINE O3E_SEAM_SUMS
+
+
+SUBROUTINE O3E_LIGHT_SETUP(NM)
+! Called by CC_O3E_SETUP after O3E_SEAM_SETUP: the tables of the light faces' flux (FV%O3%LT). A link of the convective term
+! whose flux holds a face's own velocity is in line with the face. The face is light if an open partner in line, a gas face,
+! has a larger open part of its Cartesian face. Each such partner takes the flux 2 (1-R) B G E of the light face
+! (O3E_LIGHT_ROWS), R the ratio of the open parts, B the link's part in the face's own coefficients of its links to gas
+! faces. It leaves the light face and enters the partner, one number, over each face's area and distance. A face on a mesh
+! interface: its two meshes know its velocity and those of its partners, not the excess of a partner across. So each mesh
+! forms a half: the flux of its own faces, and half of the flux that both know; O3E_SEAM_SUMS adds the two.
+INTEGER, INTENT(IN) :: NM
+INTEGER :: I,J,K,L,P,N,A,IR,NL,NT,NK(3)
+REAL(EB) :: C,CT,SA,AF
+INTEGER, ALLOCATABLE :: IT(:,:),NX(:),SK(:)
+REAL(EB), ALLOCATABLE :: AL(:),CO(:),CQ(:),RD(:)
+ASSOCIATE (M=>MESHES(NM),F=>MESHES(NM)%FV%FACE,O=>MESHES(NM)%FV%O3,LT=>MESHES(NM)%FV%O3%LT)
+! The open part of each gas face, each face's inverse distance and its interface number.
+ALLOCATE(LT%XH(O%NSH),AL(O%KP(11)),RD(O%NB),SK(O%NB)); LT%XH = 0._EB; AL = 1._EB; SK = 0
+DO I=1,O%KP(5)
+   IF (I>O%KP(1) .AND. I<=O%KP(4)) CYCLE                   ! regular faces
+   P = O%IX(I); NK = F%IJK_FACE(:,P); IF (F%FTYPE(P)==CC_FTYPE_CFGAS) NK = M%CUT_FACE(F%SRC_ICF(P))%IJK(IAXIS:KAXIS)
+   NK = MIN(MAX(NK,0),(/M%IBP1,M%JBP1,M%KBP1/)); A = F%X1AXIS(P)
+   AF = MERGE(1._EB,M%DX(NK(IAXIS)),A==IAXIS)*MERGE(1._EB,M%DY(NK(JAXIS)),A==JAXIS)*MERGE(1._EB,M%DZ(NK(KAXIS)),A==KAXIS)
+   AL(I) = MIN(1._EB,F%AREA(P)/AF)
+ENDDO
+RD = O%RDS(1:O%NB)
+DO K=1,O%NSH
+   SK(O%SHB(K)) = K; RD(O%SHB(K)) = O%SHRD(K)
+ENDDO
+! The light faces, their links in line, and the terms of the faces that take a flux.
+L = O%LPTR(O%NB+1)-1; ALLOCATE(LT%FI(O%NB),LT%FP(O%NB+1),LT%FJ(L),LT%LB(L),LT%LR(L))
+ALLOCATE(IT(2,L+O%NB),CQ(L+O%NB),CO(L)); N = 0; NL = 0; NT = 0; LT%FP(1) = 1
+DO I=1,O%NB
+   CT = 0._EB; SA = 0._EB
+   DO L=O%LPTR(I),O%LPTR(I+1)-1
+      CO(L) = SUM(O%LC(:,L),MASK=O%LQ(:,L)==I); K = O%LG(L)
+      IF (K>=1 .AND. K<=O%KP(11)) CT = CT+ABS(CO(L))
+   ENDDO
+   DO L=O%LPTR(I),O%LPTR(I+1)-1
+      K = O%LG(L); IF (ABS(CO(L))<=0._EB .OR. K<1 .OR. K>O%KP(11)) CYCLE
+      IF (AL(K)-AL(I)<=TWENTY_EPSILON_EB) CYCLE
+      IF (K>O%NB .AND. SK(I)==0) CYCLE         ! a face without a row (a solid side of the domain)
+      C = 2._EB*(1._EB-AL(I)/AL(K))*ABS(CO(L))/CT; SA = SA+C
+      IF (K>O%NB) CYCLE                        ! the mesh across gives it to that face
+      NT = NT+1; IT(:,NT) = (/K,N+1/); CQ(NT) = -C*RD(K)*F%AREA(O%FR(I))/F%AREA(O%FR(K))
+      IF (SK(I)>0 .AND. SK(K)>0) CQ(NT) = 0.5_EB*CQ(NT)
+   ENDDO
+   IF (SA<=0._EB) CYCLE
+   N = N+1; LT%FI(N) = I
+   NT = NT+1; IT(:,NT) = (/I,N/); CQ(NT) = MERGE(0.5_EB,1._EB,SK(I)>0)*SA*RD(I)
+   DO L=O%LPTR(I),O%LPTR(I+1)-1
+      K = O%LG(L); IF (ABS(CO(L))<=0._EB) CYCLE
+      NL = NL+1; LT%FJ(NL) = K; LT%LB(NL) = -CO(L); LT%LR(NL) = 0._EB
+      IF (K>=1 .AND. K<=O%KP(11)) LT%LR(NL) = MIN(1._EB,AL(K)/AL(I))
+   ENDDO
+   LT%FP(N+1) = NL+1
+ENDDO
+LT%NF = N; LT%FI = LT%FI(1:N); LT%FP = LT%FP(1:N+1); LT%FJ = LT%FJ(1:NL); LT%LB = LT%LB(1:NL); LT%LR = LT%LR(1:NL)
+ALLOCATE(LT%RN(N),NX(O%NB)); LT%RN = 0._EB; NX = 0
+DO L=1,NT
+   NX(IT(1,L)) = NX(IT(1,L))+1
+ENDDO
+LT%NX2 = COUNT(NX>0); LT%NX = COUNT(NX>0 .AND. SK==0); ALLOCATE(LT%XI(LT%NX2),LT%XP(LT%NX2+1),LT%XJ(NT),LT%XC(NT))
+J = 0; K = LT%NX; LT%XP = 0
+DO I=1,O%NB
+   IF (NX(I)==0) CYCLE
+   IF (SK(I)==0) THEN
+      J = J+1; IR = J; LT%XI(IR) = I
+   ELSE
+      K = K+1; IR = K; LT%XI(IR) = SK(I)
+   ENDIF
+   LT%XP(IR+1) = NX(I); NX(I) = IR
+ENDDO
+LT%XP(1) = 1
+DO J=1,LT%NX2
+   LT%XP(J+1) = LT%XP(J+1)+LT%XP(J)
+ENDDO
+SK = 0                                                     ! terms placed so far of each taking face
+DO L=1,NT
+   IR = NX(IT(1,L)); K = LT%XP(IR)+SK(IT(1,L)); SK(IT(1,L)) = SK(IT(1,L))+1; LT%XJ(K) = IT(2,L); LT%XC(K) = CQ(L)
+ENDDO
+END ASSOCIATE
+END SUBROUTINE O3E_LIGHT_SETUP
 
 
 SUBROUTINE O3E_FACE_POINTS(M,IF_,A,N,XQ,WQ)
@@ -21855,6 +21941,7 @@ M%FV%O3%BLK = PREDICTOR .AND. .NOT.O3E_STARTUP
 ! Faces on a mesh interface: the half held here (its side's terms over its side's mass), the density at its cell, H there
 ! with half of the baroclinic term, so that the difference of the two H has the mean of both meshes' terms, the returns of
 ! its cell's wall parts, and the rotational or convective term; CC_O3E_FORCE_B adds the half of the mesh across.
+! The light faces' fluxes come last.
 SHB => M%FV%O3%SHB; SHI => M%FV%O3%SHI; SHV => M%FV%O3%SHV; BL => M%FV%O3%BL
 DO K=1,M%FV%O3%NSH
    I = SHB(K)
@@ -21872,7 +21959,7 @@ DO K=1,M%FV%O3%NSH
    SHV(1,K) = S+MUC(NIX(I,1))*WKU(I,1)+MUC(NIX(I,2))*WKU(I,2)
    SHV(2,K) = MUC(NIX(I,1))*WK(I,1)+MUC(NIX(I,2))*WK(I,2)
    SHV(6,K) = MUC(NIX(I,1))*EX(I,1)+MUC(NIX(I,2))*EX(I,2)
-   SHV(3,K) = KIN(I); SHV(4,K) = BIN(I); SHV(7,K) = RH1(LH(I,SHI(1,K))); SHV(10,K) = QF
+   SHV(3,K) = KIN(I); SHV(4,K) = BIN(I); SHV(7,K) = RH1(LH(I,SHI(1,K))); SHV(11,K) = QF
    SHV(8,K) = H1(SHI(2,K))+REAL(2*SHI(1,K)-3,EB)*0.5_EB*BL(I)/M%FV%O3%SHRD(K)
 ENDDO
 ! In LES each face's wall entries: the wall model's coefficient on the face's own velocity less the wall's; on a mesh
@@ -21897,6 +21984,17 @@ IF (SIM_MODE/=DNS_MODE) THEN
    DO L=M%FV%O3%NMF-M%FV%O3%NMH+1,M%FV%O3%NMF
       K = MFB(L); SHV(1,K) = SHV(1,K)-MFS(L,2); SHV(2,K) = SHV(2,K)+MFS(L,1)
    ENDDO
+ENDIF
+! The light faces' fluxes: for each face that takes some their sum, on a mesh interface that of the half held here.
+IF (CC_O3E_FLUX) THEN
+   ASSOCIATE (LT=>M%FV%O3%LT)
+   CALL O3E_LIGHT_ROWS(LT%NF,LT%FI,LT%FP,LT%FJ,LT%LB,LT%LR,UP,LT%RN)
+   CALL O3E_LIGHT_SUMS(1,LT%NX,LT%XI,LT%XP,LT%XJ,LT%XC,LT%RN,F)
+   LT%XH = 0._EB; CALL O3E_LIGHT_SUMS(LT%NX+1,LT%NX2,LT%XI,LT%XP,LT%XJ,LT%XC,LT%RN,LT%XH)
+   SHV(10,:) = LT%XH
+   END ASSOCIATE
+ELSE
+   SHV(10,:) = 0._EB
 ENDIF
 ! The velocity without the pressure term, by the implicit step (the explicit one where RIM is 1).
 UH => M%FV%O3%UH; UB => M%FV%O3%UB
@@ -21924,6 +22022,42 @@ ELSE
    ENDDO
 ENDIF
 END SUBROUTINE CC_O3E_FORCE_A
+
+
+PURE SUBROUTINE O3E_LIGHT_ROWS(NF,FI,FP,FJ,LB,LR,UP,RN)
+! Called by CC_O3E_FORCE_A. Per light face RN = G E. G is the rate at which the central fluxes of its links make its own
+! velocity grow, all others held, 0 if they do not; E is the part of that velocity beyond the range of zero and its
+! partners in line (a lighter one by its share).
+INTEGER, INTENT(IN) :: NF,FI(NF),FP(NF+1),FJ(*)
+REAL(EB), INTENT(IN) :: LB(*),LR(*),UP(0:*)
+REAL(EB), INTENT(INOUT) :: RN(NF)
+INTEGER :: J,L
+REAL(EB) :: G,UI,UL,UH
+DO J=1,NF
+   UI = UP(FI(J)); G = 0._EB; UL = 0._EB; UH = 0._EB
+   DO L=FP(J),FP(J+1)-1
+      G = G+LB(L)*(UP(FJ(L))-UI); UL = MIN(UL,LR(L)*UP(FJ(L))); UH = MAX(UH,LR(L)*UP(FJ(L)))
+   ENDDO
+   RN(J) = MAX(0._EB,G)*(MAX(0._EB,UI-UH)+MIN(0._EB,UI-UL))
+ENDDO
+END SUBROUTINE O3E_LIGHT_ROWS
+
+
+PURE SUBROUTINE O3E_LIGHT_SUMS(N1,N2,XI,XP,XJ,XC,RN,Y)
+! Called by CC_O3E_FORCE_A. Adds to Y the light faces' fluxes of the taking faces N1 to N2, each of which is listed once.
+INTEGER, INTENT(IN) :: N1,N2,XI(*),XP(*),XJ(*)
+REAL(EB), INTENT(IN) :: XC(*),RN(*)
+REAL(EB), INTENT(INOUT) :: Y(*)
+INTEGER :: J,L
+REAL(EB) :: S
+DO J=N1,N2
+   S = 0._EB
+   DO L=XP(J),XP(J+1)-1
+      S = S+XC(L)*RN(XJ(L))
+   ENDDO
+   Y(XI(J)) = Y(XI(J))+S
+ENDDO
+END SUBROUTINE O3E_LIGHT_SUMS
 
 
 SUBROUTINE GET_LINKED_FV(NM,DO_BAROCLINIC)
