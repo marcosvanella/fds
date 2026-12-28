@@ -7098,7 +7098,7 @@ When using the ``wall of wind'' approach, be aware that the wind field requires 
 \begin{lstlisting}
     &WIND U0=..., V0=..., W0=... /
 \end{lstlisting}
-where \ct{U0}, \ct{V0}, and \ct{W0} are your desired initial wind field. Setting the velocity components directly will initialize the simulation with a constant flow field, but the flow field will die off and the \ct{SURF} line with the atmospheric profile will govern the wind flow.
+where \ct{U0}, \ct{V0}, and \ct{W0} are your desired initial wind field. Setting the velocity components directly will initialize the simulation with a constant flow field, but the flow field will die off and the \ct{SURF} line with the atmospheric profile will govern the wind flow. The exterior boundaries of the domain start with this wind as well. From the first time step on, the normal velocity at a solid exterior boundary is the one that its \ct{SURF} line prescribes. A solid exterior boundary without a prescribed velocity therefore blocks the wind; use \ct{VEL} to blow the wind in, or an \ct{'OPEN'} vent to let it through. The faces of an obstruction do not start with the wind, but with the velocity that their \ct{SURF} line prescribes at the initial time, or zero if there is none.
 
 \section{Temperature Stratification}
 \label{info:stratification}
