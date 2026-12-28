@@ -29801,20 +29801,10 @@ DO K=KLO,KHI
             IBOD = BOD_TRI(1,ICF); ITRI = BOD_TRI(2,ICF)
 
             ! Area properties for special cfaces:
-            ! Computed from the cross product:
+            ! Computed from the cross product. The segments run with the normal of their polyline into the gas phase:
             D23 = XYZVERT(IAXIS:KAXIS,CFELEM(1+NOD3,ICF)) - XYZVERT(IAXIS:KAXIS,CFELEM(1+NOD2,ICF))
             D12 = XYZVERT(IAXIS:KAXIS,CFELEM(1+NOD2,ICF)) - XYZVERT(IAXIS:KAXIS,CFELEM(1+NOD1,ICF))
             CALL CROSS_PRODUCT(NORMTRI,D12,D23)
-            ! Test RH rule for CFACE normal outside of body (into gas phase):
-            RH_ORIENTED = ( GEOMETRY(IBOD)%FACES_NORMAL(IAXIS,ITRI)*NORMTRI(IAXIS) + &
-                            GEOMETRY(IBOD)%FACES_NORMAL(JAXIS,ITRI)*NORMTRI(JAXIS) + &
-                            GEOMETRY(IBOD)%FACES_NORMAL(KAXIS,ITRI)*NORMTRI(KAXIS) ) > -TWENTY_EPSILON_EB
-            IF(.NOT.RH_ORIENTED) THEN ! Swap normal for triangle:
-               IDUM = CFELEM(1+NOD2,ICF); CFELEM(1+NOD2,ICF) = CFELEM(1+NOD1,ICF); CFELEM(1+NOD1,ICF) = IDUM
-               D23 = XYZVERT(IAXIS:KAXIS,CFELEM(1+NOD3,ICF)) - XYZVERT(IAXIS:KAXIS,CFELEM(1+NOD2,ICF))
-               D12 = XYZVERT(IAXIS:KAXIS,CFELEM(1+NOD2,ICF)) - XYZVERT(IAXIS:KAXIS,CFELEM(1+NOD1,ICF))
-               CALL CROSS_PRODUCT(NORMTRI,D12,D23)
-            ENDIF
             NNORM                = NORM2(NORMTRI)
             IF (NNORM < 2._EB*GEOMEPS**2) CYCLE
             NORMTRI(IAXIS:KAXIS) = NORMTRI(IAXIS:KAXIS) / NNORM
@@ -30185,33 +30175,27 @@ DO ! This exterior while loop defined closed polylines in the cell.
    SEG_POLY(NEWSEG)    = NPOLY
    SEG_LEFT            = SEG_LEFT - 1
    DO NEWSEG = ILO_POLY(NPOLY)+2,NSEG
-      FOUNDSEG = .FALSE.
+      ! The next segment starts at the pivot. Only if there is none, reverse one that ends there:
+      ISEG2 = 0
       DO ISEG=1,NSEG
          IF (COUNTED(ISEG) > 0) CYCLE
-         IF (SEG_CELL(NOD1,ISEG)==PIVNOD) THEN ! Found the next segment
-            FOUNDSEG            = .TRUE.
-            SEG_CELL2(:,NEWSEG) = SEG_CELL(:,ISEG)
-            SEG_POS2(NEWSEG)    = SEG_POS(ISEG)
-            COUNTED(ISEG)       = 1
-            PIVNOD              = SEG_CELL2(NOD2,NEWSEG); ! Pivot Vertex, used to find next segment.
-            NSG_POLY(NPOLY)     = NSG_POLY(NPOLY) + 1
-            SEG_POLY(NEWSEG)    = NPOLY;
-            SEG_LEFT            = SEG_LEFT - 1
-            EXIT
-         ELSEIF (SEG_CELL(NOD2,ISEG)==PIVNOD) THEN ! Found the next segment
-            FOUNDSEG            = .TRUE.
-            SEG_CELL2(:,NEWSEG) = (/ SEG_CELL(NOD2,ISEG), SEG_CELL(NOD1,ISEG), SEG_CELL(3:9,ISEG) /)
-            SEG_POS2(NEWSEG)    = SEG_POS(ISEG)
-            COUNTED(ISEG)       = 1
-            PIVNOD              = SEG_CELL2(NOD2,NEWSEG) ! Pivot Vertex, used to find next segment.
-            NSG_POLY(NPOLY)     = NSG_POLY(NPOLY) + 1
-            SEG_POLY(NEWSEG)    = NPOLY
-            SEG_LEFT            = SEG_LEFT - 1
-            EXIT
-         ENDIF
+         IF (SEG_CELL(NOD1,ISEG)==PIVNOD) EXIT
+         IF (SEG_CELL(NOD2,ISEG)==PIVNOD .AND. ISEG2==0) ISEG2 = ISEG
       ENDDO
-      ! Check if for this NEWSEG we didn't find an ISEG:
-      IF (.NOT.FOUNDSEG) EXIT
+      IF (ISEG<=NSEG) THEN
+         SEG_CELL2(:,NEWSEG) = SEG_CELL(:,ISEG)
+      ELSEIF (ISEG2>0) THEN
+         ISEG                = ISEG2
+         SEG_CELL2(:,NEWSEG) = (/ SEG_CELL(NOD2,ISEG), SEG_CELL(NOD1,ISEG), SEG_CELL(3:9,ISEG) /)
+      ELSE
+         EXIT
+      ENDIF
+      SEG_POS2(NEWSEG)       = SEG_POS(ISEG)
+      COUNTED(ISEG)          = 1
+      PIVNOD                 = SEG_CELL2(NOD2,NEWSEG) ! Pivot Vertex, used to find next segment.
+      NSG_POLY(NPOLY)        = NSG_POLY(NPOLY) + 1
+      SEG_POLY(NEWSEG)       = NPOLY
+      SEG_LEFT               = SEG_LEFT - 1
    ENDDO
    ! Finally, test if polyline is closed:
    IF ( SEG_CELL2(NOD2,ILO_POLY(NPOLY)+NSG_POLY(NPOLY)) /= STNOD ) RETURN
