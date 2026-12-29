@@ -2402,6 +2402,11 @@ EDGE_LOOP: DO IE=1,EDGE_COUNT(NM)
                      VEL_GHOST = VEL_T + SLIP_COEF*(VEL_GAS-VEL_T)
                      DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)/DXX(ICD)
                      MU_DUIDXJ(ICD_SGN) = RHO_WALL*U_TAU**2 * SIGN(1._EB,DUIDXJ(ICD_SGN))
+
+                     ! Gas blown from the wall enters the flow with the tangential velocity of the wall
+
+                     IF (MIN(WCM_B1%U_NORMAL_S,WCP_B1%U_NORMAL_S)<0._EB) &
+                        DUIDXJ(ICD_SGN) = 2._EB*I_SGN*(VEL_GAS-VEL_T)/DXX(ICD)
                   ENDIF
                   ALTERED_GRADIENT(ICD_SGN) = .TRUE.
 
